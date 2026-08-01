@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-fs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Filesystem — file ops, directories, paths, metadata"
+
+[lib]
+name = "mozhi_fs"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

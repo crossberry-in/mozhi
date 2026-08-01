@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-io"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "I/O operations — stdin, stdout, files, buffered I/O"
+
+[lib]
+name = "mozhi_io"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

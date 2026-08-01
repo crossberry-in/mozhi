@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-gc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Garbage collector — mark-sweep, generational"
+
+[lib]
+name = "mozhi_gc"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

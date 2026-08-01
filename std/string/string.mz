@@ -1,0 +1,54 @@
+# Mozhi Standard Library — String
+# String manipulation functions
+
+fn len(s) {
+    return s.len()
+}
+
+fn upper(s) {
+    return s.upper()
+}
+
+fn lower(s) {
+    return s.lower()
+}
+
+fn trim(s) {
+    return s.trim()
+}
+
+fn reverse(s) {
+    return s.reverse()
+}
+
+fn contains(s, sub) {
+    return s.contains(sub)
+}
+
+fn starts_with(s, prefix) {
+    return s.starts_with(prefix)
+}
+
+fn ends_with(s, suffix) {
+    return s.ends_with(suffix)
+}
+
+fn replace(s, old, new) {
+    return s.replace(old, new)
+}
+
+fn split(s, sep) {
+    return s.split(sep)
+}
+
+fn join(arr, sep) {
+    return join(arr, sep)
+}
+
+fn repeat(s, n) {
+    result = ""
+    for i = 0; i < n; i += 1 {
+        result = result + s
+    }
+    return result
+}

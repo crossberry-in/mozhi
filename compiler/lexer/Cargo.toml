@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-lexer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Lexical analyzer — tokenizes Mozhi source code"
+
+[lib]
+name = "mozhi_lexer"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

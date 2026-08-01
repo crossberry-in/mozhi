@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-backend-native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Native backend — direct machine code generation"
+
+[lib]
+name = "mozhi_backend_native"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-time"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Time — timestamps, durations, sleep, timers"
+
+[lib]
+name = "mozhi_time"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

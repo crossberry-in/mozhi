@@ -1,0 +1,17 @@
+# .gitattributes — Mozhi Language Detection
+#
+# GitHub Linguist: Mozhi is not yet registered.
+# Temporary workaround: mark .mz as Ruby (closest syntax family).
+# After Linguist PR: change to linguist-language=Mozhi
+
+*.mz linguist-language=Ruby
+*.mz linguist-detectable=true
+*.mzl linguist-language=Ruby
+*.mzl linguist-detectable=true
+
+# Rust source
+*.rs linguist-detectable=true
+
+# Don't count generated files
+*.lock linguist-generated
+Cargo.lock linguist-generated

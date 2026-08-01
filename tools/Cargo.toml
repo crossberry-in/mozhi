@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-tools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Development tools — codegen helpers, test runners"
+
+[lib]
+name = "mozhi_tools"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

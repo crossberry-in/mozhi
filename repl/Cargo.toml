@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-repl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "REPL — interactive read-eval-print loop"
+
+[lib]
+name = "mozhi_repl"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

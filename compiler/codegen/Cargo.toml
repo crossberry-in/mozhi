@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-codegen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Code generation — IR and bytecode generation"
+
+[lib]
+name = "mozhi_codegen"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

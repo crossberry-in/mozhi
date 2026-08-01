@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-diagnostics"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Diagnostic engine — error messages, source locations, hints"
+
+[lib]
+name = "mozhi_diagnostics"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

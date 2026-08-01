@@ -1,0 +1,111 @@
+# Mozhi Standard Library — Math
+# Mathematical functions
+
+const PI = 3.14159265358979323846
+const E = 2.71828182845904523536
+const SQRT2 = 1.41421356237309504880
+const LN2 = 0.69314718055994530942
+
+fn abs(n) {
+    if n < 0 {
+        return 0 - n
+    }
+    return n
+}
+
+fn max(a, b) {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn min(a, b) {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn pow(base, exp) {
+    result = 1
+    for i = 0; i < exp; i += 1 {
+        result = result * base
+    }
+    return result
+}
+
+fn factorial(n) {
+    if n <= 1 {
+        return 1
+    }
+    result = 1
+    for i = 2; i <= n; i += 1 {
+        result = result * i
+    }
+    return result
+}
+
+fn gcd(a, b) {
+    a = abs(a)
+    b = abs(b)
+    while b != 0 {
+        temp = b
+        b = a % b
+        a = temp
+    }
+    return a
+}
+
+fn lcm(a, b) {
+    if a == 0 or b == 0 {
+        return 0
+    }
+    return abs(a * b) / gcd(a, b)
+}
+
+fn is_prime(n) {
+    if n < 2 {
+        return false
+    }
+    if n == 2 {
+        return true
+    }
+    if n % 2 == 0 {
+        return false
+    }
+    i = 3
+    while i * i <= n {
+        if n % i == 0 {
+            return false
+        }
+        i += 2
+    }
+    return true
+}
+
+fn fibonacci(n) {
+    if n <= 1 {
+        return n
+    }
+    a = 0
+    b = 1
+    for i = 2; i <= n; i += 1 {
+        c = a + b
+        a = b
+        b = c
+    }
+    return b
+}
+
+fn floor(x) {
+    return floor(x)
+}
+
+fn ceil(x) {
+    return ceil(x)
+}
+
+fn sqrt(x) {
+    return sqrt(x)
+}

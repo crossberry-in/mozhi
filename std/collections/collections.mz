@@ -1,0 +1,78 @@
+# Mozhi Standard Library — Collections
+# Array and collection operations
+
+fn len(arr) {
+    return arr.len()
+}
+
+fn push(arr, val) {
+    arr.push(val)
+}
+
+fn pop(arr) {
+    return arr.pop()
+}
+
+fn reverse(arr) {
+    return arr.reverse()
+}
+
+fn sum(arr) {
+    total = 0
+    for x in arr {
+        total += x
+    }
+    return total
+}
+
+fn max_val(arr) {
+    m = arr[0]
+    for x in arr {
+        if x > m {
+            m = x
+        }
+    }
+    return m
+}
+
+fn min_val(arr) {
+    m = arr[0]
+    for x in arr {
+        if x < m {
+            m = x
+        }
+    }
+    return m
+}
+
+fn sort(arr) {
+    n = len(arr)
+    for i = 0; i < n - 1; i += 1 {
+        for j = 0; j < n - i - 1; j += 1 {
+            if arr[j] > arr[j + 1] {
+                temp = arr[j]
+                arr[j] = arr[j + 1]
+                arr[j + 1] = temp
+            }
+        }
+    }
+    return arr
+}
+
+fn contains(arr, val) {
+    for x in arr {
+        if x == val {
+            return true
+        }
+    }
+    return false
+}
+
+fn index_of(arr, val) {
+    for i = 0; i < len(arr); i += 1 {
+        if arr[i] == val {
+            return i
+        }
+    }
+    return -1
+}

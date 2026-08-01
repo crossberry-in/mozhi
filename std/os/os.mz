@@ -1,0 +1,20 @@
+# Mozhi Standard Library — OS
+# Operating system functions (stub)
+
+fn getenv(name) {
+    # TODO: Implement via Rust runtime
+    return ""
+}
+
+fn setenv(name, value) {
+    # TODO: Implement
+}
+
+fn args() {
+    # TODO: Implement
+    return []
+}
+
+fn exit(code) {
+    # TODO: Implement
+}

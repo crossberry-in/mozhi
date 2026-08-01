@@ -1,0 +1,27 @@
+# Mozhi Standard Library — Crypto
+# Cryptographic functions (stub — implementation in Rust runtime)
+
+fn md5(data) {
+    # TODO: Implement MD5 via Rust runtime
+    return ""
+}
+
+fn sha256(data) {
+    # TODO: Implement SHA-256
+    return ""
+}
+
+fn sha512(data) {
+    # TODO: Implement SHA-512
+    return ""
+}
+
+fn base64_encode(data) {
+    # TODO: Implement Base64 encode
+    return ""
+}
+
+fn base64_decode(data) {
+    # TODO: Implement Base64 decode
+    return ""
+}

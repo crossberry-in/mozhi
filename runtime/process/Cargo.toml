@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-process"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Process — spawning, pipes, signals, environment"
+
+[lib]
+name = "mozhi_process"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

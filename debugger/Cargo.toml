@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-debugger"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Debugger — breakpoints, stepping, variable inspection"
+
+[lib]
+name = "mozhi_debugger"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

@@ -1,0 +1,36 @@
+# Mozhi Standard Library — Core
+# Built-in functions and types
+
+# Type checking
+fn typeof(value) {
+    return typeof(value)
+}
+
+fn len(value) {
+    return len(value)
+}
+
+fn echo(value) {
+    echo(value)
+}
+
+fn input(prompt) {
+    return input(prompt)
+}
+
+# Type conversions
+fn int(value) {
+    return int(value)
+}
+
+fn float(value) {
+    return float(value)
+}
+
+fn string(value) {
+    return string(value)
+}
+
+fn bool(value) {
+    return bool(value)
+}

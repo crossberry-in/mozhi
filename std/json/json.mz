@@ -1,0 +1,17 @@
+# Mozhi Standard Library — JSON
+# JSON parsing and serialization (stub)
+
+fn parse(text) {
+    # TODO: Implement JSON parser
+    return null
+}
+
+fn stringify(value) {
+    # TODO: Implement JSON serializer
+    return ""
+}
+
+fn stringify_pretty(value, indent) {
+    # TODO: Implement pretty JSON serializer
+    return ""
+}

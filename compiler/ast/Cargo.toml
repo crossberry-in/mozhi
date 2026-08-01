@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-ast"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Abstract Syntax Tree definitions for Mozhi"
+
+[lib]
+name = "mozhi_ast"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

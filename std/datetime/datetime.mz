@@ -1,0 +1,21 @@
+# Mozhi Standard Library — DateTime
+# Date and time functions (stub)
+
+fn now() {
+    # TODO: Implement via Rust runtime
+    return 0
+}
+
+fn now_ms() {
+    # TODO: Implement
+    return 0
+}
+
+fn format(timestamp, format) {
+    # TODO: Implement
+    return ""
+}
+
+fn sleep(seconds) {
+    # TODO: Implement
+}

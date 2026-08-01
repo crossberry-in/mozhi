@@ -1,0 +1,22 @@
+# Mozhi Standard Library — Regex
+# Regular expressions (stub)
+
+fn match(pattern, text) {
+    # TODO: Implement via Rust runtime
+    return false
+}
+
+fn find(pattern, text) {
+    # TODO: Implement
+    return []
+}
+
+fn replace(pattern, text, replacement) {
+    # TODO: Implement
+    return text
+}
+
+fn split(pattern, text) {
+    # TODO: Implement
+    return []
+}

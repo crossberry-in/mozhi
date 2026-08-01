@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-threads"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Thread management — OS threads, synchronization"
+
+[lib]
+name = "mozhi_threads"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

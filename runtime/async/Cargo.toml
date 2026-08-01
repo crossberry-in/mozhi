@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-async"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Async runtime — task scheduler, futures, executors"
+
+[lib]
+name = "mozhi_async"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

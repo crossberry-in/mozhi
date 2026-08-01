@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    # Compiler
+    "compiler/lexer",
+    "compiler/parser",
+    "compiler/ast",
+    "compiler/semantic",
+    "compiler/optimizer",
+    "compiler/codegen",
+    "compiler/backend/llvm",
+    "compiler/backend/wasm",
+    "compiler/backend/c",
+    "compiler/backend/native",
+    "compiler/diagnostics",
+    "compiler/main",
+    # Runtime
+    "runtime/memory",
+    "runtime/gc",
+    "runtime/threads",
+    "runtime/async",
+    "runtime/io",
+    "runtime/fs",
+    "runtime/net",
+    "runtime/time",
+    "runtime/process",
+    # CLI tools
+    "cli",
+    "package",
+    "formatter",
+    "linter",
+    "language-server",
+    "debugger",
+    "repl",
+    # Tools
+    "tools",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["crossberry-in"]
+repository = "https://github.com/crossberry-in/mozhi"
+homepage = "https://crossberry-in.github.io/mozhi-doc/"
+description = "Mozhi Programming Language — Compiler, Runtime, and Tooling"
+
+[workspace.dependencies]
+mozhi-lexer = { path = "compiler/lexer" }
+mozhi-parser = { path = "compiler/parser" }
+mozhi-ast = { path = "compiler/ast" }
+mozhi-semantic = { path = "compiler/semantic" }
+mozhi-optimizer = { path = "compiler/optimizer" }
+mozhi-codegen = { path = "compiler/codegen" }
+mozhi-backend-llvm = { path = "compiler/backend/llvm" }
+mozhi-backend-wasm = { path = "compiler/backend/wasm" }
+mozhi-backend-c = { path = "compiler/backend/c" }
+mozhi-backend-native = { path = "compiler/backend/native" }
+mozhi-diagnostics = { path = "compiler/diagnostics" }
+mozhi-memory = { path = "runtime/memory" }
+mozhi-gc = { path = "runtime/gc" }
+mozhi-threads = { path = "runtime/threads" }
+mozhi-async = { path = "runtime/async" }
+mozhi-io = { path = "runtime/io" }
+mozhi-fs = { path = "runtime/fs" }
+mozhi-net = { path = "runtime/net" }
+mozhi-time = { path = "runtime/time" }
+mozhi-process = { path = "runtime/process" }
+
+# Third-party dependencies
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+tokio = { version = "1.0", features = ["full"] }
+rayon = "1.8"
+inkwell = { version = "0.4", optional = true }

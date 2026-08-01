@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-language-server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "LSP server — auto-completion, hover, goto definition"
+
+[lib]
+name = "mozhi_language_server"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

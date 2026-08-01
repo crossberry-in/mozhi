@@ -1,0 +1,21 @@
+# Mozhi Standard Library — Path
+# Path manipulation (stub)
+
+fn join(a, b) {
+    return a + "/" + b
+}
+
+fn basename(path) {
+    # TODO: Implement
+    return path
+}
+
+fn dirname(path) {
+    # TODO: Implement
+    return path
+}
+
+fn extension(path) {
+    # TODO: Implement
+    return ""
+}

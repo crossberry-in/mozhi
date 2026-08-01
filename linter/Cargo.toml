@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-linter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Linter — static analysis and style checking"
+
+[lib]
+name = "mozhi_linter"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

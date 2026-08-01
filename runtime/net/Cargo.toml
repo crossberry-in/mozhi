@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-net"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Networking — TCP, UDP, HTTP, WebSocket, DNS, TLS"
+
+[lib]
+name = "mozhi_net"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

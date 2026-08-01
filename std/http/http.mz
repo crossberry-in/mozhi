@@ -1,0 +1,22 @@
+# Mozhi Standard Library — HTTP
+# HTTP client (stub — implementation in Rust runtime)
+
+fn get(url) {
+    # TODO: Implement HTTP GET via Rust runtime
+    return null
+}
+
+fn post(url, body) {
+    # TODO: Implement HTTP POST
+    return null
+}
+
+fn put(url, body) {
+    # TODO: Implement HTTP PUT
+    return null
+}
+
+fn delete(url) {
+    # TODO: Implement HTTP DELETE
+    return null
+}

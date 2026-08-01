@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-backend-llvm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "LLVM backend — native code generation via LLVM"
+
+[lib]
+name = "mozhi_backend_llvm"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

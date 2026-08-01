@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-formatter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Code formatter — auto-format .mz source files"
+
+[lib]
+name = "mozhi_formatter"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

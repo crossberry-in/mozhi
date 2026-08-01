@@ -1,0 +1,12 @@
+[package]
+name = "mozhi-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "CLI tool — command-line interface for Mozhi"
+
+[lib]
+name = "mozhi_cli"
+path = "src/lib.rs"
+
+# Dependencies will be added as features are implemented

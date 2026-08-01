@@ -1,0 +1,17 @@
+# Mozhi Standard Library — Random
+# Random number generation (stub)
+
+fn int(min, max) {
+    # TODO: Implement random int via Rust runtime
+    return min
+}
+
+fn float(min, max) {
+    # TODO: Implement random float
+    return min
+}
+
+fn choice(arr) {
+    # TODO: Implement random choice
+    return arr[0]
+}
