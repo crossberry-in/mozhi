@@ -22,3 +22,4 @@ Cargo.lock
 /build/
 /dist/
 .mozhi_cache/
+cmd/mozhi-tui/mozhi-tui
