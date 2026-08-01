@@ -33,6 +33,7 @@ jobs:
         with:
           repository: crossberry-in/mozhi
           token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Zig
         run: |
@@ -45,16 +46,13 @@ jobs:
           export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
           ZIG=zig
           mkdir -p build
-          # Compile all .c files — skip assembly (platform-specific)
           for f in src/*.c; do
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -c "$f" -o "build/$(basename $f .c).o" 2>&1 || true
           done
-          # Check if object.c compiled (it has networking code)
           if [ ! -f build/object.o ]; then
             echo "object.c failed, retrying without networking..."
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -D MOZHI_NO_NETWORK -c src/object.c -o build/object.o 2>&1
           fi
-          # Link
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
           else
