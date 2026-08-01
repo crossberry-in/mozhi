@@ -5,6 +5,7 @@ import (
         "os"
         "os/exec"
         "path/filepath"
+        "runtime"
         "strings"
         "time"
 
@@ -434,6 +435,8 @@ func REPL(args []string) {
 
 // Version command
 func Version() {
+        goos := runtime.GOOS
+        goarch := runtime.GOARCH
         fmt.Println(theme.Banner(VERSION))
         fmt.Println()
         fmt.Println(theme.BoxStyle.Render(fmt.Sprintf(
@@ -442,7 +445,7 @@ func Version() {
                         "📄 Spec:      v2.0\n"+
                         "⚡ Runtime:   Tree-walking interpreter\n"+
                         "🔧 Compiler:  v0.1.0 (in development)",
-                VERSION, "linux", "x86_64",
+                VERSION, goos, goarch,
         )))
 }
 

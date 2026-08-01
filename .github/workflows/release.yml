@@ -1,4 +1,4 @@
-name: Build & Release Mozhi TUI
+name: Build & Release Mozhi (Interpreter + TUI)
 
 on:
   push:
@@ -7,84 +7,128 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    name: Build for ${{ matrix.os }}/${{ matrix.arch }}
+  build-interpreter:
+    name: Build Interpreter for ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
         include:
-          - os: linux
-            arch: amd64
-            goos: linux
-            goarch: amd64
-          - os: linux
-            arch: arm64
-            goos: linux
-            goarch: arm64
-          - os: darwin
-            arch: amd64
-            goos: darwin
-            goarch: amd64
-          - os: darwin
-            arch: arm64
-            goos: darwin
-            goarch: arm64
-          - os: windows
-            arch: amd64
-            goos: windows
-            goarch: amd64
+          - target: linux-x86_64
+            zig_target: x86_64-linux-gnu
+          - target: linux-arm64
+            zig_target: aarch64-linux-gnu
+          - target: alpine-x86_64
+            zig_target: x86_64-linux-musl
+          - target: alpine-arm64
+            zig_target: aarch64-linux-musl
+          - target: macos-x86_64
+            zig_target: x86_64-macos
+          - target: macos-arm64
+            zig_target: aarch64-macos
+          - target: windows-x86_64
+            zig_target: x86_64-windows-gnu
 
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          repository: crossberry-in/mozhi
+          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build mozhi-tui
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
+      - name: Install Zig
         run: |
-          cd cmd/mozhi-tui
-          go build -ldflags="-s -w" -o mozhi-tui ./cmd/
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            mv mozhi-tui mozhi-tui.exe
+          curl -fsSL https://ziglang.io/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o /tmp/zig.tar.xz
+          cd /tmp && tar xf zig.tar.xz
+          echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
+
+      - name: Compile interpreter
+        run: |
+          ZIG=/tmp/zig-linux-x86_64-0.13.0/zig
+          mkdir -p build
+          for f in src/*.c; do
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -c "$f" -o "build/$(basename $f .c).o"
+          done
+          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
+          elif [[ "${{ matrix.target }}" == *"alpine"* ]]; then
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
+          else
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mozhi-tui-${{ matrix.os }}-${{ matrix.arch }}
-          path: cmd/mozhi-tui/mozhi-tui*
+          name: mozhi-interpreter-${{ matrix.target }}
+          path: mozhi-interpreter-${{ matrix.target }}*
+
+  build-tui:
+    name: Build TUI for ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: crossberry-in/mozhi
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build TUI
+        working-directory: cmd/mozhi-tui
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          go build -ldflags="-s -w" -o mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/
+          if [ "$GOOS" = "windows" ]; then
+            mv mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }} mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }}.exe
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: cmd/mozhi-tui/mozhi-tui-*
 
   release:
     name: Create Release
-    needs: build
+    needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          repository: crossberry-in/mozhi
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      - name: Rename artifacts
+      - name: Collect binaries
         run: |
-          cd artifacts
-          for dir in */; do
-            cd "$dir"
-            for f in *; do
-              mv "$f" "../$f"
-            done
-            cd ..
-          done
+          mkdir -p release-assets
+          find artifacts -type f -name 'mozhi-*' -exec cp {} release-assets/ \;
+          ls -la release-assets/
 
-      - name: Delete old releases
+      - name: Delete old release
         uses: dev-drprasad/delete-tag-and-release@v1.0
         with:
           tag_name: ${{ github.ref_name }}
@@ -95,28 +139,37 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: "Mozhi TUI ${{ github.ref_name }}"
+          name: "Mozhi ${{ github.ref_name }}"
           body: |
-            # Mozhi TUI ${{ github.ref_name }}
+            # Mozhi ${{ github.ref_name }}
 
-            ## Installation
+            ## Install
 
             ```bash
-            # Linux/macOS
-            curl -fsSL https://github.com/crossberry-in/mozhi/releases/download/${{ github.ref_name }}/mozhi-tui-linux-amd64 -o mozhi
-            chmod +x mozhi
-            sudo mv mozhi /usr/local/bin/mozhi
+            # Interpreter (builds from source on any arch)
+            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
 
-            # Verify
-            mozhi version
+            # TUI CLI
+            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install-tui.sh | bash
             ```
 
-            ## Features
-            - 🌿 Build, run, test, fmt, lint, doc
-            - 📦 Package management (add, remove, update)
-            - 🧠 Interactive REPL
-            - ✨ Glassmorphism TUI with spinners and progress bars
-            - 🎯 Cross-platform (Linux, macOS, Windows)
-          files: artifacts/*
+            ## Pre-built Binaries
+
+            ### Interpreter (cross-compiled with Zig)
+            - `mozhi-interpreter-linux-x86_64`
+            - `mozhi-interpreter-linux-arm64`
+            - `mozhi-interpreter-alpine-x86_64` (static musl)
+            - `mozhi-interpreter-alpine-arm64` (static musl)
+            - `mozhi-interpreter-macos-x86_64`
+            - `mozhi-interpreter-macos-arm64`
+            - `mozhi-interpreter-windows-x86_64.exe`
+
+            ### TUI CLI (cross-compiled with Go)
+            - `mozhi-tui-linux-amd64`
+            - `mozhi-tui-linux-arm64`
+            - `mozhi-tui-darwin-amd64`
+            - `mozhi-tui-darwin-arm64`
+            - `mozhi-tui-windows-amd64.exe`
+          files: release-assets/*
           draft: false
           prerelease: false
