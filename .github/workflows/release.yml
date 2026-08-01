@@ -36,21 +36,20 @@ jobs:
 
       - name: Install Zig
         run: |
-          curl -fsSL https://ziglang.io/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o /tmp/zig.tar.xz
+          wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
           cd /tmp && tar xf zig.tar.xz
           echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
 
       - name: Compile interpreter
         run: |
-          ZIG=/tmp/zig-linux-x86_64-0.13.0/zig
+          export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
+          ZIG=zig
           mkdir -p build
           for f in src/*.c; do
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -c "$f" -o "build/$(basename $f .c).o"
           done
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
-          elif [[ "${{ matrix.target }}" == *"alpine"* ]]; then
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           else
             $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           fi
