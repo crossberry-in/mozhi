@@ -41,18 +41,18 @@ jobs:
         run: |
           export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
           ZIG=zig
-          mkdir -p build
-          for f in src/*.c; do
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -c "$f" -o "build/$(basename $f .c).o" 2>&1 || true
+          mkdir -p interpreter/build
+          for f in interpreter/src/*.c; do
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
           done
-          if [ ! -f build/object.o ]; then
+          if [ ! -f interpreter/build/object.o ]; then
             echo "object.c failed, retrying without networking..."
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I include -D MOZHI_NO_NETWORK -c src/object.c -o build/object.o 2>&1
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o 2>&1
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
           else
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
+            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           fi
 
       - name: Upload artifact

@@ -1,0 +1,1230 @@
+#define _POSIX_C_SOURCE 200809L
+#include "interpreter.h"
+#include "parser.h"
+#include "object.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+
+static Object* eval_program(Interpreter* interp, Program* program);
+static Object* eval_statement(Interpreter* interp, ASTNode* node);
+static Object* eval_expression(Interpreter* interp, ASTNode* node);
+
+/* Safely free an object that might be a shared array reference.
+ * Arrays from identifier evaluation are NOT cloned (reference semantics
+ * for push/pop mutation), so they must not be freed by intermediate
+ * evaluation code. Only env_free should free them. */
+static void safe_free(Object* obj) {
+    if (!obj) return;
+    if (obj->type == OBJ_ARRAY) return;  /* might be shared — don't free */
+    object_free(obj);
+}
+
+Interpreter* interpreter_new(void) {
+    Interpreter* interp = malloc(sizeof(Interpreter));
+    interp->env = env_new(NULL);
+    interp->had_error = 0;
+    return interp;
+}
+
+void interpreter_free(Interpreter* interp) {
+    env_free(interp->env);
+    free(interp);
+}
+
+Object* interpreter_run(Interpreter* interp, const char* source) {
+    Lexer* lexer = lexer_new(source);
+    Parser* parser = parser_new(lexer);
+    Program* program = parser_parse_program(parser);
+    
+    if (parser->error_count > 0) {
+        parser_errors_print(parser);
+        interp->had_error = 1;
+        parser_free(parser);
+        lexer_free(lexer);
+        return object_error_new("Parse errors");
+    }
+    
+    Object* result = eval_program(interp, program);
+    
+    ast_node_free((ASTNode*)program);
+    parser_free(parser);
+    lexer_free(lexer);
+    
+    return result;
+}
+
+static Object* eval_program(Interpreter* interp, Program* program) {
+    ASTNode* stmt = program->statements;
+    Object* result = object_null_new();
+    
+    while (stmt) {
+        safe_free(result);
+        result = eval_statement(interp, stmt);
+        if (result->type == OBJ_RETURN || result->type == OBJ_ERROR) {
+            return result;
+        }
+        stmt = stmt->next;
+    }
+    return result;
+}
+
+static Object* eval_block(Interpreter* interp, BlockStatement* block) {
+    ASTNode* stmt = block->statements;
+    Object* result = object_null_new();
+    
+    while (stmt) {
+        safe_free(result);
+        result = eval_statement(interp, stmt);
+        if (result->type == OBJ_RETURN || result->type == OBJ_ERROR || 
+            result->type == OBJ_BREAK || result->type == OBJ_CONTINUE) {
+            return result;
+        }
+        stmt = stmt->next;
+    }
+    return result;
+}
+
+static Object* eval_statement(Interpreter* interp, ASTNode* node) {
+    switch (node->type) {
+        case NODE_EXPRESSION:
+            return eval_expression(interp, ((ExpressionStatement*)node)->expression);
+        
+        case NODE_CONST: {
+            ConstStatement* con = (ConstStatement*)node;
+            Object* value = eval_expression(interp, con->value);
+            if (value->type == OBJ_ERROR) return value;
+            env_set(interp->env, con->name, value);
+            return object_null_new();
+        }
+        
+        case NODE_RETURN: {
+            ReturnStatement* ret = (ReturnStatement*)node;
+            Object* value = ret->value ? eval_expression(interp, ret->value) : object_null_new();
+            if (value->type == OBJ_ERROR) return value;
+            return object_return_new(value);
+        }
+        
+        case NODE_BREAK:
+            return object_new(OBJ_BREAK);
+        
+        case NODE_CONTINUE:
+            return object_new(OBJ_CONTINUE);
+        
+        case NODE_FUNC: {
+            FuncDeclaration* fn = (FuncDeclaration*)node;
+            FunctionLiteral* func_def = (FunctionLiteral*)ast_node_new(NODE_FUNCTION, fn->base.token);
+            func_def->parameters = NULL;
+            func_def->param_names = fn->param_names;
+            func_def->param_count = fn->param_count;
+            func_def->body = fn->body;
+            Object* func_obj = object_function_new(func_def, interp->env);
+            env_set(interp->env, fn->name, func_obj);
+            return object_null_new();
+        }
+        
+        case NODE_IMPORT:
+        case NODE_STRUCT:
+        case NODE_ENUM:
+        case NODE_TRAIT:
+        case NODE_IMPL:
+        case NODE_TRY:
+        case NODE_DEFER:
+            /* Parsed but not yet evaluated — no-op */
+            return object_null_new();
+        
+        default:
+            return eval_expression(interp, node);
+    }
+}
+
+static Object* eval_prefix(Interpreter* interp, PrefixExpression* prefix) {
+    Object* right = eval_expression(interp, prefix->operand);
+    if (right->type == OBJ_ERROR) return right;
+    
+    switch (prefix->base.token->type) {
+        case TOKEN_BANG:
+            if (right->type == OBJ_BOOLEAN) {
+                Object* result = object_boolean_new(!right->as.bool_val);
+                object_free(right);
+                return result;
+            }
+            if (right->type == OBJ_NULL) {
+                object_free(right);
+                return object_boolean_new(1);
+            }
+            object_free(right);
+            return object_error_new("Cannot apply '!' to non-boolean");
+        
+        case TOKEN_MINUS:
+            if (right->type == OBJ_INT) {
+                Object* result = object_int_new(-right->as.int_val);
+                object_free(right);
+                return result;
+            }
+            if (right->type == OBJ_FLOAT) {
+                Object* result = object_float_new(-right->as.float_val);
+                object_free(right);
+                return result;
+            }
+            object_free(right);
+            return object_error_new("Cannot negate non-number");
+        
+        default:
+            object_free(right);
+            return object_error_new("Unknown prefix operator");
+    }
+}
+
+static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
+    Object* left = eval_expression(interp, infix->left);
+    if (left->type == OBJ_ERROR) return left;
+    
+    Object* right = eval_expression(interp, infix->right);
+    if (right->type == OBJ_ERROR) {
+        safe_free(left);
+        return right;
+    }
+    
+    if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
+        if (infix->base.token->type == TOKEN_PLUS) {
+            int len = strlen(left->as.string_val) + strlen(right->as.string_val) + 1;
+            char* result = malloc(len);
+            snprintf(result, len, "%s%s", left->as.string_val, right->as.string_val);
+            Object* obj = object_string_new(result);
+            free(result);
+            safe_free(left);
+            safe_free(right);
+            return obj;
+        }
+        /* String comparison */
+        if (infix->base.token->type == TOKEN_EQ) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) == 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+        if (infix->base.token->type == TOKEN_NEQ) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) != 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+        if (infix->base.token->type == TOKEN_LT) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) < 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+        if (infix->base.token->type == TOKEN_GT) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) > 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+        if (infix->base.token->type == TOKEN_LTE) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) <= 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+        if (infix->base.token->type == TOKEN_GTE) {
+            int cmp = strcmp(left->as.string_val, right->as.string_val) >= 0;
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(cmp);
+        }
+    }
+    
+    /* Handle logical operators (and, or) with booleans and numbers */
+    if (infix->base.token->type == TOKEN_AND || infix->base.token->type == TOKEN_OR) {
+        int l_truthy = 0;
+        int r_truthy = 0;
+        
+        if (left->type == OBJ_BOOLEAN) l_truthy = left->as.bool_val;
+        else if (left->type == OBJ_INT) l_truthy = left->as.int_val != 0;
+        else if (left->type == OBJ_FLOAT) l_truthy = left->as.float_val != 0;
+        else if (left->type == OBJ_STRING) l_truthy = strlen(left->as.string_val) > 0;
+        else if (left->type == OBJ_NULL) l_truthy = 0;
+        else l_truthy = 1;
+        
+        if (right->type == OBJ_BOOLEAN) r_truthy = right->as.bool_val;
+        else if (right->type == OBJ_INT) r_truthy = right->as.int_val != 0;
+        else if (right->type == OBJ_FLOAT) r_truthy = right->as.float_val != 0;
+        else if (right->type == OBJ_STRING) r_truthy = strlen(right->as.string_val) > 0;
+        else if (right->type == OBJ_NULL) r_truthy = 0;
+        else r_truthy = 1;
+        
+        Object* result;
+        if (infix->base.token->type == TOKEN_AND) {
+            result = object_boolean_new(l_truthy && r_truthy);
+        } else {
+            result = object_boolean_new(l_truthy || r_truthy);
+        }
+        safe_free(left);
+        safe_free(right);
+        return result;
+    }
+    
+    if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
+        safe_free(left);
+        safe_free(right);
+        return object_error_new("Cannot perform arithmetic on non-numbers");
+    }
+    
+    double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
+    double r = right->type == OBJ_INT ? right->as.int_val : right->as.float_val;
+    int is_float = left->type == OBJ_FLOAT || right->type == OBJ_FLOAT;
+    
+    Object* result;
+    switch (infix->base.token->type) {
+        case TOKEN_PLUS:
+            result = is_float ? object_float_new(l + r) : object_int_new((int)(l + r));
+            break;
+        case TOKEN_MINUS:
+            result = is_float ? object_float_new(l - r) : object_int_new((int)(l - r));
+            break;
+        case TOKEN_ASTERISK:
+            result = is_float ? object_float_new(l * r) : object_int_new((int)(l * r));
+            break;
+        case TOKEN_SLASH:
+            if (r == 0) {
+                object_free(left);
+                object_free(right);
+                return object_error_new("Division by zero");
+            }
+            result = is_float ? object_float_new(l / r) : object_int_new((int)(l / r));
+            break;
+        case TOKEN_MODULO:
+            if (r == 0) {
+                object_free(left);
+                object_free(right);
+                return object_error_new("Division by zero");
+            }
+            result = object_int_new((int)l % (int)r);
+            break;
+        case TOKEN_POWER:
+            result = is_float ? object_float_new(pow(l, r)) : object_int_new((int)pow(l, r));
+            break;
+        case TOKEN_LT:
+            result = object_boolean_new(l < r);
+            break;
+        case TOKEN_GT:
+            result = object_boolean_new(l > r);
+            break;
+        case TOKEN_LTE:
+            result = object_boolean_new(l <= r);
+            break;
+        case TOKEN_GTE:
+            result = object_boolean_new(l >= r);
+            break;
+        case TOKEN_EQ:
+            result = object_boolean_new(l == r);
+            break;
+        case TOKEN_NEQ:
+            result = object_boolean_new(l != r);
+            break;
+        case TOKEN_AND:
+            result = object_boolean_new(l && r);
+            break;
+        case TOKEN_OR:
+            result = object_boolean_new(l || r);
+            break;
+        default:
+            safe_free(left);
+            safe_free(right);
+            return object_error_new("Unknown operator");
+    }
+    
+    safe_free(left);
+    safe_free(right);
+    return result;
+}
+
+static Object* eval_power(Interpreter* interp, PowerExpression* power) {
+    Object* left = eval_expression(interp, power->left);
+    if (left->type == OBJ_ERROR) return left;
+    
+    Object* right = eval_expression(interp, power->right);
+    if (right->type == OBJ_ERROR) {
+        safe_free(left);
+        return right;
+    }
+    
+    if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
+        safe_free(left);
+        safe_free(right);
+        return object_error_new("Cannot perform power on non-numbers");
+    }
+    
+    double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
+    double r = right->type == OBJ_INT ? right->as.int_val : right->as.float_val;
+    int is_float = left->type == OBJ_FLOAT || right->type == OBJ_FLOAT;
+    
+    Object* result = is_float ? object_float_new(pow(l, r)) : object_int_new((int)pow(l, r));
+    safe_free(left);
+    safe_free(right);
+    return result;
+}
+
+static Object* eval_if(Interpreter* interp, IfExpression* if_expr) {
+    Object* condition = eval_expression(interp, if_expr->condition);
+    if (condition->type == OBJ_ERROR) return condition;
+    
+    int is_true = 0;
+    if (condition->type == OBJ_BOOLEAN) {
+        is_true = condition->as.bool_val;
+    } else if (condition->type == OBJ_NULL) {
+        is_true = 0;
+    } else if (condition->type == OBJ_INT) {
+        is_true = condition->as.int_val != 0;
+    } else if (condition->type == OBJ_FLOAT) {
+        is_true = condition->as.float_val != 0;
+    } else if (condition->type == OBJ_STRING) {
+        is_true = strlen(condition->as.string_val) > 0;
+    }
+    safe_free(condition);
+    
+    if (is_true) {
+        return eval_block(interp, (BlockStatement*)if_expr->consequence);
+    } else if (if_expr->alternative) {
+        /* else if → nested NODE_IF */
+        if (if_expr->alternative->type == NODE_IF) {
+            return eval_if(interp, (IfExpression*)if_expr->alternative);
+        }
+        /* else → block */
+        return eval_block(interp, (BlockStatement*)if_expr->alternative);
+    }
+    return object_null_new();
+}
+
+static Object* eval_while(Interpreter* interp, WhileExpression* while_expr) {
+    while (1) {
+        Object* condition = eval_expression(interp, while_expr->condition);
+        if (condition->type == OBJ_ERROR) return condition;
+        
+        int is_true = 0;
+        if (condition->type == OBJ_BOOLEAN) {
+            is_true = condition->as.bool_val;
+        } else if (condition->type == OBJ_INT) {
+            is_true = condition->as.int_val != 0;
+        } else if (condition->type == OBJ_FLOAT) {
+            is_true = condition->as.float_val != 0;
+        }
+        object_free(condition);
+        
+        if (!is_true) break;
+        
+        Object* result = eval_block(interp, (BlockStatement*)while_expr->body);
+        if (result->type == OBJ_BREAK) {
+            object_free(result);
+            break;
+        }
+        if (result->type == OBJ_CONTINUE) {
+            object_free(result);
+            continue;
+        }
+        if (result->type == OBJ_ERROR || result->type == OBJ_RETURN) {
+            return result;
+        }
+        object_free(result);
+    }
+    return object_null_new();
+}
+
+static Object* eval_for(Interpreter* interp, ForExpression* for_expr) {
+    Environment* old_env = interp->env;
+    interp->env = env_new(old_env);
+    
+    if (for_expr->initializer) {
+        Object* init = eval_statement(interp, for_expr->initializer);
+        if (init->type == OBJ_ERROR) {
+            env_free(interp->env);
+            interp->env = old_env;
+            return init;
+        }
+        object_free(init);
+    }
+    
+    while (1) {
+        if (for_expr->condition) {
+            Object* condition = eval_expression(interp, for_expr->condition);
+            if (condition->type == OBJ_ERROR) {
+                env_free(interp->env);
+                interp->env = old_env;
+                return condition;
+            }
+            int is_true = 0;
+            if (condition->type == OBJ_BOOLEAN) {
+                is_true = condition->as.bool_val;
+            } else if (condition->type == OBJ_INT) {
+                is_true = condition->as.int_val != 0;
+            }
+            object_free(condition);
+            if (!is_true) break;
+        }
+        
+        Object* result = eval_block(interp, (BlockStatement*)for_expr->body);
+        if (result->type == OBJ_BREAK) {
+            object_free(result);
+            break;
+        }
+        if (result->type == OBJ_CONTINUE) {
+            object_free(result);
+            goto increment;
+        }
+        if (result->type == OBJ_ERROR || result->type == OBJ_RETURN) {
+            env_free(interp->env);
+            interp->env = old_env;
+            return result;
+        }
+        object_free(result);
+        
+        increment:
+        if (for_expr->increment) {
+            Object* inc = eval_expression(interp, for_expr->increment);
+            if (inc->type == OBJ_ERROR) {
+                env_free(interp->env);
+                interp->env = old_env;
+                return inc;
+            }
+            object_free(inc);
+        }
+    }
+    
+    env_free(interp->env);
+    interp->env = old_env;
+    return object_null_new();
+}
+
+static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
+    Object* iterable = eval_expression(interp, for_in->iterable);
+    if (iterable->type == OBJ_ERROR) return iterable;
+    
+    if (iterable->type != OBJ_ARRAY) {
+        object_free(iterable);
+        return object_error_new("For-in requires array");
+    }
+    
+    Environment* old_env = interp->env;
+    interp->env = env_new(old_env);
+    
+    Object** elems = (Object**)iterable->as.array.elements;
+    for (int i = 0; i < iterable->as.array.count; i++) {
+        env_set(interp->env, for_in->variable, object_clone(elems[i]));
+        
+        Object* result = eval_block(interp, (BlockStatement*)for_in->body);
+        if (result->type == OBJ_BREAK) {
+            object_free(result);
+            break;
+        }
+        if (result->type == OBJ_CONTINUE) {
+            object_free(result);
+            continue;
+        }
+        if (result->type == OBJ_ERROR || result->type == OBJ_RETURN) {
+            env_free(interp->env);
+            interp->env = old_env;
+            object_free(iterable);
+            return result;
+        }
+        object_free(result);
+    }
+    
+    env_free(interp->env);
+    interp->env = old_env;
+    object_free(iterable);
+    return object_null_new();
+}
+
+static Object* eval_function(Interpreter* interp, FunctionLiteral* fn) {
+    return object_function_new(fn, interp->env);
+}
+
+static Object* eval_call(Interpreter* interp, CallExpression* call) {
+    Object* fn_obj = eval_expression(interp, call->function);
+    if (fn_obj->type == OBJ_ERROR) return fn_obj;
+    
+    Object** args = malloc(sizeof(Object*) * call->arg_count);
+    ASTNode* arg_expr = call->arguments;
+    for (int i = 0; i < call->arg_count; i++) {
+        args[i] = eval_expression(interp, arg_expr);
+        if (args[i]->type == OBJ_ERROR) {
+            Object* err = args[i];  /* Save before freeing args array */
+            for (int j = 0; j < i; j++) safe_free(args[j]);
+            free(args);
+            safe_free(fn_obj);
+            return err;
+        }
+        arg_expr = arg_expr->next;
+    }
+    
+    Object* result;
+    
+    if (fn_obj->type == OBJ_BUILTIN) {
+        Object* arg_array = object_array_new(call->arg_count);
+        Object** arr_elems = (Object**)arg_array->as.array.elements;
+        for (int i = 0; i < call->arg_count; i++) {
+            arr_elems[i] = args[i];
+        }
+        
+        BuiltinFn fn = NULL;
+        for (int i = 0; i < builtin_count; i++) {
+            if (strcmp(builtins[i].name, fn_obj->as.builtin.name) == 0) {
+                fn = builtins[i].fn;
+                break;
+            }
+        }
+        
+        if (fn) {
+            result = fn(arg_array);
+        } else {
+            result = object_error_new("Unknown builtin function");
+        }
+        /* Free arg_array: free non-array elements (clones), skip arrays (shared).
+         * Arrays from identifier evaluation are raw env pointers and must not
+         * be freed here. Array literals are owned by the arg_array and would
+         * leak, but that's a minor leak. */
+        Object** aelems = (Object**)arg_array->as.array.elements;
+        for (int i = 0; i < arg_array->as.array.count; i++) {
+            if (aelems[i]->type != OBJ_ARRAY) {
+                object_free(aelems[i]);
+            }
+        }
+        free(arg_array->as.array.elements);
+        free(arg_array);
+        free(args);
+        safe_free(fn_obj);
+        return result;
+    }
+    
+    if (fn_obj->type == OBJ_CLASS) {
+        Object* instance = object_new(OBJ_INSTANCE);
+        instance->as.instance.class_name = strdup(fn_obj->as.class.name);
+        instance->as.instance.fields = NULL;
+        instance->as.instance.field_count = 0;
+        
+        Object** methods = fn_obj->as.class.methods;
+        int method_count = fn_obj->as.class.method_count;
+        
+        for (int i = 0; i < method_count; i += 2) {
+            char* method_name = methods[i]->as.string_val;
+            Object* method = methods[i + 1];
+            
+            if (strcmp(method_name, "init") == 0 && method->type == OBJ_FUNCTION) {
+                FunctionLiteral* init_fn = method->as.function.def;
+                Environment* init_env = env_new(method->as.function.env);
+                env_set(init_env, "self", instance);
+                
+                for (int j = 0; j < init_fn->param_count && j < call->arg_count; j++) {
+                    env_set(init_env, init_fn->param_names[j], object_clone(args[j]));
+                }
+                
+                Environment* old_env = interp->env;
+                interp->env = init_env;
+                eval_block(interp, (BlockStatement*)init_fn->body);
+                interp->env = old_env;
+                env_free(init_env);
+            }
+        }
+        
+        instance->as.instance.methods = methods;
+        instance->as.instance.method_count = method_count;
+        
+        free(args);
+        object_free(fn_obj);
+        return instance;
+    }
+    
+    if (fn_obj->type != OBJ_FUNCTION) {
+        safe_free(fn_obj);
+        for (int i = 0; i < call->arg_count; i++) safe_free(args[i]);
+        free(args);
+        return object_error_new("Not a function");
+    }
+    
+    FunctionLiteral* fn_def = fn_obj->as.function.def;
+    Environment* fn_env = fn_obj->as.function.env;
+    Environment* call_env = env_new(fn_env);
+    
+    /* Clone array arguments before storing in call_env, since arrays from
+     * identifier evaluation are shared (raw env pointers). env_free(call_env)
+     * will free all values, so we need owned copies. */
+    for (int i = 0; i < fn_def->param_count; i++) {
+        if (args[i]->type == OBJ_ARRAY) {
+            env_set(call_env, fn_def->param_names[i], object_clone(args[i]));
+        } else {
+            env_set(call_env, fn_def->param_names[i], args[i]);
+        }
+    }
+    
+    Environment* old_env = interp->env;
+    interp->env = call_env;
+    
+    result = eval_block(interp, (BlockStatement*)fn_def->body);
+    
+    interp->env = old_env;
+    env_free(call_env);
+    object_free(fn_obj);
+    free(args);
+    
+    if (result->type == OBJ_RETURN) {
+        Object* val = result->as.return_val.value;
+        result->as.return_val.value = NULL;  /* prevent object_free from freeing val */
+        object_free(result);  /* frees only the OBJ_RETURN wrapper */
+        return val;
+    }
+    return result;
+}
+
+static Object* eval_array(Interpreter* interp, ArrayLiteral* arr) {
+    int count = arr->count;
+    Object* array = object_array_new(count);
+    Object** elements = (Object**)array->as.array.elements;
+    ASTNode* elem = arr->elements;
+    for (int i = 0; i < count; i++) {
+        elements[i] = eval_expression(interp, elem);
+        if (elements[i]->type == OBJ_ERROR) {
+            for (int j = 0; j < i; j++) object_free(elements[j]);
+            free(elements);
+            array->as.array.elements = NULL;
+            object_free(array);
+            return elements[i];
+        }
+        elem = elem->next;
+    }
+    return array;
+}
+
+static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
+    Object* left = eval_expression(interp, idx->left);
+    if (left->type == OBJ_ERROR) return left;
+    
+    Object* index = eval_expression(interp, idx->index);
+    if (index->type == OBJ_ERROR) {
+        safe_free(left);
+        return index;
+    }
+    
+    /* String indexing: text[0] returns a 1-char string */
+    if (left->type == OBJ_STRING) {
+        if (index->type != OBJ_INT) {
+            safe_free(left);
+            safe_free(index);
+            return object_error_new("String index must be integer");
+        }
+        int i = index->as.int_val;
+        int len = strlen(left->as.string_val);
+        if (i < 0 || i >= len) {
+            safe_free(left);
+            safe_free(index);
+            return object_error_new("String index out of bounds");
+        }
+        char buf[2] = { left->as.string_val[i], 0 };
+        Object* result = object_string_new(buf);
+        safe_free(left);
+        safe_free(index);
+        return result;
+    }
+    
+    /* Map indexing: map["key"] returns the value */
+    if (left->type == OBJ_ARRAY && left->as.array.count > 0) {
+        /* Check if this is a map (stored as array of key-value pairs) */
+        /* For now, we support array indexing only */
+    }
+    
+    if (left->type != OBJ_ARRAY) {
+        safe_free(left);
+        safe_free(index);
+        return object_error_new("Index operator not supported");
+    }
+    
+    if (index->type != OBJ_INT) {
+        safe_free(left);
+        safe_free(index);
+        return object_error_new("Index must be integer");
+    }
+    
+    int i = index->as.int_val;
+    if (i < 0 || i >= left->as.array.count) {
+        safe_free(left);
+        safe_free(index);
+        return object_error_new("Index out of bounds");
+    }
+    
+    Object** elems = (Object**)left->as.array.elements;
+    Object* result = object_clone(elems[i]);
+    safe_free(left);
+    safe_free(index);
+    return result;
+}
+
+static Object* eval_match(Interpreter* interp, MatchExpression* match) {
+    Object* value = eval_expression(interp, match->value);
+    if (value->type == OBJ_ERROR) return value;
+    
+    ASTNode* case_node = match->cases;
+    while (case_node) {
+        CaseClause* case_clause = (CaseClause*)case_node;
+        Object* pattern = eval_expression(interp, case_clause->pattern);
+        if (pattern->type == OBJ_ERROR) {
+            object_free(value);
+            return pattern;
+        }
+        
+        int match_found = 0;
+        if (value->type == OBJ_INT && pattern->type == OBJ_INT) {
+            match_found = value->as.int_val == pattern->as.int_val;
+        } else if (value->type == OBJ_STRING && pattern->type == OBJ_STRING) {
+            match_found = strcmp(value->as.string_val, pattern->as.string_val) == 0;
+        } else if (value->type == OBJ_BOOLEAN && pattern->type == OBJ_BOOLEAN) {
+            match_found = value->as.bool_val == pattern->as.bool_val;
+        }
+        
+        object_free(pattern);
+        
+        if (match_found) {
+            safe_free(value);
+            /* Body can be a block { } or a single expression */
+            if (case_clause->body->type == NODE_BLOCK) {
+                return eval_block(interp, (BlockStatement*)case_clause->body);
+            }
+            return eval_expression(interp, case_clause->body);
+        }
+        
+        case_node = case_node->next;
+    }
+    
+    if (match->default_case) {
+        safe_free(value);
+        if (match->default_case->type == NODE_BLOCK) {
+            return eval_block(interp, (BlockStatement*)match->default_case);
+        }
+        return eval_expression(interp, match->default_case);
+    }
+    
+    object_free(value);
+    return object_null_new();
+}
+
+static Object* eval_expression(Interpreter* interp, ASTNode* node) {
+    if (!node) return object_null_new();
+    
+    switch (node->type) {
+        case NODE_INTEGER:
+            return object_int_new(((IntegerLiteral*)node)->value);
+        
+        case NODE_FLOAT:
+            return object_float_new(((FloatLiteral*)node)->value);
+        
+        case NODE_STRING:
+            return object_string_new(((StringLiteral*)node)->value);
+        
+        case NODE_INTERPOLATED: {
+            InterpolatedString* is = (InterpolatedString*)node;
+            return object_string_new(is->value);
+        }
+        
+        case NODE_BOOLEAN:
+            return object_boolean_new(((ASTNode*)node)->token->type == TOKEN_TRUE ? 1 : 0);
+        
+        case NODE_NULL:
+            return object_null_new();
+        
+        case NODE_IDENTIFIER: {
+            Identifier* ident = (Identifier*)node;
+            const char* name = ident->base.token->literal;
+            for (int i = 0; i < builtin_count; i++) {
+                if (strcmp(builtins[i].name, name) == 0) {
+                    return object_builtin_new(name);
+                }
+            }
+            Object* val = env_get(interp->env, name);
+            if (!val) {
+                return object_error_new("Undefined variable");
+            }
+            /* Arrays are reference types (for push/pop mutation).
+             * Other types are cloned to avoid double-free. */
+            if (val->type == OBJ_ARRAY) {
+                return val;  /* return raw pointer — caller must NOT free this */
+            }
+            return object_clone(val);
+        }
+        
+        case NODE_PREFIX:
+            return eval_prefix(interp, (PrefixExpression*)node);
+        
+        case NODE_INFIX:
+            return eval_infix(interp, (InfixExpression*)node);
+        
+        case NODE_POWER:
+            return eval_power(interp, (PowerExpression*)node);
+        
+        case NODE_IF:
+            return eval_if(interp, (IfExpression*)node);
+        
+        case NODE_WHILE:
+            return eval_while(interp, (WhileExpression*)node);
+        
+        case NODE_FOR:
+            return eval_for(interp, (ForExpression*)node);
+        
+        case NODE_FOR_IN:
+            return eval_for_in(interp, (ForInExpression*)node);
+        
+        case NODE_FUNCTION:
+            return eval_function(interp, (FunctionLiteral*)node);
+        
+        case NODE_FUNC: {
+            FuncDeclaration* fn = (FuncDeclaration*)node;
+            FunctionLiteral* func_def = (FunctionLiteral*)ast_node_new(NODE_FUNCTION, node->token);
+            func_def->parameters = NULL;
+            func_def->param_names = fn->param_names;
+            func_def->param_count = fn->param_count;
+            func_def->body = fn->body;
+            return object_function_new(func_def, interp->env);
+        }
+        
+        case NODE_CALL:
+            return eval_call(interp, (CallExpression*)node);
+        
+        case NODE_ARRAY:
+            return eval_array(interp, (ArrayLiteral*)node);
+        
+        case NODE_INDEX:
+            return eval_index(interp, (IndexExpression*)node);
+        
+        case NODE_MATCH:
+            return eval_match(interp, (MatchExpression*)node);
+        
+        case NODE_ASSIGN: {
+            AssignExpression* assign = (AssignExpression*)node;
+            Object* value = eval_expression(interp, assign->value);
+            if (value->type == OBJ_ERROR) return value;
+            
+            if (assign->left->type != NODE_IDENTIFIER) {
+                safe_free(value);
+                return object_error_new("Invalid assignment target");
+            }
+            
+            Identifier* ident = (Identifier*)assign->left;
+            /* In new Sino syntax, `name = value` creates the variable if it
+             * doesn't exist (like Python). env_set creates or updates. */
+            env_set(interp->env, ident->base.token->literal, value);
+            return object_clone(value);
+        }
+        
+        case NODE_COMPOUND_ASSIGN: {
+            CompoundAssignExpression* ca = (CompoundAssignExpression*)node;
+            if (ca->target->type != NODE_IDENTIFIER) {
+                return object_error_new("Invalid compound assignment target");
+            }
+            Identifier* ident = (Identifier*)ca->target;
+            Object* old_val = env_get(interp->env, ident->base.token->literal);
+            if (!old_val) {
+                return object_error_new("Undefined variable in compound assignment");
+            }
+            Object* rhs = eval_expression(interp, ca->value);
+            if (rhs->type == OBJ_ERROR) return rhs;
+            
+            /* Compute: old_val OP rhs */
+            Object* result = NULL;
+            TokenType op = ca->op;
+            if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
+                int a = old_val->as.int_val;
+                int b = rhs->as.int_val;
+                int r = 0;
+                if (op == TOKEN_PLUS_ASSIGN) r = a + b;
+                else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
+                else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
+                else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
+                else if (op == TOKEN_MODULO_ASSIGN) r = a % b;
+                result = object_int_new(r);
+            } else {
+                double a = (old_val->type == OBJ_INT) ? old_val->as.int_val : old_val->as.float_val;
+                double b = (rhs->type == OBJ_INT) ? rhs->as.int_val : rhs->as.float_val;
+                double r = 0;
+                if (op == TOKEN_PLUS_ASSIGN) r = a + b;
+                else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
+                else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
+                else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
+                else if (op == TOKEN_MODULO_ASSIGN) r = (int)a % (int)b;
+                result = object_float_new(r);
+            }
+            safe_free(rhs);
+            /* Use env_update to modify in the correct scope (walks up chain).
+             * If not found (shouldn't happen since env_get succeeded), use env_set. */
+            if (!env_update(interp->env, ident->base.token->literal, result)) {
+                env_set(interp->env, ident->base.token->literal, result);
+            }
+            return object_clone(result);
+        }
+        
+        case NODE_METHOD_CALL: {
+            MethodCallExpression* mc = (MethodCallExpression*)node;
+            Object* obj = eval_expression(interp, mc->object);
+            if (obj->type == OBJ_ERROR) return obj;
+            
+            /* String methods */
+            if (obj->type == OBJ_STRING) {
+                const char* str = obj->as.string_val;
+                int slen = strlen(str);
+                Object* result = NULL;
+                
+                if (strcmp(mc->method, "upper") == 0) {
+                    char* buf = malloc(slen + 1);
+                    for (int i = 0; i < slen; i++) buf[i] = toupper(str[i]);
+                    buf[slen] = 0;
+                    result = object_string_new(buf);
+                    free(buf);
+                } else if (strcmp(mc->method, "lower") == 0) {
+                    char* buf = malloc(slen + 1);
+                    for (int i = 0; i < slen; i++) buf[i] = tolower(str[i]);
+                    buf[slen] = 0;
+                    result = object_string_new(buf);
+                    free(buf);
+                } else if (strcmp(mc->method, "len") == 0) {
+                    result = object_int_new(slen);
+                } else if (strcmp(mc->method, "trim") == 0) {
+                    int start = 0, end = slen - 1;
+                    while (start <= end && isspace(str[start])) start++;
+                    while (end >= start && isspace(str[end])) end--;
+                    int newlen = end - start + 1;
+                    char* buf = malloc(newlen + 1);
+                    memcpy(buf, str + start, newlen);
+                    buf[newlen] = 0;
+                    result = object_string_new(buf);
+                    free(buf);
+                } else if (strcmp(mc->method, "reverse") == 0) {
+                    char* buf = malloc(slen + 1);
+                    for (int i = 0; i < slen; i++) buf[i] = str[slen - 1 - i];
+                    buf[slen] = 0;
+                    result = object_string_new(buf);
+                    free(buf);
+                } else if (strcmp(mc->method, "contains") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* arg_val = eval_expression(interp, arg);
+                    if (arg_val->type == OBJ_STRING) {
+                        result = object_boolean_new(strstr(str, arg_val->as.string_val) != NULL);
+                    } else {
+                        result = object_boolean_new(0);
+                    }
+                    safe_free(arg_val);
+                } else if (strcmp(mc->method, "starts_with") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* arg_val = eval_expression(interp, arg);
+                    if (arg_val->type == OBJ_STRING) {
+                        int plen = strlen(arg_val->as.string_val);
+                        result = object_boolean_new(slen >= plen && strncmp(str, arg_val->as.string_val, plen) == 0);
+                    } else {
+                        result = object_boolean_new(0);
+                    }
+                    safe_free(arg_val);
+                } else if (strcmp(mc->method, "ends_with") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* arg_val = eval_expression(interp, arg);
+                    if (arg_val->type == OBJ_STRING) {
+                        int slen2 = strlen(arg_val->as.string_val);
+                        result = object_boolean_new(slen >= slen2 && strcmp(str + slen - slen2, arg_val->as.string_val) == 0);
+                    } else {
+                        result = object_boolean_new(0);
+                    }
+                    safe_free(arg_val);
+                } else if (strcmp(mc->method, "replace") == 0 && mc->arg_count >= 2) {
+                    ASTNode* arg1 = mc->arguments;
+                    Object* old_val = eval_expression(interp, arg1);
+                    ASTNode* arg2 = arg1->next;
+                    Object* new_val = eval_expression(interp, arg2);
+                    if (old_val->type == OBJ_STRING && new_val->type == OBJ_STRING) {
+                        /* Simple replace (not in-place, replaces all) */
+                        char* old_str = old_val->as.string_val;
+                        char* new_str = new_val->as.string_val;
+                        int old_len = strlen(old_str);
+                        int new_len = strlen(new_str);
+                        /* Count occurrences */
+                        int count = 0;
+                        const char* p = str;
+                        while ((p = strstr(p, old_str)) != NULL) { count++; p += old_len; }
+                        /* Build result */
+                        int result_len = slen + count * (new_len - old_len);
+                        char* buf = malloc(result_len + 1);
+                        int bi = 0;
+                        p = str;
+                        const char* prev = str;
+                        while ((p = strstr(p, old_str)) != NULL) {
+                            memcpy(buf + bi, prev, p - prev);
+                            bi += p - prev;
+                            memcpy(buf + bi, new_str, new_len);
+                            bi += new_len;
+                            p += old_len;
+                            prev = p;
+                        }
+                        strcpy(buf + bi, prev);
+                        result = object_string_new(buf);
+                        free(buf);
+                    } else {
+                        result = object_error_new("replace requires string arguments");
+                    }
+                    safe_free(old_val);
+                    safe_free(new_val);
+                } else if (strcmp(mc->method, "split") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* sep_val = eval_expression(interp, arg);
+                    if (sep_val->type == OBJ_STRING) {
+                        char* sep = sep_val->as.string_val;
+                        int sep_len = strlen(sep);
+                        if (sep_len == 0) {
+                            /* Split into characters */
+                            Object* arr = object_array_new(slen);
+                            Object** elems = (Object**)arr->as.array.elements;
+                            for (int i = 0; i < slen; i++) {
+                                char buf[2] = { str[i], 0 };
+                                elems[i] = object_string_new(buf);
+                            }
+                            result = arr;
+                        } else {
+                            /* Split by separator */
+                            int count = 1;
+                            const char* p = str;
+                            while ((p = strstr(p, sep)) != NULL) { count++; p += sep_len; }
+                            Object* arr = object_array_new(count);
+                            Object** elems = (Object**)arr->as.array.elements;
+                            int idx2 = 0;
+                            const char* prev = str;
+                            p = str;
+                            while ((p = strstr(p, sep)) != NULL) {
+                                int part_len = p - prev;
+                                char* buf = malloc(part_len + 1);
+                                memcpy(buf, prev, part_len);
+                                buf[part_len] = 0;
+                                elems[idx2++] = object_string_new(buf);
+                                free(buf);
+                                p += sep_len;
+                                prev = p;
+                            }
+                            int part_len = strlen(prev);
+                            char* buf = malloc(part_len + 1);
+                            memcpy(buf, prev, part_len);
+                            buf[part_len] = 0;
+                            elems[idx2++] = object_string_new(buf);
+                            free(buf);
+                            result = arr;
+                        }
+                    } else {
+                        result = object_error_new("split requires string separator");
+                    }
+                    safe_free(sep_val);
+                }
+                
+                if (result) {
+                    safe_free(obj);
+                    return result;
+                }
+                /* Fall through to builtin method call if no string method matched */
+            }
+            
+            /* Array methods */
+            if (obj->type == OBJ_ARRAY) {
+                Object* result = NULL;
+                
+                if (strcmp(mc->method, "len") == 0) {
+                    result = object_int_new(obj->as.array.count);
+                } else if (strcmp(mc->method, "push") == 0 && mc->arg_count >= 1) {
+                    /* push modifies the array in place */
+                    ASTNode* arg = mc->arguments;
+                    Object* val = eval_expression(interp, arg);
+                    Object** elems = (Object**)obj->as.array.elements;
+                    int new_count = obj->as.array.count + 1;
+                    elems = realloc(elems, sizeof(Object*) * new_count);
+                    elems[new_count - 1] = object_clone(val);
+                    obj->as.array.elements = elems;
+                    obj->as.array.count = new_count;
+                    safe_free(val);
+                    result = object_null_new();
+                } else if (strcmp(mc->method, "pop") == 0) {
+                    if (obj->as.array.count == 0) {
+                        result = object_null_new();
+                    } else {
+                        Object** elems = (Object**)obj->as.array.elements;
+                        result = elems[obj->as.array.count - 1];
+                        obj->as.array.count--;
+                    }
+                } else if (strcmp(mc->method, "reverse") == 0) {
+                    int n = obj->as.array.count;
+                    Object** elems = (Object**)obj->as.array.elements;
+                    Object* arr = object_array_new(n);
+                    Object** new_elems = (Object**)arr->as.array.elements;
+                    for (int i = 0; i < n; i++) {
+                        new_elems[i] = object_clone(elems[n - 1 - i]);
+                    }
+                    result = arr;
+                }
+                
+                if (result) {
+                    safe_free(obj);
+                    return result;
+                }
+            }
+            
+            /* Fall through to generic builtin method call */
+            Object** args = malloc(sizeof(Object*) * (mc->arg_count + 1));
+            args[0] = obj;
+            int arg_count = 1;
+            ASTNode* arg_expr = mc->arguments;
+            for (int i = 0; i < mc->arg_count; i++) {
+                args[arg_count] = eval_expression(interp, arg_expr);
+                arg_count++;
+                arg_expr = arg_expr->next;
+            }
+            
+            Object* arg_array = object_array_new(arg_count);
+            Object** arr_elems = (Object**)arg_array->as.array.elements;
+            for (int i = 0; i < arg_count; i++) {
+                arr_elems[i] = args[i];
+            }
+            
+            BuiltinFn fn = NULL;
+            for (int i = 0; i < builtin_count; i++) {
+                if (strcmp(builtins[i].name, mc->method) == 0) {
+                    fn = builtins[i].fn;
+                    break;
+                }
+            }
+            
+            Object* result;
+            if (fn) {
+                result = fn(arg_array);
+            } else {
+                result = object_error_new("Unknown method");
+            }
+            
+            Object** aelems = (Object**)arg_array->as.array.elements;
+            for (int i = 0; i < arg_array->as.array.count; i++) {
+                if (aelems[i]->type != OBJ_ARRAY) {
+                    object_free(aelems[i]);
+                }
+            }
+            free(arg_array->as.array.elements);
+            free(arg_array);
+            free(args);
+            return result;
+        }
+        
+        case NODE_IMPORT:
+            /* Imports are no-ops for now (module system not yet implemented) */
+            return object_null_new();
+        
+        case NODE_STRUCT:
+        case NODE_ENUM:
+        case NODE_TRAIT:
+        case NODE_IMPL:
+        case NODE_TRY:
+        case NODE_DEFER:
+            /* These are parsed but not yet evaluated — return null */
+            return object_null_new();
+        
+        default:
+            return object_error_new("Unknown expression type");
+    }
+}
