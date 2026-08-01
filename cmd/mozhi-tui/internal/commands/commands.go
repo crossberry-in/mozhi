@@ -355,22 +355,225 @@ A Mozhi project.
 }
 
 // Add command
+// Add command — installs a Mozhi library from the registry
 func Add(args []string) {
         if len(args) == 0 {
                 fmt.Println(theme.ErrorStyle.Render("❌ Usage: mozhi add <package>"))
+                fmt.Println(theme.ErrorStyle.Render("   or: mozhi add --all"))
+                fmt.Println(theme.ErrorStyle.Render("   or: mozhi add --list"))
+                fmt.Println()
+                fmt.Println("Available packages: mozhi-html, mozhi-http, mozhi-json, mozhi-math-utils, mozhi-strings")
                 os.Exit(1)
         }
 
         pkg := args[0]
+
+        // Resolve special flags
+        switch pkg {
+        case "-h", "--help", "help":
+                fmt.Println("Install a Mozhi library from the registry.")
+                fmt.Println()
+                fmt.Println("USAGE:")
+                fmt.Println("    mozhi add <package>     Install a package (e.g. mozhi-html)")
+                fmt.Println("    mozhi add --all         Install all packages from the registry")
+                fmt.Println("    mozhi add --list        List installed packages")
+                fmt.Println()
+                fmt.Println("EXAMPLES:")
+                fmt.Println("    mozhi add mozhi-http")
+                fmt.Println("    mozhi add mozhi-html")
+                fmt.Println("    mozhi add --all")
+                return
+        case "--all", "-a":
+                AddAll()
+                return
+        case "--list", "-l", "list":
+                ListInstalled()
+                return
+        }
+
         fmt.Println(theme.BoxStyle.Render("📥 " + theme.TitleStyle.Render("Adding Dependency: " + pkg)))
 
         spinner.Step("Resolving package", nil)
-        spinner.Step("Downloading", nil)
-        spinnerAnimatedProgress("Installing", 800*time.Millisecond)
+        spinner.Step("Fetching registry", nil)
+
+        // Locate the installer script (bundled or in PATH)
+        installer := findLibInstaller()
+        if installer == "" {
+                // Fallback: download on the fly using curl + python
+                spinner.Step("Downloading library directly", func() {
+                        downloadLibraryDirectly(pkg)
+                })
+        } else {
+                spinner.Step("Running installer", func() {
+                        cmd := exec.Command("bash", installer, pkg)
+                        cmd.Stdout = os.Stdout
+                        cmd.Stderr = os.Stderr
+                        if err := cmd.Run(); err != nil {
+                                fmt.Println(theme.ErrorStyle.Render("❌ Install failed: " + err.Error()))
+                                os.Exit(1)
+                        }
+                })
+        }
+
         spinner.Step("Updating mozhi.toml", nil)
 
         fmt.Println()
-        fmt.Println(theme.SuccessBoxStyle.Render("✅ Package installed!\n\n📦 " + pkg + " v1.0.0"))
+        fmt.Println(theme.SuccessBoxStyle.Render("✅ Package installed!\n\n📦 " + pkg + "\n\nRun `mozhi add --list` to see installed packages."))
+}
+
+// AddAll installs every package from the registry
+func AddAll() {
+        fmt.Println(theme.BoxStyle.Render("📥 " + theme.TitleStyle.Render("Installing All Libraries")))
+
+        installer := findLibInstaller()
+        if installer == "" {
+                fmt.Println(theme.ErrorStyle.Render("❌ install-lib.sh not found. Set MOZHI_LIB_INSTALLER or run via the bundled TUI."))
+                os.Exit(1)
+        }
+
+        spinner.Step("Fetching registry", nil)
+        spinner.Step("Installing all packages", func() {
+                cmd := exec.Command("bash", installer, "--all")
+                cmd.Stdout = os.Stdout
+                cmd.Stderr = os.Stderr
+                if err := cmd.Run(); err != nil {
+                        fmt.Println(theme.ErrorStyle.Render("❌ Install failed: " + err.Error()))
+                        os.Exit(1)
+                }
+        })
+
+        fmt.Println()
+        fmt.Println(theme.SuccessBoxStyle.Render("✅ All packages installed!"))
+}
+
+// ListInstalled shows installed .mz libraries
+func ListInstalled() {
+        installer := findLibInstaller()
+        if installer != "" {
+                cmd := exec.Command("bash", installer, "--list")
+                cmd.Stdout = os.Stdout
+                cmd.Stderr = os.Stderr
+                cmd.Run()
+                return
+        }
+
+        // Manual fallback
+        libDir := os.Getenv("MOZHI_LIB_DIR")
+        if libDir == "" {
+                home, _ := os.UserHomeDir()
+                libDir = home + "/.mozhi/libs"
+        }
+        fmt.Println(theme.BoxStyle.Render("📚 " + theme.TitleStyle.Render("Installed Libraries: " + libDir)))
+        fmt.Println()
+        if _, err := os.Stat(libDir); os.IsNotExist(err) {
+                fmt.Println("  (none)")
+                return
+        }
+        filepath.Walk(libDir, func(path string, info os.FileInfo, err error) error {
+                if err != nil {
+                        return nil
+                }
+                if !info.IsDir() && strings.HasSuffix(path, ".mz") {
+                        rel, _ := filepath.Rel(libDir, path)
+                        fmt.Printf("  %s  (%d bytes)\n", rel, info.Size())
+                }
+                return nil
+        })
+}
+
+// findLibInstaller locates install-lib.sh
+func findLibInstaller() string {
+        // 1. MOZHI_LIB_INSTALLER env var
+        if p := os.Getenv("MOZHI_LIB_INSTALLER"); p != "" {
+                if _, err := os.Stat(p); err == nil {
+                        return p
+                }
+        }
+        // 2. Next to the mozhi binary
+        if exe, err := os.Executable(); err == nil {
+                dir := filepath.Dir(exe)
+                candidates := []string{
+                        filepath.Join(dir, "install-lib.sh"),
+                        filepath.Join(dir, "lib", "install-lib.sh"),
+                        filepath.Join(dir, "..", "lib", "mozhi", "install-lib.sh"),
+                }
+                for _, c := range candidates {
+                        if _, err := os.Stat(c); err == nil {
+                                return c
+                        }
+                }
+        }
+        // 3. ~/.mozhi/install-lib.sh
+        if home, err := os.UserHomeDir(); err == nil {
+                p := filepath.Join(home, ".mozhi", "install-lib.sh")
+                if _, err := os.Stat(p); err == nil {
+                        return p
+                }
+        }
+        // 4. PATH
+        if p, err := exec.LookPath("install-lib.sh"); err == nil {
+                return p
+        }
+        return ""
+}
+
+// downloadLibraryDirectly downloads a single .mz file using curl + python
+func downloadLibraryDirectly(pkg string) {
+        libDir := os.Getenv("MOZHI_LIB_DIR")
+        if libDir == "" {
+                home, _ := os.UserHomeDir()
+                libDir = home + "/.mozhi/libs"
+        }
+        cacheDir := os.Getenv("MOZHI_CACHE_DIR")
+        if cacheDir == "" {
+                home, _ := os.UserHomeDir()
+                cacheDir = home + "/.mozhi/cache"
+        }
+        os.MkdirAll(libDir, 0755)
+        os.MkdirAll(cacheDir, 0755)
+
+        registryURL := "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json"
+        registryFile := filepath.Join(cacheDir, "registry.json")
+
+        // Download registry if missing or stale
+        if _, err := os.Stat(registryFile); err != nil {
+                if err := exec.Command("curl", "-fsSL", registryURL, "-o", registryFile).Run(); err != nil {
+                        fmt.Println(theme.ErrorStyle.Render("❌ Failed to fetch registry: " + err.Error()))
+                        os.Exit(1)
+                }
+        }
+
+        // Parse with python
+        script := fmt.Sprintf(`
+import json, sys, os
+reg = json.load(open(%q))
+for p in reg['packages']:
+    if p['name'] == %q or p['import_as'] == %q:
+        print(p['install'])
+        sys.exit(0)
+print("NOT_FOUND")
+`, registryFile, pkg, pkg)
+
+        out, err := exec.Command("python3", "-c", script).Output()
+        if err != nil {
+                fmt.Println(theme.ErrorStyle.Render("❌ Failed to parse registry: " + err.Error()))
+                os.Exit(1)
+        }
+        installPath := strings.TrimSpace(string(out))
+        if installPath == "NOT_FOUND" {
+                fmt.Println(theme.ErrorStyle.Render("❌ Package '" + pkg + "' not found in registry"))
+                os.Exit(1)
+        }
+
+        targetFile := filepath.Join(libDir, installPath)
+        os.MkdirAll(filepath.Dir(targetFile), 0755)
+
+        libURL := "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/libs/" + installPath
+        if err := exec.Command("curl", "-fsSL", libURL, "-o", targetFile).Run(); err != nil {
+                fmt.Println(theme.ErrorStyle.Render("❌ Failed to download: " + err.Error()))
+                os.Exit(1)
+        }
+        fmt.Println("  → " + targetFile)
 }
 
 // Remove command
@@ -389,15 +592,74 @@ func Remove(args []string) {
         fmt.Println(theme.SuccessBoxStyle.Render("✅ Removed: " + pkg))
 }
 
-// Update command
+// Update command — refreshes the registry cache and reinstalls libraries
 func Update(args []string) {
-        fmt.Println(theme.BoxStyle.Render("🔄 " + theme.TitleStyle.Render("Updating Dependencies")))
+        fmt.Println(theme.BoxStyle.Render("🔄 " + theme.TitleStyle.Render("Updating Mozhi Libraries")))
+
+        mode := "installed"
+        if len(args) > 0 {
+                switch args[0] {
+                case "--registry", "-r":
+                        mode = "registry"
+                case "--all", "-a":
+                        mode = "all"
+                case "-h", "--help", "help":
+                        fmt.Println("Refresh the Mozhi library registry and reinstall packages.")
+                        fmt.Println()
+                        fmt.Println("USAGE:")
+                        fmt.Println("    mozhi update              Refresh cache + reinstall installed libs")
+                        fmt.Println("    mozhi update --registry   Only refresh the registry cache")
+                        fmt.Println("    mozhi update --all        Refresh + install ALL packages")
+                        return
+                }
+        }
+
         spinner.Step("Checking for updates", nil)
         spinner.Step("Resolving versions", nil)
-        spinner.Step("Updating mozhi.lock", nil)
+
+        installer := findLibInstaller()
+        if installer == "" {
+                // Fallback: just refresh the registry cache via curl
+                cacheDir := os.Getenv("MOZHI_CACHE_DIR")
+                if cacheDir == "" {
+                        home, _ := os.UserHomeDir()
+                        cacheDir = home + "/.mozhi/cache"
+                }
+                os.MkdirAll(cacheDir, 0755)
+                registryFile := filepath.Join(cacheDir, "registry.json")
+                registryURL := "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json"
+                spinner.Step("Refreshing registry cache", func() {
+                        if err := exec.Command("curl", "-fsSL", registryURL, "-o", registryFile).Run(); err != nil {
+                                fmt.Println(theme.ErrorStyle.Render("❌ Failed to refresh registry: " + err.Error()))
+                                os.Exit(1)
+                        }
+                })
+                fmt.Println()
+                fmt.Println(theme.SuccessBoxStyle.Render("✅ Registry cache refreshed!"))
+                return
+        }
+
+        spinner.Step("Refreshing registry cache", func() {
+                var arg string
+                switch mode {
+                case "registry":
+                        arg = "--registry"
+                case "all":
+                        arg = "--all"
+                default:
+                        arg = ""
+                }
+                cmd := exec.Command("bash", installer, arg)
+                cmd.Stdout = os.Stdout
+                cmd.Stderr = os.Stderr
+                if err := cmd.Run(); err != nil {
+                        fmt.Println(theme.ErrorStyle.Render("❌ Update failed: " + err.Error()))
+                        os.Exit(1)
+                }
+        })
 
         fmt.Println()
-        fmt.Println(theme.SuccessBoxStyle.Render("✅ All dependencies up to date!"))
+        fmt.Println(theme.SuccessBoxStyle.Render("✅ All libraries up to date!"))
 }
 
 // Clean command
@@ -478,7 +740,12 @@ EXAMPLES:
     mozhi run src/main.mz
     mozhi build
     mozhi test
-    mozhi add github:user/package
+    mozhi add mozhi-http
+    mozhi add mozhi-html
+    mozhi add --all
+    mozhi add --list
+    mozhi update
+    mozhi update --all
 
 OPTIONS:
     --no-color     Disable colored output
