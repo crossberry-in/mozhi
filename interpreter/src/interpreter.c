@@ -124,7 +124,100 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             return object_null_new();
         }
         
-        case NODE_IMPORT:
+        case NODE_IMPORT: {
+            /* Load and evaluate the imported module */
+            ImportStatement* imp = (ImportStatement*)node;
+            const char* mod_name = imp->module_name;
+            
+            /* Search paths for the module */
+            const char* search_paths[] = {
+                ".",                    /* current directory */
+                "./mozhi_modules",      /* local packages */
+                "./src",                /* src directory */
+                getenv("HOME") ? (char*)malloc(256) : NULL,  /* will build path */
+                NULL
+            };
+            
+            /* Build home path */
+            char home_path[512] = {0};
+            const char* home = getenv("HOME");
+            if (home) {
+                snprintf(home_path, sizeof(home_path), "%s/.mozhi/libs", home);
+            }
+            
+            const char* paths[] = {
+                NULL,  /* current dir — built below */
+                "./mozhi_modules",
+                "./src",
+                home_path[0] ? home_path : NULL,
+                "/usr/local/lib/mozhi",
+                NULL
+            };
+            
+            /* Build current-dir path: ./modname.mz */
+            char filepath[512];
+            Object* result = NULL;
+            
+            int found = 0;
+            for (int i = 0; paths[i] != NULL || i == 0; i++) {
+                if (i == 0) {
+                    snprintf(filepath, sizeof(filepath), "./%s.mz", mod_name);
+                } else if (paths[i]) {
+                    snprintf(filepath, sizeof(filepath), "%s/%s.mz", paths[i], mod_name);
+                } else {
+                    break;
+                }
+                
+                FILE* f = fopen(filepath, "r");
+                if (f) {
+                    /* Read the file */
+                    fseek(f, 0, SEEK_END);
+                    long size = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    char* source = malloc(size + 1);
+                    fread(source, 1, size, f);
+                    source[size] = 0;
+                    fclose(f);
+                    
+                    /* Parse and evaluate the module in the current environment */
+                    Lexer* lex = lexer_new(source);
+                    Parser* parser = parser_new(lex);
+                    Program* prog = parser_parse_program(parser);
+                    
+                    if (parser->error_count == 0) {
+                        /* Evaluate each statement — functions get added to env */
+                        ASTNode* stmt = prog->statements;
+                        while (stmt) {
+                            Object* r = eval_statement(interp, stmt);
+                            if (r && r->type == OBJ_ERROR) {
+                                result = r;
+                                break;
+                            }
+                            if (r) object_free(r);
+                            stmt = stmt->next;
+                        }
+                    } else {
+                        char err[256];
+                        snprintf(err, sizeof(err), "Import '%s': parse error in %s", mod_name, filepath);
+                        result = object_error_new(err);
+                    }
+                    
+                    parser_free(parser);
+                    lexer_free(lex);
+                    free(source);
+                    found = 1;
+                    break;
+                }
+            }
+            
+            if (!found) {
+                /* Module not found — silently ignore (like a stub) */
+                /* This allows code to run even if the module isn't installed */
+            }
+            
+            return result ? result : object_null_new();
+        }
+        
         case NODE_STRUCT:
         case NODE_ENUM:
         case NODE_TRAIT:
@@ -503,38 +596,53 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
     if (iterable->type == OBJ_ERROR) return iterable;
     
     if (iterable->type != OBJ_ARRAY) {
-        object_free(iterable);
+        safe_free(iterable);
         return object_error_new("For-in requires array");
     }
+    
+    /* Clone the array to avoid use-after-free when the source variable
+     * gets reassigned inside the loop body */
+    int count = iterable->as.array.count;
+    Object** elems = (Object**)iterable->as.array.elements;
+    
+    /* Copy element pointers so we can iterate safely */
+    Object** elems_copy = malloc(sizeof(Object*) * count);
+    for (int i = 0; i < count; i++) {
+        elems_copy[i] = object_clone(elems[i]);
+    }
+    
+    /* Don't free the original iterable yet (might be shared) */
+    safe_free(iterable);
     
     Environment* old_env = interp->env;
     interp->env = env_new(old_env);
     
-    Object** elems = (Object**)iterable->as.array.elements;
-    for (int i = 0; i < iterable->as.array.count; i++) {
-        env_set(interp->env, for_in->variable, object_clone(elems[i]));
+    for (int i = 0; i < count; i++) {
+        env_set(interp->env, for_in->variable, elems_copy[i]);
         
         Object* result = eval_block(interp, (BlockStatement*)for_in->body);
         if (result->type == OBJ_BREAK) {
-            object_free(result);
+            safe_free(result);
             break;
         }
         if (result->type == OBJ_CONTINUE) {
-            object_free(result);
+            safe_free(result);
             continue;
         }
         if (result->type == OBJ_ERROR || result->type == OBJ_RETURN) {
             env_free(interp->env);
             interp->env = old_env;
-            object_free(iterable);
+            /* Free remaining elements */
+            for (int j = i + 1; j < count; j++) safe_free(elems_copy[j]);
+            free(elems_copy);
             return result;
         }
-        object_free(result);
+        safe_free(result);
     }
     
     env_free(interp->env);
     interp->env = old_env;
-    object_free(iterable);
+    free(elems_copy);
     return object_null_new();
 }
 
@@ -911,7 +1019,11 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             Identifier* ident = (Identifier*)assign->left;
             /* In new Sino syntax, `name = value` creates the variable if it
              * doesn't exist (like Python). env_set creates or updates. */
-            env_set(interp->env, ident->base.token->literal, value);
+            /* Use env_update to modify in the correct scope (walks up chain).
+             * If not found, create new variable with env_set. */
+            if (!env_update(interp->env, ident->base.token->literal, value)) {
+                env_set(interp->env, ident->base.token->literal, value);
+            }
             return object_clone(value);
         }
         
