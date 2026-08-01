@@ -17,13 +17,22 @@ const VERSION = "0.1.0"
 
 // findInterpreter finds the mozhi-interpreter binary
 func findInterpreter() string {
-        for _, name := range []string{"mozhi-interpreter", "mozhi"} {
+        // Check MOZHI_INTERPRETER env var first
+        if env := os.Getenv("MOZHI_INTERPRETER"); env != "" {
+                if _, err := os.Stat(env); err == nil {
+                        return env
+                }
+        }
+        for _, name := range []string{"mozhi-interpreter"} {
                 if path, err := exec.LookPath(name); err == nil {
                         return path
                 }
         }
         // Check common locations
-        for _, p := range []string{"/usr/local/bin/mozhi-interpreter", os.Getenv("HOME") + "/.mozhi/bin/mozhi-interpreter"} {
+        for _, p := range []string{
+                "/usr/local/bin/mozhi-interpreter",
+                os.Getenv("HOME") + "/.mozhi/bin/mozhi-interpreter",
+        } {
                 if _, err := os.Stat(p); err == nil {
                         return p
                 }
@@ -31,11 +40,44 @@ func findInterpreter() string {
         return ""
 }
 
-// findPkg finds the mozhi package manager
+// findPkg finds the mozhi package manager (Python dispatcher)
 func findPkg() string {
         for _, name := range []string{"mozhi"} {
                 if path, err := exec.LookPath(name); err == nil {
-                        return path
+                        // Check it's not the Go TUI itself
+                        if !strings.Contains(path, "mozhi-tui") {
+                                return path
+                        }
+                }
+        }
+        // Check for the Python script in known locations
+        for _, p := range []string{
+                "/usr/local/bin/mozhi",
+                os.Getenv("HOME") + "/.mozhi/bin/mozhi",
+        } {
+                if _, err := os.Stat(p); err == nil {
+                        // Read first line to check if it's a Python script
+                        data, err := os.ReadFile(p)
+                        if err == nil && strings.HasPrefix(string(data), "#!") {
+                                return p
+                        }
+                }
+        }
+        return ""
+}
+
+// findPythonPkg finds the mozhi Python package manager script
+func findPythonPkg() string {
+        // Check for mozhi-ui.py alongside mozhi script
+        for _, p := range []string{
+                "/usr/local/bin/mozhi",
+                os.Getenv("HOME") + "/.mozhi/bin/mozhi",
+        } {
+                if _, err := os.Stat(p); err == nil {
+                        data, err := os.ReadFile(p)
+                        if err == nil && strings.HasPrefix(string(data), "#!") {
+                                return p
+                        }
                 }
         }
         return ""
@@ -81,27 +123,55 @@ func Run(args []string) {
         fmt.Println(theme.BoxStyle.Render("🚀 " + theme.TitleStyle.Render("Running "+file)))
         fmt.Println()
 
+        // Strategy 1: Try mozhi-interpreter binary directly
         interp := findInterpreter()
-        if interp == "" {
-                fmt.Println(theme.WarningStyle.Render("⚠️  Mozhi interpreter not found, using fallback"))
-                // Try to run with python mozhi-pkg
-                pkg := findPkg()
-                if pkg != "" {
-                        cmd := exec.Command("python3", pkg, file)
+        if interp != "" {
+                cmd := exec.Command(interp, file)
+                cmd.Stdout = os.Stdout
+                cmd.Stderr = os.Stderr
+                cmd.Stdin = os.Stdin
+                err := cmd.Run()
+                if err == nil {
+                        return
+                }
+                // If interpreter failed, try next strategy
+        }
+
+        // Strategy 2: Try the Python mozhi dispatcher (mozhi file.mz)
+        pkg := findPythonPkg()
+        if pkg != "" {
+                cmd := exec.Command("python3", pkg, file)
+                cmd.Stdout = os.Stdout
+                cmd.Stderr = os.Stderr
+                cmd.Stdin = os.Stdin
+                err := cmd.Run()
+                if err == nil {
+                        return
+                }
+        }
+
+        // Strategy 3: Try mozhi-interpreter from the mozhi-doc release
+        // Check if the C interpreter binary exists anywhere
+        for _, name := range []string{"mozhi-interpreter"} {
+                if path, err := exec.LookPath(name); err == nil {
+                        cmd := exec.Command(path, file)
                         cmd.Stdout = os.Stdout
                         cmd.Stderr = os.Stderr
+                        cmd.Stdin = os.Stdin
                         cmd.Run()
                         return
                 }
-                fmt.Println(theme.ErrorStyle.Render("❌ No Mozhi runtime found"))
-                os.Exit(1)
         }
 
-        cmd := exec.Command(interp, file)
-        cmd.Stdout = os.Stdout
-        cmd.Stderr = os.Stderr
-        cmd.Stdin = os.Stdin
-        cmd.Run()
+        // No interpreter found
+        fmt.Println(theme.ErrorBoxStyle.Render(
+                "❌ Mozhi interpreter not found!\n\n" +
+                        "📥 Install it with:\n\n" +
+                        "  curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash\n\n" +
+                        "💡 Or set MOZHI_INTERPRETER to the binary path:\n\n" +
+                        "  export MOZHI_INTERPRETER=/path/to/mozhi-interpreter",
+        ))
+        os.Exit(1)
 }
 
 // Test command
