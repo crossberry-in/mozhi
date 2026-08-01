@@ -23,6 +23,7 @@ func findInterpreter() string {
                         return env
                 }
         }
+        // Check for mozhi-interpreter on PATH
         for _, name := range []string{"mozhi-interpreter"} {
                 if path, err := exec.LookPath(name); err == nil {
                         return path
@@ -35,6 +36,19 @@ func findInterpreter() string {
         } {
                 if _, err := os.Stat(p); err == nil {
                         return p
+                }
+        }
+        // Also check for mozhi binary that is NOT a Python script (the C binary)
+        for _, p := range []string{
+                "/usr/local/bin/mozhi",
+                os.Getenv("HOME") + "/.mozhi/bin/mozhi",
+        } {
+                if _, err := os.Stat(p); err == nil {
+                        data, err := os.ReadFile(p)
+                        if err == nil && !strings.HasPrefix(string(data), "#!") {
+                                // It's a binary, not a Python script — use it!
+                                return p
+                        }
                 }
         }
         return ""
@@ -424,7 +438,6 @@ func Version() {
         fmt.Println()
         fmt.Println(theme.BoxStyle.Render(fmt.Sprintf(
                 "🧠 Mozhi %s\n\n"+
-                        "📦 Build:     Rust + C++ + ASM\n"+
                         "🏗️  Target:    %s/%s\n"+
                         "📄 Spec:      v2.0\n"+
                         "⚡ Runtime:   Tree-walking interpreter\n"+
