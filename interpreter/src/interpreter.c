@@ -214,22 +214,72 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                     }
                 }
             } else {
-                /* Old-style: import name.subname */
+                /* Old-style: import name  OR  import name.subname
+                 * This brings all functions into the CURRENT scope. */
+                /* Try: ./<name>.mz (current dir) */
                 snprintf(filepath, sizeof(filepath), "./%s.mz", mod_name);
                 FILE* f = fopen(filepath, "r");
                 if (f) { fclose(f); found = 1; }
-                if (!found) {
-                    if (home_path[0]) {
-                        snprintf(filepath, sizeof(filepath), "%s/%s.mz", home_path, mod_name);
-                        f = fopen(filepath, "r");
-                        if (f) { fclose(f); found = 1; }
+
+                /* Try: ~/.mozhi/libs/<name>/<name>.mz */
+                if (!found && home_path[0]) {
+                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, mod_name, mod_name);
+                    f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
+                }
+
+                /* Try: ~/.mozhi/libs/<name>.mz (flat file) */
+                if (!found && home_path[0]) {
+                    snprintf(filepath, sizeof(filepath), "%s/%s.mz", home_path, mod_name);
+                    f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
+                }
+
+                /* Try: lookup in registry.json cache by import_as */
+                if (!found && home_path[0]) {
+                    char registry_path[600];
+                    snprintf(registry_path, sizeof(registry_path), "%s/../cache/registry.json", home_path);
+                    FILE* rf = fopen(registry_path, "r");
+                    if (rf) {
+                        fseek(rf, 0, SEEK_END);
+                        long rsz = ftell(rf);
+                        fseek(rf, 0, SEEK_SET);
+                        char* rsrc = malloc(rsz + 1);
+                        fread(rsrc, 1, rsz, rf);
+                        rsrc[rsz] = 0;
+                        fclose(rf);
+
+                        /* Search for "import_as": "<mod_name>" */
+                        char needle[300];
+                        snprintf(needle, sizeof(needle), "\"import_as\": \"%s\"", mod_name);
+                        char* p = strstr(rsrc, needle);
+                        if (p) {
+                            char* inst = strstr(p, "\"install\":");
+                            if (inst) {
+                                char* q1 = strchr(inst + 10, '"');
+                                if (q1) {
+                                    char* q2 = strchr(q1 + 1, '"');
+                                    if (q2) {
+                                        size_t ilen = q2 - q1 - 1;
+                                        snprintf(filepath, sizeof(filepath), "%s/%.*s", home_path, (int)ilen, q1 + 1);
+                                        f = fopen(filepath, "r");
+                                        if (f) { fclose(f); found = 1; }
+                                    }
+                                }
+                            }
+                        }
+                        free(rsrc);
                     }
                 }
+
+                /* Try: ./mozhi_modules/<name>.mz */
                 if (!found) {
                     snprintf(filepath, sizeof(filepath), "./mozhi_modules/%s.mz", mod_name);
                     f = fopen(filepath, "r");
                     if (f) { fclose(f); found = 1; }
                 }
+
+                /* Try: ./src/<name>.mz */
                 if (!found) {
                     snprintf(filepath, sizeof(filepath), "./src/%s.mz", mod_name);
                     f = fopen(filepath, "r");
@@ -245,7 +295,12 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                              alias, pkg_name, pkg_name);
                     return object_error_new(err);
                 }
-                return object_null_new();
+                /* Old-style: give a helpful error */
+                char err[512];
+                snprintf(err, sizeof(err),
+                         "Cannot import '%s': file not found.\n  Run: mozhi add mozhi-%s\n  Or check ~/.mozhi/libs/%s/%s.mz",
+                         mod_name, mod_name, mod_name, mod_name);
+                return object_error_new(err);
             }
 
             /* Read the library file */
