@@ -265,50 +265,115 @@ func Doc(args []string) {
 // New command
 func New(args []string) {
         if len(args) == 0 {
-                fmt.Println(theme.ErrorStyle.Render("❌ Usage: mozhi new <project-name>"))
+                fmt.Println(theme.ErrorStyle.Render("❌ Usage: mozhi new <project-name> [--template <name>]"))
+                fmt.Println()
+                fmt.Println("Available templates:")
+                fmt.Println("  helloworld   - Minimal hello world")
+                fmt.Println("  basic        - Basic program with examples")
+                fmt.Println("  api          - JSON API server")
+                fmt.Println("  static       - Static file server")
+                fmt.Println("  react-mozhi  - React-like app with live reload")
+                fmt.Println("  fullstack    - Static + API + shell + multi-language")
+                fmt.Println()
+                fmt.Println("Examples:")
+                fmt.Println("  mozhi new myapp --template react-mozhi")
+                fmt.Println("  mozhi new myapi --template api")
+                fmt.Println("  mozhi new hello")
                 os.Exit(1)
         }
 
         name := args[0]
-        fmt.Println(theme.BoxStyle.Render("🌱 " + theme.TitleStyle.Render("Creating New Project: " + name)))
+        template := "basic"
 
-        steps := []string{
-                "Creating directory structure",
-                "Generating mozhi.toml",
-                "Creating source files",
-                "Setting up tests",
-                "Initializing git",
+        // Parse --template flag
+        for i := 1; i < len(args); i++ {
+                if args[i] == "--template" || args[i] == "-t" {
+                        if i+1 < len(args) {
+                                template = args[i+1]
+                                i++
+                        }
+                }
         }
 
-        for _, step := range steps {
-                spinner.Step(step, func() {
-                        // Actually create files
-                        if step == "Creating directory structure" {
-                                os.MkdirAll(filepath.Join(name, "src"), 0755)
-                                os.MkdirAll(filepath.Join(name, "tests"), 0755)
+        // Validate template name
+        validTemplates := map[string]bool{
+                "helloworld": true,
+                "basic":      true,
+                "api":        true,
+                "static":     true,
+                "react-mozhi": true,
+                "fullstack":  true,
+        }
+        if !validTemplates[template] {
+                fmt.Println(theme.ErrorStyle.Render("❌ Unknown template: " + template))
+                fmt.Println("Available: helloworld, basic, api, static, react-mozhi, fullstack")
+                os.Exit(1)
+        }
+
+        fmt.Println(theme.BoxStyle.Render("🌱 " + theme.TitleStyle.Render("Creating Project: " + name + " (template: " + template + ")")))
+
+        // Check if directory exists
+        if _, err := os.Stat(name); err == nil {
+                fmt.Println(theme.ErrorStyle.Render("❌ Directory already exists: " + name))
+                os.Exit(1)
+        }
+
+        // Try to download template from GitHub
+        baseURL := "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/templates/" + template
+
+        // Template file list per template
+        var files []string
+        switch template {
+        case "helloworld":
+                files = []string{"app.mz"}
+        case "basic":
+                files = []string{"app.mz", "README.md"}
+        case "api":
+                files = []string{"app.mz", "README.md", "public/index.html"}
+        case "static":
+                files = []string{"app.mz", "README.md", "public/index.html", "public/style.css", "public/script.js"}
+        case "react-mozhi":
+                files = []string{"app.mz", "README.md"}
+        case "fullstack":
+                files = []string{"app.mz", "README.md"}
+        default:
+                files = []string{"app.mz"}
+        }
+
+        // Create project directory
+        os.MkdirAll(name, 0755)
+
+        spinner.Step("Downloading template: "+template, func() {
+                for _, file := range files {
+                        dir := filepath.Dir(file)
+                        if dir != "." {
+                                os.MkdirAll(filepath.Join(name, dir), 0755)
                         }
-                        if step == "Generating mozhi.toml" {
-                                toml := fmt.Sprintf(`name = "%s"
+                        url := baseURL + "/" + file
+                        cmd := exec.Command("curl", "-fsSL", "--max-time", "30", url, "-o", filepath.Join(name, file))
+                        cmd.Run()
+                }
+        })
+
+        spinner.Step("Creating mozhi.toml", func() {
+                toml := fmt.Sprintf(`name = "%s"
 version = "0.1.0"
-edition = "2021"
-license = "MIT"
+edition = "2024"
+template = "%s"
 
 [build]
 type = "binary"
-`, name)
-                                os.WriteFile(filepath.Join(name, "mozhi.toml"), []byte(toml), 0644)
-                        }
-                        if step == "Creating source files" {
-                                content := fmt.Sprintf(`# %s
-echo("Hello from %s!")
-`, name, name)
-                                os.WriteFile(filepath.Join(name, "src", "main.mz"), []byte(content), 0644)
-                        }
-                })
-        }
+`, name, template)
+                os.WriteFile(filepath.Join(name, "mozhi.toml"), []byte(toml), 0644)
+        })
+
+        spinner.Step("Initializing git", func() {
+                cmd := exec.Command("git", "init", name)
+                cmd.Run()
+        })
 
         fmt.Println()
-        fmt.Println(theme.SuccessBoxStyle.Render(fmt.Sprintf("🎉 Project '%s' created!\n\n📁 %s/\n   ├── src/main.mz\n   ├── tests/\n   ├── mozhi.toml\n   └── README.md\n\n🚀 Next steps:\n   cd %s\n   mozhi run src/main.mz", name, name, name)))
+        fmt.Println(theme.SuccessBoxStyle.Render(fmt.Sprintf("🎉 Project '%s' created!\n\n📁 %s/ (template: %s)\n\n🚀 Next steps:\n   cd %s\n   mozhi-interpreter app.mz", name, name, template, name)))
 }
 
 // Init command
