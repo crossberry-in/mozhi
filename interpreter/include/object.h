@@ -20,6 +20,7 @@ typedef enum {
     OBJ_CONTINUE,
     OBJ_CLASS,
     OBJ_INSTANCE,
+    OBJ_MODULE,
 } ObjectType;
 
 typedef struct Object {
@@ -30,9 +31,9 @@ typedef struct Object {
         char* string_val;
         int bool_val;
         struct { struct Object** elements; int count; } array;
-        struct { 
-            FunctionLiteral* def; 
-            struct Environment* env; 
+        struct {
+            FunctionLiteral* def;
+            struct Environment* env;
         } function;
         struct { char* name; } builtin;
         struct { struct Object* value; } return_val;
@@ -49,6 +50,10 @@ typedef struct Object {
             struct Object** methods;
             int method_count;
         } instance;
+        struct {
+            char* name;
+            struct Environment* env;
+        } module;
     } as;
     int ref_count;
 } Object;
@@ -64,6 +69,7 @@ Object* object_function_new(FunctionLiteral* def, struct Environment* env);
 Object* object_builtin_new(const char* name);
 Object* object_return_new(Object* value);
 Object* object_error_new(const char* message);
+Object* object_module_new(const char* name, struct Environment* env);
 void object_free(Object* obj);
 Object* object_clone(Object* obj);
 const char* object_type_name(ObjectType type);

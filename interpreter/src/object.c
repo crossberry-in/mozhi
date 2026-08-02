@@ -71,6 +71,13 @@ Object* object_error_new(const char* message) {
     return obj;
 }
 
+Object* object_module_new(const char* name, struct Environment* env) {
+    Object* obj = object_new(OBJ_MODULE);
+    obj->as.module.name = strdup(name);
+    obj->as.module.env = env;
+    return obj;
+}
+
 Object* object_clone(Object* obj) {
     if (!obj) return NULL;
     switch (obj->type) {
@@ -107,6 +114,10 @@ Object* object_clone(Object* obj) {
             Object* e = object_new(OBJ_ERROR);
             e->as.error.message = strdup(obj->as.error.message);
             return e;
+        }
+        case OBJ_MODULE: {
+            /* Module objects are shared — return as-is. */
+            return obj;
         }
         default: return obj;
     }
@@ -149,6 +160,10 @@ void object_free(Object* obj) {
             }
             free(obj->as.instance.fields);
             break;
+        case OBJ_MODULE:
+            /* Module env is shared — do not free here. */
+            free(obj->as.module.name);
+            break;
         default:
             break;
     }
@@ -171,6 +186,7 @@ const char* object_type_name(ObjectType type) {
         case OBJ_CONTINUE: return "continue";
         case OBJ_CLASS: return "class";
         case OBJ_INSTANCE: return "instance";
+        case OBJ_MODULE: return "module";
         default: return "unknown";
     }
 }
@@ -345,6 +361,65 @@ static Object* builtin_string_join(Object* args) {
     Object* str = object_string_new(result);
     free(result);
     return str;
+}
+
+/* string.slice(start [, end]) — returns substring from start to end (exclusive).
+ * If end is omitted, returns substring from start to end of string.
+ * Negative indices count from the end. */
+static Object* builtin_string_slice(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("slice requires at least 2 args (string, start [, end])");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_STRING) {
+        return object_error_new("slice: first argument must be a string");
+    }
+    const char* s = elems[0]->as.string_val;
+    int slen = strlen(s);
+    int start = 0;
+    if (elems[1]->type == OBJ_INT) start = elems[1]->as.int_val;
+    else if (elems[1]->type == OBJ_FLOAT) start = (int)elems[1]->as.float_val;
+    else return object_error_new("slice: start must be int");
+
+    /* Negative start counts from end */
+    if (start < 0) start = slen + start;
+    if (start < 0) start = 0;
+    if (start > slen) start = slen;
+
+    int end = slen;
+    if (args->as.array.count >= 3) {
+        if (elems[2]->type == OBJ_INT) end = elems[2]->as.int_val;
+        else if (elems[2]->type == OBJ_FLOAT) end = (int)elems[2]->as.float_val;
+        else return object_error_new("slice: end must be int");
+        if (end < 0) end = slen + end;
+        if (end < 0) end = 0;
+        if (end > slen) end = slen;
+    }
+    if (end < start) end = start;
+    int newlen = end - start;
+    char* buf = malloc(newlen + 1);
+    memcpy(buf, s + start, newlen);
+    buf[newlen] = 0;
+    Object* result = object_string_new(buf);
+    free(buf);
+    return result;
+}
+
+/* string.index(sub) — returns the index of the first occurrence of sub,
+ * or -1 if not found. */
+static Object* builtin_string_index(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("index requires 2 args (string, substring)");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_STRING || elems[1]->type != OBJ_STRING) {
+        return object_error_new("index: both arguments must be strings");
+    }
+    const char* haystack = elems[0]->as.string_val;
+    const char* needle = elems[1]->as.string_val;
+    const char* p = strstr(haystack, needle);
+    if (!p) return object_int_new(-1);
+    return object_int_new((int)(p - haystack));
 }
 
 static Object* builtin_sqrt(Object* args) {
@@ -636,6 +711,8 @@ Builtin builtins[] = {
     {"push", builtin_push},
     {"pop", builtin_pop},
     {"join", builtin_string_join},
+    {"slice", builtin_string_slice},
+    {"index", builtin_string_index},
     {"sqrt", builtin_sqrt},
     {"abs", builtin_abs},
     {"floor", builtin_floor},

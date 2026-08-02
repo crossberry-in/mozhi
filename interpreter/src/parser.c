@@ -639,11 +639,36 @@ static ASTNode* parser_parse_import(Parser* parser) {
     parser_next_token(parser); /* skip IMPORT */
 
     if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
-        parser_add_error(parser, "Expected module name");
+        parser_add_error(parser, "Expected module name after 'import'");
         return NULL;
     }
 
-    /* Build full module path: name.subname.subsubname */
+    /* Capture the alias name (e.g. "http" in "import http from ...") */
+    char alias[128] = {0};
+    strncpy(alias, parser->cur_token->literal, sizeof(alias) - 1);
+
+    /* Check for the new "from" syntax: import alias from "package-name" */
+    if (parser_peek_token_is(parser, TOKEN_IDENT) &&
+        strcmp(parser->peek_token->literal, "from") == 0) {
+        parser_next_token(parser); /* skip alias, cur = from */
+        parser_next_token(parser); /* skip from, cur = string */
+
+        if (!parser_cur_token_is(parser, TOKEN_STRING)) {
+            parser_add_error(parser, "Expected package name string after 'from'");
+            return NULL;
+        }
+
+        /* Build the canonical module name: alias|package-name */
+        char buf[512] = {0};
+        snprintf(buf, sizeof(buf), "%s|%s", alias, parser->cur_token->literal);
+
+        /* Optional `as nickname` */
+        node->module_name = strdup(buf);
+        node->sub_modules = NULL;
+        return (ASTNode*)node;
+    }
+
+    /* Old syntax: import name.subname.subsubname */
     char buf[256] = {0};
     strncpy(buf, parser->cur_token->literal, sizeof(buf) - 1);
 

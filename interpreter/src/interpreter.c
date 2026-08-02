@@ -55,10 +55,12 @@ Object* interpreter_run(Interpreter* interp, const char* source) {
     return result;
 }
 
+static Object* eval_block(Interpreter* interp, BlockStatement* block);
+
 static Object* eval_program(Interpreter* interp, Program* program) {
     ASTNode* stmt = program->statements;
     Object* result = object_null_new();
-    
+
     while (stmt) {
         safe_free(result);
         result = eval_statement(interp, stmt);
@@ -67,6 +69,7 @@ static Object* eval_program(Interpreter* interp, Program* program) {
         }
         stmt = stmt->next;
     }
+
     return result;
 }
 
@@ -128,93 +131,198 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             /* Load and evaluate the imported module */
             ImportStatement* imp = (ImportStatement*)node;
             const char* mod_name = imp->module_name;
-            
-            /* Search paths for the module */
-            const char* search_paths[] = {
-                ".",                    /* current directory */
-                "./mozhi_modules",      /* local packages */
-                "./src",                /* src directory */
-                getenv("HOME") ? (char*)malloc(256) : NULL,  /* will build path */
-                NULL
-            };
-            
-            /* Build home path */
+
+            /* Check for the new "alias|package-name" syntax */
+            const char* pipe = strchr(mod_name, '|');
+            char alias[128] = {0};
+            char pkg_name[256] = {0};
+            int is_namespace_import = 0;
+
+            if (pipe) {
+                size_t alen = pipe - mod_name;
+                if (alen >= sizeof(alias)) alen = sizeof(alias) - 1;
+                memcpy(alias, mod_name, alen);
+                alias[alen] = 0;
+                strncpy(pkg_name, pipe + 1, sizeof(pkg_name) - 1);
+                is_namespace_import = 1;
+            }
+
+            /* Build home libs path */
             char home_path[512] = {0};
             const char* home = getenv("HOME");
             if (home) {
                 snprintf(home_path, sizeof(home_path), "%s/.mozhi/libs", home);
             }
-            
-            const char* paths[] = {
-                NULL,  /* current dir — built below */
-                "./mozhi_modules",
-                "./src",
-                home_path[0] ? home_path : NULL,
-                "/usr/local/lib/mozhi",
-                NULL
-            };
-            
-            /* Build current-dir path: ./modname.mz */
-            char filepath[512];
-            Object* result = NULL;
-            
+
+            /* Determine the file to load */
+            char filepath[1024] = {0};
             int found = 0;
-            for (int i = 0; paths[i] != NULL || i == 0; i++) {
-                if (i == 0) {
-                    snprintf(filepath, sizeof(filepath), "./%s.mz", mod_name);
-                } else if (paths[i]) {
-                    snprintf(filepath, sizeof(filepath), "%s/%s.mz", paths[i], mod_name);
-                } else {
-                    break;
+
+            if (is_namespace_import) {
+                /* Try: ~/.mozhi/libs/<alias>/<alias>.mz */
+                if (home_path[0]) {
+                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, alias, alias);
+                    FILE* f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
                 }
-                
-                FILE* f = fopen(filepath, "r");
-                if (f) {
-                    /* Read the file */
-                    fseek(f, 0, SEEK_END);
-                    long size = ftell(f);
-                    fseek(f, 0, SEEK_SET);
-                    char* source = malloc(size + 1);
-                    fread(source, 1, size, f);
-                    source[size] = 0;
-                    fclose(f);
-                    
-                    /* Parse and evaluate the module in the current environment */
-                    Lexer* lex = lexer_new(source);
-                    Parser* parser = parser_new(lex);
-                    Program* prog = parser_parse_program(parser);
-                    
-                    if (parser->error_count == 0) {
-                        /* Evaluate each statement — functions get added to env */
-                        ASTNode* stmt = prog->statements;
-                        while (stmt) {
-                            Object* r = eval_statement(interp, stmt);
-                            if (r && r->type == OBJ_ERROR) {
-                                result = r;
-                                break;
+
+                /* Try: ~/.mozhi/libs/<pkg_basename>/<pkg_basename>.mz */
+                if (!found && home_path[0]) {
+                    const char* base = pkg_name;
+                    if (strncmp(base, "mozhi-", 6) == 0) base += 6;
+                    char dir[256] = {0};
+                    strncpy(dir, base, sizeof(dir) - 1);
+                    for (char* p = dir; *p; p++) if (*p == '-') *p = '_';
+                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, dir, dir);
+                    FILE* f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
+                }
+
+                /* Try: lookup in registry.json cache */
+                if (!found && home_path[0]) {
+                    char registry_path[600];
+                    snprintf(registry_path, sizeof(registry_path), "%s/../cache/registry.json", home_path);
+                    FILE* rf = fopen(registry_path, "r");
+                    if (rf) {
+                        fseek(rf, 0, SEEK_END);
+                        long rsz = ftell(rf);
+                        fseek(rf, 0, SEEK_SET);
+                        char* rsrc = malloc(rsz + 1);
+                        fread(rsrc, 1, rsz, rf);
+                        rsrc[rsz] = 0;
+                        fclose(rf);
+
+                        char needle[300];
+                        snprintf(needle, sizeof(needle), "\"name\": \"%s\"", pkg_name);
+                        char* p = strstr(rsrc, needle);
+                        if (p) {
+                            char* inst = strstr(p, "\"install\":");
+                            if (inst) {
+                                char* q1 = strchr(inst + 10, '"');
+                                if (q1) {
+                                    char* q2 = strchr(q1 + 1, '"');
+                                    if (q2) {
+                                        size_t ilen = q2 - q1 - 1;
+                                        snprintf(filepath, sizeof(filepath), "%s/%.*s", home_path, (int)ilen, q1 + 1);
+                                        FILE* f = fopen(filepath, "r");
+                                        if (f) { fclose(f); found = 1; }
+                                    }
+                                }
                             }
-                            if (r) object_free(r);
-                            stmt = stmt->next;
                         }
-                    } else {
-                        char err[256];
-                        snprintf(err, sizeof(err), "Import '%s': parse error in %s", mod_name, filepath);
-                        result = object_error_new(err);
+                        free(rsrc);
                     }
-                    
-                    parser_free(parser);
-                    lexer_free(lex);
-                    free(source);
-                    found = 1;
-                    break;
+                }
+            } else {
+                /* Old-style: import name.subname */
+                snprintf(filepath, sizeof(filepath), "./%s.mz", mod_name);
+                FILE* f = fopen(filepath, "r");
+                if (f) { fclose(f); found = 1; }
+                if (!found) {
+                    if (home_path[0]) {
+                        snprintf(filepath, sizeof(filepath), "%s/%s.mz", home_path, mod_name);
+                        f = fopen(filepath, "r");
+                        if (f) { fclose(f); found = 1; }
+                    }
+                }
+                if (!found) {
+                    snprintf(filepath, sizeof(filepath), "./mozhi_modules/%s.mz", mod_name);
+                    f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
+                }
+                if (!found) {
+                    snprintf(filepath, sizeof(filepath), "./src/%s.mz", mod_name);
+                    f = fopen(filepath, "r");
+                    if (f) { fclose(f); found = 1; }
                 }
             }
-            
+
             if (!found) {
-                /* Module not found — silently ignore (like a stub) */
-                /* This allows code to run even if the module isn't installed */
+                if (is_namespace_import) {
+                    char err[512];
+                    snprintf(err, sizeof(err),
+                             "Cannot import '%s': package '%s' not found. Run: mozhi add %s",
+                             alias, pkg_name, pkg_name);
+                    return object_error_new(err);
+                }
+                return object_null_new();
             }
-            
+
+            /* Read the library file */
+            FILE* f = fopen(filepath, "r");
+            if (!f) {
+                char err[600];
+                snprintf(err, sizeof(err), "Cannot open '%s'", filepath);
+                return object_error_new(err);
+            }
+            fseek(f, 0, SEEK_END);
+            long size = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            char* source = malloc(size + 1);
+            fread(source, 1, size, f);
+            source[size] = 0;
+            fclose(f);
+
+            /* Parse the library file */
+            Lexer* lex = lexer_new(source);
+            Parser* parser = parser_new(lex);
+            Program* prog = parser_parse_program(parser);
+
+            Object* result = NULL;
+            if (parser->error_count != 0) {
+                char err[600];
+                snprintf(err, sizeof(err), "Import '%s': parse error in %s", mod_name, filepath);
+                result = object_error_new(err);
+            } else {
+                if (is_namespace_import) {
+                    /* Create a child environment for the module */
+                    Environment* module_env = env_new(interp->env);
+
+                    /* Save the current env, switch to the module env */
+                    Environment* saved_env = interp->env;
+                    interp->env = module_env;
+
+                    /* Evaluate each statement in the module env */
+                    ASTNode* stmt = prog->statements;
+                    while (stmt) {
+                        Object* r = eval_statement(interp, stmt);
+                        if (r && r->type == OBJ_ERROR) {
+                            result = r;
+                            break;
+                        }
+                        if (r) object_free(r);
+                        stmt = stmt->next;
+                    }
+
+                    /* Restore the outer env */
+                    interp->env = saved_env;
+
+                    if (!result) {
+                        /* Wrap the module env in an OBJ_MODULE and bind to alias */
+                        Object* mod_obj = object_module_new(alias, module_env);
+                        env_set(interp->env, alias, mod_obj);
+                    } else {
+                        env_free(module_env);
+                    }
+                } else {
+                    /* Old-style: evaluate in current env */
+                    ASTNode* stmt = prog->statements;
+                    while (stmt) {
+                        Object* r = eval_statement(interp, stmt);
+                        if (r && r->type == OBJ_ERROR) {
+                            result = r;
+                            break;
+                        }
+                        if (r) object_free(r);
+                        stmt = stmt->next;
+                    }
+                }
+            }
+
+            parser_free(parser);
+            lexer_free(lex);
+            free(source);
+
             return result ? result : object_null_new();
         }
         
@@ -781,6 +889,11 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
         Object* val = result->as.return_val.value;
         result->as.return_val.value = NULL;  /* prevent object_free from freeing val */
         object_free(result);  /* frees only the OBJ_RETURN wrapper */
+        /* If the returned value is an array, clone it because env_free(call_env)
+         * already freed the original (arrays are returned as raw env pointers). */
+        if (val && val->type == OBJ_ARRAY) {
+            return object_clone(val);
+        }
         return val;
     }
     return result;
@@ -1077,7 +1190,98 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             MethodCallExpression* mc = (MethodCallExpression*)node;
             Object* obj = eval_expression(interp, mc->object);
             if (obj->type == OBJ_ERROR) return obj;
-            
+
+            /* Module method calls: alias.func(args) or alias.constant */
+            if (obj->type == OBJ_MODULE) {
+                Environment* menv = obj->as.module.env;
+                Object* fn_obj = env_get(menv, mc->method);
+                if (!fn_obj) {
+                    char err[300];
+                    snprintf(err, sizeof(err), "Module '%s' has no member '%s'",
+                             obj->as.module.name, mc->method);
+                    return object_error_new(err);
+                }
+                /* If the member is not a function, treat it as a constant access.
+                 * If args were passed, that's an error; otherwise return the value. */
+                if (fn_obj->type != OBJ_FUNCTION) {
+                    if (mc->arg_count > 0) {
+                        char err[300];
+                        snprintf(err, sizeof(err), "'%s.%s' is not a function",
+                                 obj->as.module.name, mc->method);
+                        return object_error_new(err);
+                    }
+                    return object_clone(fn_obj);
+                }
+
+                /* Evaluate the arguments */
+                int arg_count = mc->arg_count;
+                Object** args = NULL;
+                if (arg_count > 0) {
+                    args = malloc(sizeof(Object*) * arg_count);
+                    ASTNode* arg = mc->arguments;
+                    int i = 0;
+                    while (arg && i < arg_count) {
+                        Object* v = eval_expression(interp, arg);
+                        if (v && v->type == OBJ_ERROR) {
+                            for (int j = 0; j < i; j++) object_free(args[j]);
+                            free(args);
+                            return v;
+                        }
+                        args[i++] = v;
+                        arg = arg->next;
+                    }
+                }
+
+                /* Call the function with the module's env as the closure env */
+                FunctionLiteral* def = fn_obj->as.function.def;
+                Environment* fn_env = env_new(fn_obj->as.function.env);
+
+                /* Bind parameters — clone array args (shared), pass others directly. */
+                int n = def->param_count;
+                if (n > arg_count) n = arg_count;
+                for (int i = 0; i < n; i++) {
+                    if (args[i]->type == OBJ_ARRAY) {
+                        env_set(fn_env, def->param_names[i], object_clone(args[i]));
+                    } else {
+                        env_set(fn_env, def->param_names[i], args[i]);
+                    }
+                }
+
+                /* Save current env, switch to fn_env, evaluate body, restore */
+                Environment* saved_env = interp->env;
+                interp->env = fn_env;
+
+                Object* result = eval_block(interp, (BlockStatement*)def->body);
+
+                interp->env = saved_env;
+                env_free(fn_env);
+
+                /* Unwrap OBJ_RETURN. If the returned value is an array, clone it
+                 * because env_free(fn_env) will free the original. */
+                if (result && result->type == OBJ_RETURN) {
+                    Object* val = result->as.return_val.value;
+                    result->as.return_val.value = NULL;
+                    object_free(result);
+                    if (val && val->type == OBJ_ARRAY) {
+                        result = object_clone(val);
+                    } else {
+                        result = val;
+                    }
+                }
+
+                /* Free evaluated args. Non-array args were consumed by env_set
+                 * (and freed by env_free), so we must NOT double-free them.
+                 * Array args were cloned, so the originals still need freeing. */
+                for (int i = 0; i < arg_count; i++) {
+                    if (args[i]->type == OBJ_ARRAY) {
+                        object_free(args[i]);
+                    }
+                }
+                free(args);
+
+                return result;
+            }
+
             /* String methods */
             if (obj->type == OBJ_STRING) {
                 const char* str = obj->as.string_val;
