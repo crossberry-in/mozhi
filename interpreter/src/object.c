@@ -479,6 +479,147 @@ static Object* builtin_ceil(Object* args) {
     return object_int_new((int)ceil(val));
 }
 
+/* Trigonometric functions */
+static Object* builtin_sin(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(sin(val));
+}
+
+static Object* builtin_cos(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(cos(val));
+}
+
+static Object* builtin_tan(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(tan(val));
+}
+
+static Object* builtin_asin(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(asin(val));
+}
+
+static Object* builtin_acos(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(acos(val));
+}
+
+static Object* builtin_atan(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(atan(val));
+}
+
+static Object* builtin_atan2(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("Expected 2 arguments");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double y = 0, x = 0;
+    if (elems[0]->type == OBJ_INT) y = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) y = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    if (elems[1]->type == OBJ_INT) x = elems[1]->as.int_val;
+    else if (elems[1]->type == OBJ_FLOAT) x = elems[1]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(atan2(y, x));
+}
+
+static Object* builtin_pow_fn(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("Expected 2 arguments");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double base = 0, exp = 0;
+    if (elems[0]->type == OBJ_INT) base = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) base = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    if (elems[1]->type == OBJ_INT) exp = elems[1]->as.int_val;
+    else if (elems[1]->type == OBJ_FLOAT) exp = elems[1]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(pow(base, exp));
+}
+
+static Object* builtin_exp_fn(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_float_new(exp(val));
+}
+
+static Object* builtin_log_fn(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    if (val <= 0) return object_error_new("log: argument must be positive");
+    return object_float_new(log(val));
+}
+
+static Object* builtin_log10_fn(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    if (val <= 0) return object_error_new("log10: argument must be positive");
+    return object_float_new(log10(val));
+}
+
 /* ===== Networking Builtins ===== */
 
 #ifndef MOZHI_NO_NETWORK
@@ -997,6 +1138,18 @@ Builtin builtins[] = {
     {"abs", builtin_abs},
     {"floor", builtin_floor},
     {"ceil", builtin_ceil},
+    {"sin", builtin_sin},
+    {"cos", builtin_cos},
+    {"tan", builtin_tan},
+    {"asin", builtin_asin},
+    {"acos", builtin_acos},
+    {"atan", builtin_atan},
+    {"atan2", builtin_atan2},
+    {"pow", builtin_pow_fn},
+    {"exp", builtin_exp_fn},
+    {"log", builtin_log_fn},
+    {"ln", builtin_log_fn},
+    {"log10", builtin_log10_fn},
     {"http_get", builtin_http_get},
     {"server_listen", builtin_server_listen},
     {"server_accept", builtin_server_accept},
