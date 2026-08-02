@@ -105,6 +105,7 @@ jobs:
 
   release:
     name: Create Release
+    if: always()
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:
@@ -112,10 +113,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download all artifacts
+      - name: Download all artifacts (ignore failures)
         uses: actions/download-artifact@v4
         with:
           path: artifacts
+        continue-on-error: true
 
       - name: Collect binaries
         run: |

@@ -6,9 +6,15 @@
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
-#include <sys/stat.h>
-#include <sys/types.h>
 #include <stdlib.h>
+
+#ifdef _WIN32
+    #include <direct.h>
+    #define mkdir(path, mode) _mkdir(path)
+#else
+    #include <sys/stat.h>
+    #include <sys/types.h>
+#endif
 
 static Object* eval_program(Interpreter* interp, Program* program);
 static Object* eval_statement(Interpreter* interp, ASTNode* node);
