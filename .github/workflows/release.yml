@@ -1,23 +1,28 @@
-name: Build & Release Mozhi (All Languages)
+name: Build & Push Binaries to Doc Repo
+
+# ============================================================
+# CLOSED SOURCE — No tags or releases on this repo.
+# Builds pre-built binaries and pushes them to the PUBLIC
+# mozhi-doc repo so install.sh can download them.
+# ============================================================
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (e.g. v2.3.1)'
+        required: true
+        default: 'v2.3.1'
 
 env:
-  MOZHI_REPO: ${{ github.repository }}
   DOC_REPO: crossberry-in/mozhi-doc
-  # Use GITHUB_TOKEN for private repo access — works for both public and private
-  GIT_AUTH_HEADER: "Authorization: token ${{ secrets.GITHUB_TOKEN }}"
 
 jobs:
   # ============================================================
-  # Job 1: Build C/C++ Interpreter (cross-compiled with Zig)
+  # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
-    name: Build C Interpreter (${{ matrix.target }})
+    name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -47,33 +52,21 @@ jobs:
           cd /tmp && tar xf zig.tar.xz
           echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
 
-      - name: Compile interpreter
+      - name: Compile
         run: |
           export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
-          ZIG=zig
           mkdir -p interpreter/build
-
-          # Compile each .c file
           for f in interpreter/src/*.c; do
-            echo "  Compiling $(basename $f)..."
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
           done
-
-          # Retry object.c without networking if it failed
           if [ ! -f interpreter/build/object.o ]; then
-            echo "  Retrying object.c without networking..."
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o 2>&1
+            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o
           fi
-
-          # Link
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
+            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
           else
-            $ZIG cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
+            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           fi
-
-          echo "✓ Built mozhi-interpreter-${{ matrix.target }}"
-          ls -la mozhi-interpreter-${{ matrix.target }}*
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -82,10 +75,10 @@ jobs:
           path: mozhi-interpreter-${{ matrix.target }}*
 
   # ============================================================
-  # Job 2: Build Go TUI CLI (cross-compiled with Go)
+  # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
-    name: Build Go TUI (${{ matrix.goos }}/${{ matrix.goarch }})
+    name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -109,7 +102,7 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: Build TUI
+      - name: Build
         working-directory: cmd/mozhi-tui
         env:
           GOOS: ${{ matrix.goos }}
@@ -120,7 +113,6 @@ jobs:
           if [ "$GOOS" = "windows" ]; then
             mv mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }} mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }}.exe
           fi
-          echo "✓ Built mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -129,222 +121,12 @@ jobs:
           path: cmd/mozhi-tui/mozhi-tui-*
 
   # ============================================================
-  # Job 3: Build Rust Compiler + Package Manager
-  # ============================================================
-  build-rust:
-    name: Build Rust (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-latest
-            rust_target: x86_64-unknown-linux-gnu
-          - target: linux-arm64
-            runner: ubuntu-latest
-            rust_target: aarch64-unknown-linux-gnu
-          - target: macos-arm64
-            runner: macos-latest
-            rust_target: aarch64-apple-darwin
-          - target: windows-x86_64
-            runner: ubuntu-latest
-            rust_target: x86_64-pc-windows-gnu
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
-
-      - name: Install cross-compilation tools (Linux ARM64)
-        if: matrix.target == 'linux-arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-
-      - name: Install mingw (Windows cross)
-        if: matrix.target == 'windows-x86_64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mingw-w64
-
-      - name: Build package manager
-        run: |
-          cd package
-          cargo build --release --target ${{ matrix.rust_target }} 2>&1 || echo "Package build failed (may be incomplete)"
-          if [ -f target/${{ matrix.rust_target }}/release/mozhi-package ]; then
-            cp target/${{ matrix.rust_target }}/release/mozhi-package ../mozhi-pkg-${{ matrix.target }}
-          elif [ -f target/${{ matrix.rust_target }}/release/mozhi-package.exe ]; then
-            cp target/${{ matrix.rust_target }}/release/mozhi-package.exe ../mozhi-pkg-${{ matrix.target }}.exe
-          fi
-
-      - name: Build compiler
-        run: |
-          cd compiler/main
-          cargo build --release --target ${{ matrix.rust_target }} 2>&1 || echo "Compiler build failed (may be incomplete)"
-          if [ -f ../../target/${{ matrix.rust_target }}/release/mozhi ]; then
-            cp ../../target/${{ matrix.rust_target }}/release/mozhi ../../mozhi-compiler-${{ matrix.target }}
-          fi
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mozhi-rust-${{ matrix.target }}
-          path: |
-            mozhi-pkg-*
-            mozhi-compiler-*
-        if: always()
-
-  # ============================================================
-  # Job 4: Build source code archive
-  # ============================================================
-  build-source:
-    name: Build Source Archive
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Create source tarball
-        run: |
-          VERSION=${GITHUB_REF_NAME:-$(git describe --tags --always 2>/dev/null || echo "dev")}
-          echo "Version: $VERSION"
-
-          # Create tarball excluding .git, build artifacts
-          tar --exclude='.git' \
-              --exclude='target' \
-              --exclude='interpreter/build' \
-              --exclude='node_modules' \
-              --exclude='*.o' \
-              --exclude='*.exe' \
-              -czf mozhi-source-${VERSION}.tar.gz .
-
-          # Also create a zip
-          zip -r mozhi-source-${VERSION}.zip . \
-              -x '*.git/*' 'target/*' 'interpreter/build/*' '*.o' '*.exe' 2>/dev/null || true
-
-          ls -la mozhi-source-*
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mozhi-source
-          path: mozhi-source-*
-
-  # ============================================================
-  # Job 5: Release to mozhi repo (private-aware)
-  # ============================================================
-  release-to-mozhi-repo:
-    name: Release to Mozhi Repo
-    if: always()
-    needs: [build-interpreter, build-tui, build-rust, build-source]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-        continue-on-error: true
-
-      - name: Collect all binaries
-        run: |
-          mkdir -p release-assets
-          find artifacts -type f \( -name 'mozhi-*' -o -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} release-assets/ \; 2>/dev/null
-          echo "=== Collected binaries ==="
-          ls -la release-assets/
-
-      - name: Generate checksums
-        run: |
-          cd release-assets
-          sha256sum * > checksums-sha256.txt
-          cat checksums-sha256.txt
-
-      - name: Generate release notes
-        run: |
-          cat > RELEASE_NOTES.md << 'EOF'
-          # Mozhi ${{ github.ref_name }}
-
-          Built: ${{ github.event.head_commit.timestamp }}
-          Commit: ${{ github.sha }}
-
-          ## Install
-
-          ```bash
-          # Interpreter (auto-downloads correct binary)
-          curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
-
-          # TUI CLI
-          curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install-tui.sh | bash
-          ```
-
-          ## Components
-
-          ### C Interpreter (cross-compiled with Zig)
-          - `mozhi-interpreter-linux-x86_64`
-          - `mozhi-interpreter-linux-arm64`
-          - `mozhi-interpreter-alpine-x86_64` (static musl)
-          - `mozhi-interpreter-alpine-arm64` (static musl)
-          - `mozhi-interpreter-macos-x86_64`
-          - `mozhi-interpreter-macos-arm64`
-          - `mozhi-interpreter-windows-x86_64.exe`
-
-          ### Go TUI CLI (cross-compiled with Go)
-          - `mozhi-tui-linux-amd64`
-          - `mozhi-tui-linux-arm64`
-          - `mozhi-tui-darwin-amd64`
-          - `mozhi-tui-darwin-arm64`
-          - `mozhi-tui-windows-amd64.exe`
-
-          ### Rust Package Manager & Compiler
-          - `mozhi-pkg-linux-x86_64`
-          - `mozhi-pkg-linux-arm64`
-          - `mozhi-pkg-macos-arm64`
-          - `mozhi-pkg-windows-x86_64.exe`
-          - `mozhi-compiler-linux-x86_64`
-          - `mozhi-compiler-linux-arm64`
-
-          ### Source Code
-          - `mozhi-source-${{ github.ref_name }}.tar.gz`
-          - `mozhi-source-${{ github.ref_name }}.zip`
-          - `checksums-sha256.txt`
-          EOF
-
-      - name: Delete old release
-        uses: dev-drprasad/delete-tag-and-release@v1.0
-        with:
-          tag_name: ${{ github.ref_name }}
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          delete_release: true
-        continue-on-error: true
-
-      - name: Create Release on Mozhi Repo
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "Mozhi ${{ github.ref_name }}"
-          body_path: RELEASE_NOTES.md
-          files: |
-            release-assets/*
-          draft: false
-          prerelease: false
-
-  # ============================================================
-  # Job 6: Push artifacts to mozhi-doc repo release
-  # (so install.sh can download from public doc repo even if
-  #  the source repo is private)
+  # Job 3: Push all binaries to PUBLIC mozhi-doc repo
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
     if: always()
-    needs: [build-interpreter, build-tui, build-rust, build-source]
+    needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -357,65 +139,50 @@ jobs:
           path: artifacts
         continue-on-error: true
 
-      - name: Collect binaries for doc repo
+      - name: Collect binaries
         run: |
           mkdir -p release-assets
           find artifacts -type f -name 'mozhi-*' -exec cp {} release-assets/ \; 2>/dev/null
-          ls -la release-assets/
-
-      - name: Generate checksums
-        run: |
           cd release-assets
           sha256sum * > checksums-sha256.txt
-
-      - name: Checkout doc repo
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ env.DOC_REPO }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-          path: doc-repo
-        continue-on-error: true
-
-      - name: Copy binaries to doc repo
-        run: |
-          if [ -d doc-repo ]; then
-            mkdir -p doc-repo/binaries
-            cp release-assets/* doc-repo/binaries/ 2>/dev/null || true
-
-            # Update the binaries index
-            cd doc-repo
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-
-            if [ -n "$(git status --porcelain binaries/)" ]; then
-              git add binaries/
-              git commit -m "chore: update binaries for ${{ github.ref_name }}
-
-          Source: ${{ github.repository }}@${{ github.sha }}
-          Built: ${{ github.run_id }}"
-              git push 2>&1 || echo "Push to doc repo failed (may be private)"
-            else
-              echo "No changes to commit"
-            fi
-          else
-            echo "Doc repo not accessible — skipping binary push"
-          fi
+          echo "=== Binaries to upload ==="
+          ls -la
 
       - name: Create Release on Doc Repo
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.DOC_REPO }}
-          tag_name: ${{ github.ref_name }}
-          name: "Mozhi ${{ github.ref_name }} (Binaries)"
+          tag_name: ${{ inputs.version }}
+          name: "Mozhi ${{ inputs.version }}"
           body: |
-            # Mozhi ${{ github.ref_name }} — Pre-built Binaries
+            # Mozhi ${{ inputs.version }} — Pre-built Binaries
 
-            These binaries are automatically pushed from the source repo
-            `${{ github.repository }}` so that `install.sh` can download
-            them from a public location even if the source repo is private.
+            Closed-source build. Source code is private.
+            Binaries are published here for `install.sh` to download.
 
-            Source commit: ${{ github.sha }}
-            Build run: ${{ github.run_id }}
+            ## Install
+
+            ```bash
+            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
+            ```
+
+            ## Binaries
+
+            ### Interpreter (C, cross-compiled with Zig)
+            - `mozhi-interpreter-linux-x86_64`
+            - `mozhi-interpreter-linux-arm64`
+            - `mozhi-interpreter-alpine-x86_64` (static musl)
+            - `mozhi-interpreter-alpine-arm64` (static musl)
+            - `mozhi-interpreter-macos-x86_64`
+            - `mozhi-interpreter-macos-arm64`
+            - `mozhi-interpreter-windows-x86_64.exe`
+
+            ### TUI CLI (Go)
+            - `mozhi-tui-linux-amd64`
+            - `mozhi-tui-linux-arm64`
+            - `mozhi-tui-darwin-amd64`
+            - `mozhi-tui-darwin-arm64`
+            - `mozhi-tui-windows-amd64.exe`
           files: |
             release-assets/*
           draft: false
