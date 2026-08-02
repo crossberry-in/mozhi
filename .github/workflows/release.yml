@@ -73,6 +73,7 @@ jobs:
         with:
           name: mozhi-interpreter-${{ matrix.target }}
           path: mozhi-interpreter-${{ matrix.target }}*
+        if: always()
 
   # ============================================================
   # Job 2: Build Go TUI (5 targets)
@@ -166,6 +167,17 @@ jobs:
             curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
             ```
 
+            ## What's New in v2.4.0
+
+            - `read_file(path)`, `write_file(path, content)`, `file_exists(path)`, `list_dir(path)`
+            - `run(cmd)` / `shell(cmd)` — execute shell commands
+            - `run_mz(file)` — run Mozhi files
+            - `run_c(file)` — compile & run C files
+            - `run_cpp(file)` — compile & run C++ files
+            - `run_py(file)` — run Python files
+            - `run_sh(file)` — run shell scripts
+            - HTTP: `http_serve_file()`, `http_serve_static()`, `http_run_mz/c/py/sh()`
+
             ## Binaries
 
             ### Interpreter (C, cross-compiled with Zig)
@@ -175,7 +187,7 @@ jobs:
             - `mozhi-interpreter-alpine-arm64` (static musl)
             - `mozhi-interpreter-macos-x86_64`
             - `mozhi-interpreter-macos-arm64`
-            - `mozhi-interpreter-windows-x86_64.exe`
+            - `mozhi-interpreter-windows-x86_64.exe` (may be missing if build failed)
 
             ### TUI CLI (Go)
             - `mozhi-tui-linux-amd64`
@@ -189,3 +201,4 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
