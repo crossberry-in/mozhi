@@ -1,7 +1,7 @@
-# Mozhi Libraries 1.0.3
+# Mozhi Libraries 1.0.4
 
 Built: 2026.08.02
-Commit: 37b929f
+Commit: 7c73417
 
 ## Packages
 
