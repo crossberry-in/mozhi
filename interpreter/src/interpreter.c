@@ -6,6 +6,9 @@
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <stdlib.h>
 
 static Object* eval_program(Interpreter* interp, Program* program);
 static Object* eval_statement(Interpreter* interp, ASTNode* node);
@@ -132,11 +135,12 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             ImportStatement* imp = (ImportStatement*)node;
             const char* mod_name = imp->module_name;
 
-            /* Check for the new "alias|package-name" syntax */
+            /* Check for the "alias|package-name" syntax (from "import alias from 'pkg'") */
             const char* pipe = strchr(mod_name, '|');
             char alias[128] = {0};
             char pkg_name[256] = {0};
             int is_namespace_import = 0;
+            int is_file_path = 0;  /* true if pkg_name ends with .mz */
 
             if (pipe) {
                 size_t alen = pipe - mod_name;
@@ -145,44 +149,92 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                 alias[alen] = 0;
                 strncpy(pkg_name, pipe + 1, sizeof(pkg_name) - 1);
                 is_namespace_import = 1;
+                /* Check if it's a file path (ends with .mz) */
+                int plen = strlen(pkg_name);
+                if (plen >= 3 && strcmp(pkg_name + plen - 3, ".mz") == 0) {
+                    is_file_path = 1;
+                }
             }
 
-            /* Build home libs path */
+            /* Build search paths:
+             * 1. ./.mozhi/libs/     (project-local)
+             * 2. ~/.mozhi/libs/     (global)
+             * 3. ./                  (current dir for file-path imports)
+             */
             char home_path[512] = {0};
             const char* home = getenv("HOME");
             if (home) {
                 snprintf(home_path, sizeof(home_path), "%s/.mozhi/libs", home);
             }
 
-            /* Determine the file to load */
+            /* For namespace imports, also derive a "basename" from the package name.
+             * e.g. "mozhi-http" → "http", "mozhi-html" → "html" */
+            char pkg_base[256] = {0};
+            if (is_namespace_import) {
+                const char* base = pkg_name;
+                if (strncmp(base, "mozhi-", 6) == 0) base += 6;
+                strncpy(pkg_base, base, sizeof(pkg_base) - 1);
+                /* Convert hyphens to underscores for directory matching */
+                for (char* p = pkg_base; *p; p++) if (*p == '-') *p = '_';
+            }
+
+            /* Try to find the library file */
             char filepath[1024] = {0};
             int found = 0;
 
-            if (is_namespace_import) {
-                /* Try: ~/.mozhi/libs/<alias>/<alias>.mz */
-                if (home_path[0]) {
-                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, alias, alias);
-                    FILE* f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
+            /* Helper: try to open a path, set found if successful */
+            #define TRY_PATH(path) do { \
+                FILE* tf = fopen(path, "r"); \
+                if (tf) { fclose(tf); strncpy(filepath, path, sizeof(filepath)-1); found = 1; } \
+            } while(0)
+
+            if (is_file_path) {
+                /* import alias from "file.mz" — direct file path */
+                TRY_PATH(pkg_name);
+                if (!found) { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s", pkg_name); TRY_PATH(p); }
+                if (!found) { char p[600]; snprintf(p, sizeof(p), "./%s", pkg_name); TRY_PATH(p); }
+                if (!found && home_path[0]) { char p[600]; snprintf(p, sizeof(p), "%s/%s", home_path, pkg_name); TRY_PATH(p); }
+                if (!found) { char p[600]; snprintf(p, sizeof(p), "./src/%s", pkg_name); TRY_PATH(p); }
+            } else if (is_namespace_import) {
+                /* import alias from "mozhi-http"
+                 * Try many patterns in both project-local and global dirs */
+                /* 1. ./.mozhi/libs/<alias>.mz  (flat, alias-based) */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s.mz", alias); TRY_PATH(p); }
+                /* 2. ./.mozhi/libs/<alias>/<alias>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s/%s.mz", alias, alias); TRY_PATH(p); }
+                /* 3. ./.mozhi/libs/<pkg_base>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s.mz", pkg_base); TRY_PATH(p); }
+                /* 4. ./.mozhi/libs/<pkg_base>/<pkg_base>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s/%s.mz", pkg_base, pkg_base); TRY_PATH(p); }
+                /* 5. ./.mozhi/libs/<pkg_name>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s.mz", pkg_name); TRY_PATH(p); }
+
+                /* 6-10. Same patterns in ~/.mozhi/libs/ */
+                if (!found && home_path[0]) {
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s.mz", home_path, alias); TRY_PATH(p); }
+                }
+                if (!found && home_path[0]) {
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s/%s.mz", home_path, alias, alias); TRY_PATH(p); }
+                }
+                if (!found && home_path[0]) {
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s.mz", home_path, pkg_base); TRY_PATH(p); }
+                }
+                if (!found && home_path[0]) {
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s/%s.mz", home_path, pkg_base, pkg_base); TRY_PATH(p); }
+                }
+                if (!found && home_path[0]) {
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s.mz", home_path, pkg_name); TRY_PATH(p); }
                 }
 
-                /* Try: ~/.mozhi/libs/<pkg_basename>/<pkg_basename>.mz */
-                if (!found && home_path[0]) {
-                    const char* base = pkg_name;
-                    if (strncmp(base, "mozhi-", 6) == 0) base += 6;
-                    char dir[256] = {0};
-                    strncpy(dir, base, sizeof(dir) - 1);
-                    for (char* p = dir; *p; p++) if (*p == '-') *p = '_';
-                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, dir, dir);
-                    FILE* f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
-                }
-
-                /* Try: lookup in registry.json cache */
-                if (!found && home_path[0]) {
-                    char registry_path[600];
-                    snprintf(registry_path, sizeof(registry_path), "%s/../cache/registry.json", home_path);
-                    FILE* rf = fopen(registry_path, "r");
+                /* 11. Try registry.json cache lookup in project-local dir */
+                if (!found) {
+                    FILE* rf = fopen("./.mozhi/cache/registry.json", "r");
+                    if (!rf) rf = fopen("./.mozhi/libs/registry.json", "r");
+                    if (!rf && home_path[0]) {
+                        char rp[600];
+                        snprintf(rp, sizeof(rp), "%s/../cache/registry.json", home_path);
+                        rf = fopen(rp, "r");
+                    }
                     if (rf) {
                         fseek(rf, 0, SEEK_END);
                         long rsz = ftell(rf);
@@ -192,6 +244,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                         rsrc[rsz] = 0;
                         fclose(rf);
 
+                        /* Search for "name": "<pkg_name>" then find "install": "..." */
                         char needle[300];
                         snprintf(needle, sizeof(needle), "\"name\": \"%s\"", pkg_name);
                         char* p = strstr(rsrc, needle);
@@ -203,103 +256,201 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                                     char* q2 = strchr(q1 + 1, '"');
                                     if (q2) {
                                         size_t ilen = q2 - q1 - 1;
-                                        snprintf(filepath, sizeof(filepath), "%s/%.*s", home_path, (int)ilen, q1 + 1);
-                                        FILE* f = fopen(filepath, "r");
-                                        if (f) { fclose(f); found = 1; }
+                                        /* Try project-local */
+                                        char p2[600];
+                                        snprintf(p2, sizeof(p2), "./.mozhi/libs/%.*s", (int)ilen, q1 + 1);
+                                        TRY_PATH(p2);
+                                        /* Try global */
+                                        if (!found && home_path[0]) {
+                                            snprintf(p2, sizeof(p2), "%s/%.*s", home_path, (int)ilen, q1 + 1);
+                                            TRY_PATH(p2);
+                                        }
                                     }
                                 }
                             }
                         }
                         free(rsrc);
+                    }
+                }
+
+                /* 12. Auto-download from GitHub if still not found */
+                if (!found) {
+                    /* Build the GitHub raw URL based on package name.
+                     * Try: https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/libs/<pkg_base>/<pkg_base>.mz */
+                    char url[600];
+                    char dest[600];
+
+                    /* Try downloading to ./.mozhi/libs/<alias>.mz */
+                    mkdir("./.mozhi", 0755);
+                    mkdir("./.mozhi/libs", 0755);
+
+                    snprintf(dest, sizeof(dest), "./.mozhi/libs/%s.mz", alias);
+                    snprintf(url, sizeof(url),
+                             "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/libs/%s/%s.mz",
+                             pkg_base, pkg_base);
+
+                    /* Use system() to run curl */
+                    char cmd[1200];
+                    snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 10 '%s' -o '%s' 2>/dev/null", url, dest);
+                    int ret = system(cmd);
+                    if (ret == 0) {
+                        FILE* cf = fopen(dest, "r");
+                        if (cf) {
+                            fseek(cf, 0, SEEK_END);
+                            long sz = ftell(cf);
+                            fclose(cf);
+                            if (sz > 10) {
+                                strncpy(filepath, dest, sizeof(filepath) - 1);
+                                found = 1;
+                            } else {
+                                remove(dest);
+                            }
+                        }
+                    }
+
+                    /* If alias-based download failed, try the registry install path */
+                    if (!found) {
+                        /* Download registry first */
+                        char reg_dest[600];
+                        snprintf(reg_dest, sizeof(reg_dest), "./.mozhi/cache/registry.json");
+                        mkdir("./.mozhi/cache", 0755);
+                        snprintf(cmd, sizeof(cmd),
+                                 "curl -fsSL --max-time 10 'https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json' -o '%s' 2>/dev/null",
+                                 reg_dest);
+                        system(cmd);
+
+                        FILE* rf = fopen(reg_dest, "r");
+                        if (rf) {
+                            fseek(rf, 0, SEEK_END);
+                            long rsz = ftell(rf);
+                            fseek(rf, 0, SEEK_SET);
+                            char* rsrc = malloc(rsz + 1);
+                            fread(rsrc, 1, rsz, rf);
+                            rsrc[rsz] = 0;
+                            fclose(rf);
+
+                            char needle[300];
+                            snprintf(needle, sizeof(needle), "\"name\": \"%s\"", pkg_name);
+                            char* p = strstr(rsrc, needle);
+                            if (p) {
+                                char* inst = strstr(p, "\"install\":");
+                                if (inst) {
+                                    char* q1 = strchr(inst + 10, '"');
+                                    if (q1) {
+                                        char* q2 = strchr(q1 + 1, '"');
+                                        if (q2) {
+                                            size_t ilen = q2 - q1 - 1;
+                                            char install_path[300];
+                                            snprintf(install_path, sizeof(install_path), "%.*s", (int)ilen, q1 + 1);
+
+                                            snprintf(dest, sizeof(dest), "./.mozhi/libs/%s", install_path);
+                                            /* Create subdirectory */
+                                            char mkdir_cmd[700];
+                                            char dir_part[300];
+                                            strncpy(dir_part, dest, sizeof(dir_part)-1);
+                                            char* last_slash = strrchr(dir_part, '/');
+                                            if (last_slash) {
+                                                *last_slash = 0;
+                                                snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p '%s'", dir_part);
+                                                system(mkdir_cmd);
+                                            }
+                                            snprintf(url, sizeof(url),
+                                                     "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/libs/%s",
+                                                     install_path);
+                                            snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 10 '%s' -o '%s' 2>/dev/null", url, dest);
+                                            ret = system(cmd);
+                                            if (ret == 0) {
+                                                FILE* cf = fopen(dest, "r");
+                                                if (cf) {
+                                                    fseek(cf, 0, SEEK_END);
+                                                    long sz = ftell(cf);
+                                                    fclose(cf);
+                                                    if (sz > 10) {
+                                                        strncpy(filepath, dest, sizeof(filepath) - 1);
+                                                        found = 1;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            free(rsrc);
+                        }
                     }
                 }
             } else {
-                /* Old-style: import name  OR  import name.subname
-                 * This brings all functions into the CURRENT scope. */
-                /* Try: ./<name>.mz (current dir) */
-                snprintf(filepath, sizeof(filepath), "./%s.mz", mod_name);
-                FILE* f = fopen(filepath, "r");
-                if (f) { fclose(f); found = 1; }
-
-                /* Try: ~/.mozhi/libs/<name>/<name>.mz */
+                /* Old-style: import name  (wildcard import into current scope) */
+                /* 1. ./.mozhi/libs/<name>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s.mz", mod_name); TRY_PATH(p); }
+                /* 2. ./.mozhi/libs/<name>/<name>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s/%s.mz", mod_name, mod_name); TRY_PATH(p); }
+                /* 3. ./<name>.mz */
+                { char p[600]; snprintf(p, sizeof(p), "./%s.mz", mod_name); TRY_PATH(p); }
+                /* 4. ~/.mozhi/libs/<name>.mz */
                 if (!found && home_path[0]) {
-                    snprintf(filepath, sizeof(filepath), "%s/%s/%s.mz", home_path, mod_name, mod_name);
-                    f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s.mz", home_path, mod_name); TRY_PATH(p); }
                 }
-
-                /* Try: ~/.mozhi/libs/<name>.mz (flat file) */
+                /* 5. ~/.mozhi/libs/<name>/<name>.mz */
                 if (!found && home_path[0]) {
-                    snprintf(filepath, sizeof(filepath), "%s/%s.mz", home_path, mod_name);
-                    f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
+                    { char p[600]; snprintf(p, sizeof(p), "%s/%s/%s.mz", home_path, mod_name, mod_name); TRY_PATH(p); }
                 }
+                /* 6. ./mozhi_modules/<name>.mz */
+                if (!found) { char p[600]; snprintf(p, sizeof(p), "./mozhi_modules/%s.mz", mod_name); TRY_PATH(p); }
+                /* 7. ./src/<name>.mz */
+                if (!found) { char p[600]; snprintf(p, sizeof(p), "./src/%s.mz", mod_name); TRY_PATH(p); }
 
-                /* Try: lookup in registry.json cache by import_as */
-                if (!found && home_path[0]) {
-                    char registry_path[600];
-                    snprintf(registry_path, sizeof(registry_path), "%s/../cache/registry.json", home_path);
-                    FILE* rf = fopen(registry_path, "r");
-                    if (rf) {
-                        fseek(rf, 0, SEEK_END);
-                        long rsz = ftell(rf);
-                        fseek(rf, 0, SEEK_SET);
-                        char* rsrc = malloc(rsz + 1);
-                        fread(rsrc, 1, rsz, rf);
-                        rsrc[rsz] = 0;
-                        fclose(rf);
-
-                        /* Search for "import_as": "<mod_name>" */
-                        char needle[300];
-                        snprintf(needle, sizeof(needle), "\"import_as\": \"%s\"", mod_name);
-                        char* p = strstr(rsrc, needle);
-                        if (p) {
-                            char* inst = strstr(p, "\"install\":");
-                            if (inst) {
-                                char* q1 = strchr(inst + 10, '"');
-                                if (q1) {
-                                    char* q2 = strchr(q1 + 1, '"');
-                                    if (q2) {
-                                        size_t ilen = q2 - q1 - 1;
-                                        snprintf(filepath, sizeof(filepath), "%s/%.*s", home_path, (int)ilen, q1 + 1);
-                                        f = fopen(filepath, "r");
-                                        if (f) { fclose(f); found = 1; }
-                                    }
-                                }
+                /* 8. Auto-download from GitHub */
+                if (!found) {
+                    mkdir("./.mozhi", 0755);
+                    mkdir("./.mozhi/libs", 0755);
+                    char url[600];
+                    char dest[600];
+                    snprintf(dest, sizeof(dest), "./.mozhi/libs/%s.mz", mod_name);
+                    snprintf(url, sizeof(url),
+                             "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/libs/%s/%s.mz",
+                             mod_name, mod_name);
+                    char cmd[1200];
+                    snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 10 '%s' -o '%s' 2>/dev/null", url, dest);
+                    int ret = system(cmd);
+                    if (ret == 0) {
+                        FILE* cf = fopen(dest, "r");
+                        if (cf) {
+                            fseek(cf, 0, SEEK_END);
+                            long sz = ftell(cf);
+                            fclose(cf);
+                            if (sz > 10) {
+                                strncpy(filepath, dest, sizeof(filepath) - 1);
+                                found = 1;
                             }
                         }
-                        free(rsrc);
                     }
                 }
-
-                /* Try: ./mozhi_modules/<name>.mz */
-                if (!found) {
-                    snprintf(filepath, sizeof(filepath), "./mozhi_modules/%s.mz", mod_name);
-                    f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
-                }
-
-                /* Try: ./src/<name>.mz */
-                if (!found) {
-                    snprintf(filepath, sizeof(filepath), "./src/%s.mz", mod_name);
-                    f = fopen(filepath, "r");
-                    if (f) { fclose(f); found = 1; }
-                }
             }
+
+            #undef TRY_PATH
 
             if (!found) {
                 if (is_namespace_import) {
                     char err[512];
-                    snprintf(err, sizeof(err),
-                             "Cannot import '%s': package '%s' not found. Run: mozhi add %s",
-                             alias, pkg_name, pkg_name);
+                    if (is_file_path) {
+                        snprintf(err, sizeof(err),
+                                 "Cannot import '%s': file '%s' not found",
+                                 alias, pkg_name);
+                    } else {
+                        snprintf(err, sizeof(err),
+                                 "Cannot import '%s': package '%s' not found.\n"
+                                 "  Tried: ./.mozhi/libs/%s.mz\n"
+                                 "  Tried: ~/.mozhi/libs/%s.mz\n"
+                                 "  Run: mozhi add %s",
+                                 alias, pkg_name, alias, alias, pkg_name);
+                    }
                     return object_error_new(err);
                 }
-                /* Old-style: give a helpful error */
                 char err[512];
                 snprintf(err, sizeof(err),
-                         "Cannot import '%s': file not found.\n  Run: mozhi add mozhi-%s\n  Or check ~/.mozhi/libs/%s/%s.mz",
-                         mod_name, mod_name, mod_name, mod_name);
+                         "Cannot import '%s': file not found.\n  Run: mozhi add mozhi-%s",
+                         mod_name, mod_name);
                 return object_error_new(err);
             }
 
