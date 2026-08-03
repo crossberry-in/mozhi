@@ -31,12 +31,6 @@ jobs:
           - os: ubuntu-latest
             target: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
-          - os: macos-13
-            target: macos-x86_64
-            rust_target: x86_64-apple-darwin
-          - os: macos-latest
-            target: macos-arm64
-            rust_target: aarch64-apple-darwin
           - os: windows-latest
             target: windows-x86_64
             rust_target: x86_64-pc-windows-msvc
@@ -126,8 +120,6 @@ jobs:
 
             - `mozhi-fast-linux-x86_64`
             - `mozhi-fast-linux-arm64`
-            - `mozhi-fast-macos-x86_64`
-            - `mozhi-fast-macos-arm64`
             - `mozhi-fast-windows-x86_64.exe`
 
             ## Install
