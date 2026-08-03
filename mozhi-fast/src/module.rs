@@ -72,7 +72,9 @@ pub fn resolve(pkg: &str) -> Result<String, String> {
                 let candidates = [
                     dir.join(pkg).join(format!("{}.mz", base)),
                     dir.join(pkg).join("src").join("mod.mz"),
+                    dir.join(pkg).join("mod.mz"),
                     dir.join(format!("{}.mz", base)),
+                    dir.join(format!("mod.mz", )),
                 ];
                 for c in candidates {
                     if c.exists() {
@@ -201,6 +203,27 @@ fn add_registry(name: &str) -> Result<String, String> {
     let dir = install_dir().join(&base);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
+    // 0. consult the registry JSON to find the exact install path
+    //    (like the C interpreter does)
+    let reg_urls = [
+        format!("{}/mozhi-pkg/registry/mz-registry.json", DOC_REPO_RAW),
+        format!("{}/mozhi-registry.json", DOC_REPO_RAW),
+    ];
+    for reg in &reg_urls {
+        if let Ok(reg_content) = fetch(reg) {
+            if let Some(install) = find_install(&reg_content, &base) {
+                let url = format!("{}/{}", DOC_REPO_RAW, install);
+                if let Ok(content) = fetch(&url) {
+                    if !content.trim().is_empty() {
+                        let dest = dir.join(format!("{}.mz", base));
+                        std::fs::write(&dest, &content).map_err(|e| e.to_string())?;
+                        return Ok(format!("installed {} from mozhi-doc registry -> {}", name, dest.display()));
+                    }
+                }
+            }
+        }
+    }
+
     // 1. try libs/<name>/<name>.mz
     let url1 = format!("{}/libs/{}/{}.mz", DOC_REPO_RAW, base, base);
     if let Ok(content) = fetch(&url1) {
@@ -210,7 +233,7 @@ fn add_registry(name: &str) -> Result<String, String> {
             return Ok(format!("installed {} from mozhi-doc libs -> {}", name, dest.display()));
         }
     }
-    // 2. try pkg/<name>/src/mod.mz (package layout)
+    // 2. try mozhi-pkg/pkg/<name>/src/mod.mz (package layout)
     let url2 = format!("{}/mozhi-pkg/pkg/{}/src/mod.mz", DOC_REPO_RAW, base);
     if let Ok(content) = fetch(&url2) {
         if !content.trim().is_empty() {
@@ -219,7 +242,7 @@ fn add_registry(name: &str) -> Result<String, String> {
             return Ok(format!("installed {} from mozhi-doc registry -> {}", name, dest.display()));
         }
     }
-    // 3. try pkg/<name>/<name>.mz
+    // 3. try mozhi-pkg/pkg/<name>/<name>.mz
     let url3 = format!("{}/mozhi-pkg/pkg/{}/{}.mz", DOC_REPO_RAW, base, base);
     if let Ok(content) = fetch(&url3) {
         if !content.trim().is_empty() {
@@ -232,6 +255,20 @@ fn add_registry(name: &str) -> Result<String, String> {
         "package '{}' not found in the mozhi-doc registry. Try: mz add @user/repo  or  mz add /path/to/file.mz",
         name
     ))
+}
+
+/// Find the `install` path for a package in the registry JSON.
+fn find_install(reg: &str, pkg: &str) -> Option<String> {
+    // crude but robust scan: find `"name":"<pkg>"` then the following "install"
+    let base = basename(pkg);
+    let needle = format!("\"name\":\"{}\"", base);
+    let idx = reg.find(&needle)?;
+    let rest = &reg[idx..];
+    let inst_marker = "\"install\":\"";
+    let i2 = rest.find(inst_marker)?;
+    let start = i2 + inst_marker.len();
+    let end = rest[start..].find('"')?;
+    Some(rest[start..start + end].to_string())
 }
 
 fn fetch(url: &str) -> Result<String, String> {
