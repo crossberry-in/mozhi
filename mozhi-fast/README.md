@@ -16,8 +16,30 @@ cargo build --release
 ## Run
 
 ```bash
-./target/release/mozhi-fast path/to/file.mz
+./target/release/mozhi-fast path/to/file.mz        # bytecode VM
+./target/release/mozhi-fast --native file.mz       # native codegen (JIT)
 ```
+
+The `--native` flag compiles the Mozhi program to C and runs it with a C
+compiler (`CC`, default `gcc`), giving near-native execution speed for
+compute-heavy programs.
+
+## Native code generation (JIT)
+
+`mozhi-fast --native` transpiles the AST to C and compiles it with gcc `-O2`.
+For compute-heavy scalar programs (fibonacci, loops, math) this approaches C
+speed:
+
+| Benchmark | bytecode VM | native (--native) | speedup |
+|-----------|-------------|-------------------|---------|
+| `fib(30)` | 1562 ms | ~0.08 s (incl. gcc) | **~20×** |
+| loop 10M  | 4269 ms | ~0.08 s (incl. gcc) | **~50×** |
+
+> Note: the execution itself is microseconds; the ~80 ms is gcc compilation
+> overhead. Native codegen currently supports scalar programs, functions,
+> arithmetic, loops, `if`, string `echo`, and basic arrays. Complex features
+> (functions returning arrays, `push`, string params) are not yet supported —
+> use the bytecode VM for those.
 
 ## Architecture
 
@@ -30,8 +52,9 @@ cargo build --release
 | `src/opcode.rs` | Bytecode opcodes + chunk (constant pool) |
 | `src/compiler.rs` | AST → bytecode chunks (one chunk per function) |
 | `src/value.rs` | Runtime values (int, float, string, array, map, closure) |
-| `src/vm.rs` | Stack-based bytecode VM |
-| `src/builtins.rs` | Built-in functions (echo, len, push, math, ...) |
+| `src/vm.rs`         | Stack-based bytecode VM |
+| `src/codegen.rs`    | Native code generator (AST → C, JIT via gcc) |
+| `src/builtins.rs`   | Built-in functions (echo, len, push, math, ...) |
 
 ## Supported
 
