@@ -1,0 +1,148 @@
+name: Build & Release mozhi-fast Binaries
+
+# ============================================================
+# Builds mozhi-fast (Rust bytecode VM) for multiple platforms
+# and pushes the binaries to the PUBLIC mozhi-doc repo release.
+# Triggered manually with a version input.
+# ============================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag (e.g. v2.6.0)'
+        required: true
+        default: 'v2.6.0'
+
+env:
+  DOC_REPO: crossberry-in/mozhi-doc
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+          - os: macos-13
+            target: macos-x86_64
+            rust_target: x86_64-apple-darwin
+          - os: macos-latest
+            target: macos-arm64
+            rust_target: aarch64-apple-darwin
+          - os: windows-latest
+            target: windows-x86_64
+            rust_target: x86_64-pc-windows-msvc
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build mozhi-fast (release)
+        working-directory: mozhi-fast
+        run: cargo build --release --target ${{ matrix.rust_target }}
+
+      - name: Collect binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          BIN="mozhi-fast/target/${{ matrix.rust_target }}/release/mozhi-fast"
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            BIN="${BIN}.exe"
+          fi
+          cp "$BIN" "dist/mozhi-fast-${{ matrix.target }}"
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            mv "dist/mozhi-fast-${{ matrix.target }}" "dist/mozhi-fast-${{ matrix.target }}.exe"
+          fi
+          chmod +x dist/mozhi-fast-* 2>/dev/null || true
+          ls -la dist/
+
+      - name: Test binary (native)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          echo 'echo("mozhi-fast OK")' > /tmp/_t.mz
+          dist/mozhi-fast-${{ matrix.target }} /tmp/_t.mz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozhi-fast-${{ matrix.target }}
+          path: dist/mozhi-fast-*
+        if: always()
+
+  push-to-doc-repo:
+    name: Push Binaries to Doc Repo
+    if: always()
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+        continue-on-error: true
+
+      - name: Collect binaries + checksums
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f -name 'mozhi-fast-*' -exec cp {} release-assets/ \; 2>/dev/null
+          cd release-assets
+          ls -la
+          if [ -n "$(ls -A)" ]; then
+            sha256sum * > checksums-sha256.txt
+          else
+            echo "No binaries found - creating release without assets"
+          fi
+
+      - name: Create Release on Doc Repo
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.DOC_REPO }}
+          tag_name: ${{ inputs.version }}
+          name: "Mozhi ${{ inputs.version }} — mozhi-fast (Rust bytecode VM)"
+          body: |
+            # Mozhi ${{ inputs.version }} — mozhi-fast (Rust bytecode VM)
+
+            Rust bytecode-VM implementation of the Mozhi interpreter, built for
+            multiple platforms.
+
+            ## Binaries
+
+            - `mozhi-fast-linux-x86_64`
+            - `mozhi-fast-linux-arm64`
+            - `mozhi-fast-macos-x86_64`
+            - `mozhi-fast-macos-arm64`
+            - `mozhi-fast-windows-x86_64.exe`
+
+            ## Install
+
+            ```bash
+            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install-fast.sh | bash
+            ```
+
+            ## Docs
+
+            [mozhi-fast](https://crossberry-in.github.io/mozhi-doc/docs/mozhi-fast)
+          files: |
+            release-assets/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
