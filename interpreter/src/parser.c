@@ -19,15 +19,15 @@ static void parser_next_token(Parser* parser) {
     parser->peek_token = lexer_next_token(parser->lexer);
 }
 
-static int parser_cur_token_is(Parser* parser, TokenType type) {
+static int parser_cur_token_is(Parser* parser, MZTokenType type) {
     return parser->cur_token->type == type;
 }
 
-static int parser_peek_token_is(Parser* parser, TokenType type) {
+static int parser_peek_token_is(Parser* parser, MZTokenType type) {
     return parser->peek_token->type == type;
 }
 
-static int parser_expect_peek(Parser* parser, TokenType type) {
+static int parser_expect_peek(Parser* parser, MZTokenType type) {
     if (parser_peek_token_is(parser, type)) {
         parser_next_token(parser);
         return 1;
@@ -35,7 +35,7 @@ static int parser_expect_peek(Parser* parser, TokenType type) {
     return 0;
 }
 
-static int parser_expect_cur(Parser* parser, TokenType type) {
+static int parser_expect_cur(Parser* parser, MZTokenType type) {
     if (parser_cur_token_is(parser, type)) {
         parser_next_token(parser);
         return 1;
@@ -52,7 +52,7 @@ static void parser_add_error(Parser* parser, const char* msg) {
 }
 
 static int parser_cur_is_type_keyword(Parser* parser) {
-    TokenType t = parser->cur_token->type;
+    MZTokenType t = parser->cur_token->type;
     return t == TOKEN_IDENT;  /* type names are identifiers */
 }
 
@@ -150,7 +150,7 @@ static ASTNode* parser_parse_array(Parser* parser) {
 static ASTNode* parser_parse_infix(Parser* parser, ASTNode* left) {
     InfixExpression* node = (InfixExpression*)ast_node_new(NODE_INFIX, parser->cur_token);
     node->left = left;
-    TokenType op = parser->cur_token->type;
+    MZTokenType op = parser->cur_token->type;
     Precedence prec;
     switch (op) {
         case TOKEN_PLUS: case TOKEN_MINUS: prec = PREC_SUM; break;

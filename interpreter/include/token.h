@@ -86,17 +86,17 @@ typedef enum {
     TOKEN_TRUE,         // true
     TOKEN_FALSE,        // false
     TOKEN_NULL,         // null
-} TokenType;
+} MZTokenType;
 
 typedef struct {
-    TokenType type;
+    MZTokenType type;
     char* literal;
     int line;
     int column;
 } Token;
 
-Token* token_create(TokenType type, const char* literal, int line, int column);
+Token* token_create(MZTokenType type, const char* literal, int line, int column);
 void token_free(Token* token);
-const char* token_type_name(TokenType type);
+const char* token_type_name(MZTokenType type);
 
 #endif

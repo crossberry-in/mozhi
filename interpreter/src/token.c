@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 
-Token* token_create(TokenType type, const char* literal, int line, int column) {
+Token* token_create(MZTokenType type, const char* literal, int line, int column) {
     Token* token = malloc(sizeof(Token));
     token->type = type;
     token->literal = literal ? strdup(literal) : NULL;
@@ -20,7 +20,7 @@ void token_free(Token* token) {
     }
 }
 
-const char* token_type_name(TokenType type) {
+const char* token_type_name(MZTokenType type) {
     switch (type) {
         case TOKEN_EOF: return "EOF";
         case TOKEN_ILLEGAL: return "ILLEGAL";

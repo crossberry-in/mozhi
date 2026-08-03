@@ -7,8 +7,10 @@
 #include <sys/stat.h>
 #ifdef _WIN32
     #include <direct.h>
+    #include <process.h>
     #define popen _popen
     #define pclose _pclose
+    #define getpid _getpid
 #else
     #include <sys/types.h>
     #include <dirent.h>

@@ -192,7 +192,7 @@ typedef struct {
 typedef struct {
     ASTNode base;
     ASTNode* target;     /* the identifier being modified */
-    TokenType op;        /* TOKEN_PLUS_ASSIGN, TOKEN_MINUS_ASSIGN, etc. */
+    MZTokenType op;        /* TOKEN_PLUS_ASSIGN, TOKEN_MINUS_ASSIGN, etc. */
     ASTNode* value;      /* the value to add/subtract/etc. */
 } CompoundAssignExpression;
 

@@ -91,7 +91,7 @@ static int is_digit(char c) {
     return isdigit(c);
 }
 
-static TokenType lookup_keyword(const char* ident) {
+static MZTokenType lookup_keyword(const char* ident) {
     if (strcmp(ident, "const") == 0) return TOKEN_CONST;
     if (strcmp(ident, "fn") == 0) return TOKEN_FN;
     if (strcmp(ident, "if") == 0) return TOKEN_IF;
@@ -202,7 +202,7 @@ static Token* lexer_read_identifier(Lexer* lexer) {
     char* str = malloc(len + 1);
     memcpy(str, lexer->source + start, len);
     str[len] = 0;
-    TokenType type = lookup_keyword(str);
+    MZTokenType type = lookup_keyword(str);
     Token* tok = token_create(type, str, line, col);
     free(str);
     return tok;

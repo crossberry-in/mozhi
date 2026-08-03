@@ -1438,7 +1438,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 Object* rhs = eval_expression(interp, ca->value);
                 if (rhs->type == OBJ_ERROR) return rhs;
                 Object* result = NULL;
-                TokenType op = ca->op;
+                MZTokenType op = ca->op;
                 if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
                     int a = old_val->as.int_val, b = rhs->as.int_val, r = 0;
                     if (op == TOKEN_PLUS_ASSIGN) r = a + b;
@@ -1479,7 +1479,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             
             /* Compute: old_val OP rhs */
             Object* result = NULL;
-            TokenType op = ca->op;
+            MZTokenType op = ca->op;
             if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
                 int a = old_val->as.int_val;
                 int b = rhs->as.int_val;
