@@ -4,6 +4,40 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [2.5.0] — 2026-08-03 — C Interpreter upgrades
+
+### Added — array / matrix programming
+- **Array element assignment**: `a[i] = v` and nested `m[i][j] = v` now mutate
+  arrays in place (previously errored with "Invalid assignment target").
+- **Compound element assignment**: `a[i] += v`, `a[i] *= v`, etc.
+- Functions can now **return arrays and matrices** safely (fixed a use-after-free
+  that crashed when a function returned a local array, e.g. built with `push`).
+- `push`/`pop` inside functions work reliably (no more double-free crash).
+
+### Added — literals
+- **Trailing commas** in array literals: `[1, 2, 3,]`.
+- **Multi-line array / matrix literals** with trailing commas:
+  ```
+  M = [
+      [1.0, 2.0,],
+      [3.0, 4.0,],
+  ]
+  ```
+
+### Fixed — scoping
+- Assignment inside a function is now **local to that function**: a function's
+  `i = 0` no longer overwrites a same-named variable in the caller's scope.
+  Blocks (`if`/`while`/`for`) still update the enclosing scope as documented.
+
+### Added — math builtins
+- `min(a, b)`, `max(a, b)`, `round(x)`, `clamp(x, lo, hi)`.
+
+### Standard library
+- `std/math`: added NN helpers `sigmoid`, `tanh`, `relu`, `lerp`, `clamp_value`,
+  `log2`, `log10` (built on the native `exp`/`log`/`pow`/`clamp` builtins).
+
+---
+
 ## [0.1.0] — 2026-08-01
 
 ### Added — Monorepo Structure

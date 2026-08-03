@@ -20,5 +20,10 @@ void env_free(Environment* env);
 int env_set(Environment* env, const char* name, Object* value);
 Object* env_get(Environment* env, const char* name);
 int env_update(Environment* env, const char* name, Object* value);
+/* Assign in the CURRENT frame: update if present here, else create a local
+ * here (do not leak writes up to enclosing/function-caller scopes). */
+int env_assign(Environment* env, const char* name, Object* value);
+/* Look up a variable in the current frame only (no scope walk). */
+Object* env_get_local(Environment* env, const char* name);
 
 #endif

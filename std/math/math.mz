@@ -109,3 +109,44 @@ fn ceil(x) {
 fn sqrt(x) {
     return sqrt(x)
 }
+
+# ---------------------------------------------------------------------------
+# Neural-network helpers (added for the mznn library; rely on the upgraded
+# interpreter's native math builtins: exp, log, pow, sqrt, min, max, clamp)
+# ---------------------------------------------------------------------------
+# sigmoid(x) = 1 / (1 + e^-x)
+fn sigmoid(x) {
+    return 1.0 / (1.0 + exp(0.0 - x))
+}
+
+# tanh(x) via exp
+fn tanh(x) {
+    e2 = exp(2.0 * x)
+    return (e2 - 1.0) / (e2 + 1.0)
+}
+
+# ReLU
+fn relu(x) {
+    if x > 0.0 {
+        return x
+    }
+    return 0.0
+}
+
+# clamp already native; provide a named alias for clarity
+fn clamp_value(x, lo, hi) {
+    return clamp(x, lo, hi)
+}
+
+# linear interpolation lerp(a, b, t) = a + (b-a)*t
+fn lerp(a, b, t) {
+    return a + (b - a) * t
+}
+
+# natural log is native `log`; expose log2/log10 via change of base
+fn log2(x) {
+    return log(x) / log(2.0)
+}
+fn log10(x) {
+    return log10(x)
+}

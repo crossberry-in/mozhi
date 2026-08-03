@@ -53,6 +53,39 @@ Object* env_get(Environment* env, const char* name) {
     return NULL;
 }
 
+Object* env_get_local(Environment* env, const char* name) {
+    EnvEntry* entry = env->entries;
+    while (entry) {
+        if (strcmp(entry->name, name) == 0) {
+            return entry->value;
+        }
+        entry = entry->next;
+    }
+    return NULL;
+}
+
+int env_assign(Environment* env, const char* name, Object* value) {
+    /* Update in the current frame if it already exists here. */
+    EnvEntry* entry = env->entries;
+    while (entry) {
+        if (strcmp(entry->name, name) == 0) {
+            object_free(entry->value);
+            entry->value = value;
+            return 1;
+        }
+        entry = entry->next;
+    }
+    /* Otherwise create a NEW local in the current frame. This keeps function
+     * locals isolated from the caller's scope (a function's `i = 0` must not
+     * overwrite the caller's `i`), matching the documented scoping rules. */
+    entry = malloc(sizeof(EnvEntry));
+    entry->name = strdup(name);
+    entry->value = value;
+    entry->next = env->entries;
+    env->entries = entry;
+    return 1;
+}
+
 int env_update(Environment* env, const char* name, Object* value) {
     EnvEntry* entry = env->entries;
     while (entry) {

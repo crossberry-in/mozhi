@@ -124,7 +124,13 @@ static ASTNode* parser_parse_array(Parser* parser) {
     ASTNode* last = elem;
 
     while (parser_peek_token_is(parser, TOKEN_COMMA)) {
-        parser_next_token(parser);
+        parser_next_token(parser); /* cur = comma */
+        /* Allow trailing comma: [1, 2, ]  (also enables multi-line literals).
+         * Leave cur at the comma so the following parser_expect_peek(] )
+         * advances past it to the closing bracket. */
+        if (parser_peek_token_is(parser, TOKEN_RBRACKET)) {
+            break;
+        }
         parser_next_token(parser);
         elem = parser_parse_expression(parser, PREC_LOWEST);
         last->next = elem;

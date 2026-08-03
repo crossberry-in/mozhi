@@ -479,6 +479,70 @@ static Object* builtin_ceil(Object* args) {
     return object_int_new((int)ceil(val));
 }
 
+/* round(x) -> nearest integer */
+static Object* builtin_round(Object* args) {
+    if (!args || args->as.array.count == 0) {
+        return object_error_new("Expected 1 argument");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    double val = 0;
+    if (elems[0]->type == OBJ_INT) return object_int_new(elems[0]->as.int_val);
+    else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
+    else return object_error_new("Argument must be number");
+    return object_int_new((int)round(val));
+}
+
+/* min(a, b) -> smaller number */
+static Object* builtin_min(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("Expected 2 arguments");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_INT && elems[0]->type != OBJ_FLOAT) return object_error_new("Argument must be number");
+    if (elems[1]->type != OBJ_INT && elems[1]->type != OBJ_FLOAT) return object_error_new("Argument must be number");
+    double a = (elems[0]->type == OBJ_INT) ? elems[0]->as.int_val : elems[0]->as.float_val;
+    double b = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
+    double r = a < b ? a : b;
+    if (a == (int)a && b == (int)b && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
+        return object_int_new((int)r);
+    }
+    return object_float_new(r);
+}
+
+/* max(a, b) -> larger number */
+static Object* builtin_max(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("Expected 2 arguments");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_INT && elems[0]->type != OBJ_FLOAT) return object_error_new("Argument must be number");
+    if (elems[1]->type != OBJ_INT && elems[1]->type != OBJ_FLOAT) return object_error_new("Argument must be number");
+    double a = (elems[0]->type == OBJ_INT) ? elems[0]->as.int_val : elems[0]->as.float_val;
+    double b = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
+    double r = a > b ? a : b;
+    if (a == (int)a && b == (int)b && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
+        return object_int_new((int)r);
+    }
+    return object_float_new(r);
+}
+
+/* clamp(x, lo, hi) -> x bounded to [lo, hi] */
+static Object* builtin_clamp(Object* args) {
+    if (!args || args->as.array.count < 3) {
+        return object_error_new("Expected 3 arguments: value, lo, hi");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_INT && elems[0]->type != OBJ_FLOAT) return object_error_new("Value must be number");
+    if (elems[1]->type != OBJ_INT && elems[1]->type != OBJ_FLOAT) return object_error_new("lo must be number");
+    if (elems[2]->type != OBJ_INT && elems[2]->type != OBJ_FLOAT) return object_error_new("hi must be number");
+    double v = (elems[0]->type == OBJ_INT) ? elems[0]->as.int_val : elems[0]->as.float_val;
+    double lo = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
+    double hi = (elems[2]->type == OBJ_INT) ? elems[2]->as.int_val : elems[2]->as.float_val;
+    double r = v < lo ? lo : (v > hi ? hi : v);
+    if (elems[0]->type == OBJ_INT) return object_int_new((int)r);
+    return object_float_new(r);
+}
+
 /* Trigonometric functions */
 static Object* builtin_sin(Object* args) {
     if (!args || args->as.array.count == 0) {
@@ -1138,6 +1202,10 @@ Builtin builtins[] = {
     {"abs", builtin_abs},
     {"floor", builtin_floor},
     {"ceil", builtin_ceil},
+    {"round", builtin_round},
+    {"min", builtin_min},
+    {"max", builtin_max},
+    {"clamp", builtin_clamp},
     {"sin", builtin_sin},
     {"cos", builtin_cos},
     {"tan", builtin_tan},

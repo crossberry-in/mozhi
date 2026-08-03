@@ -1093,20 +1093,29 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     result = eval_block(interp, (BlockStatement*)fn_def->body);
     
     interp->env = old_env;
+
+    /* Capture and deep-clone the returned value BEFORE env_free(call_env),
+     * because env_free frees every local variable (including returned arrays
+     * and strings). Cloning first gives the caller an independent, owned copy
+     * and prevents use-after-free / double-free. */
+    Object* retval = NULL;
+    int is_return = (result->type == OBJ_RETURN);
+    if (is_return) {
+        retval = result->as.return_val.value;
+        result->as.return_val.value = NULL;  /* prevent wrapper from freeing it */
+        object_free(result);                 /* frees only the OBJ_RETURN wrapper */
+        if (retval) {
+            Object* owned = object_clone(retval);
+            retval = owned;
+        }
+    }
+
     env_free(call_env);
     object_free(fn_obj);
     free(args);
-    
-    if (result->type == OBJ_RETURN) {
-        Object* val = result->as.return_val.value;
-        result->as.return_val.value = NULL;  /* prevent object_free from freeing val */
-        object_free(result);  /* frees only the OBJ_RETURN wrapper */
-        /* If the returned value is an array, clone it because env_free(call_env)
-         * already freed the original (arrays are returned as raw env pointers). */
-        if (val && val->type == OBJ_ARRAY) {
-            return object_clone(val);
-        }
-        return val;
+
+    if (is_return) {
+        return retval;
     }
     return result;
 }
@@ -1191,6 +1200,58 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
     safe_free(left);
     safe_free(index);
     return result;
+}
+
+/*
+ * Resolve the exact element slot (Object**) that an index assignment target
+ * refers to, so `a[i] = v` and nested `m[i][j] = v` mutate the array in place.
+ *
+ * On success returns the address of the element pointer to write into and
+ * leaves *err as NULL. On failure returns NULL and sets *err to an
+ * OBJ_ERROR object (caller must return it, not free it).
+ *
+ * Handles chains recursively:
+ *   a[i]      -> left is Identifier => parent = env_get("a")
+ *   m[i][j]   -> left is Index     => parent = *resolve(i)  (the row array)
+ */
+static Object** eval_index_slot(Interpreter* interp, ASTNode* target, Object** err) {
+    *err = NULL;
+    if (target->type != NODE_INDEX) {
+        *err = object_error_new("Invalid assignment target");
+        return NULL;
+    }
+    IndexExpression* idx = (IndexExpression*)target;
+
+    Object* index = eval_expression(interp, idx->index);
+    if (index->type == OBJ_ERROR) { *err = index; return NULL; }
+    if (index->type != OBJ_INT) { safe_free(index); *err = object_error_new("Index must be integer"); return NULL; }
+    int i = index->as.int_val;
+    safe_free(index);
+    if (i < 0) { *err = object_error_new("Index out of bounds"); return NULL; }
+
+    Object* parent = NULL;
+    if (idx->left->type == NODE_INDEX) {
+        Object** row_slot = eval_index_slot(interp, idx->left, err);
+        if (!row_slot || *err) return NULL;
+        parent = *row_slot;
+    } else if (idx->left->type == NODE_IDENTIFIER) {
+        Identifier* ident = (Identifier*)idx->left;
+        parent = env_get(interp->env, ident->base.token->literal);
+        if (!parent) { *err = object_error_new("Undefined variable"); return NULL; }
+    } else {
+        *err = object_error_new("Invalid assignment target");
+        return NULL;
+    }
+
+    if (parent->type != OBJ_ARRAY) {
+        *err = object_error_new("Index target is not an array");
+        return NULL;
+    }
+    if (i >= parent->as.array.count) {
+        *err = object_error_new("Index out of bounds");
+        return NULL;
+    }
+    return &parent->as.array.elements[i];
 }
 
 static Object* eval_match(Interpreter* interp, MatchExpression* match) {
@@ -1336,29 +1397,80 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             Object* value = eval_expression(interp, assign->value);
             if (value->type == OBJ_ERROR) return value;
             
-            if (assign->left->type != NODE_IDENTIFIER) {
+            if (assign->left->type != NODE_IDENTIFIER &&
+                assign->left->type != NODE_INDEX) {
                 safe_free(value);
                 return object_error_new("Invalid assignment target");
             }
-            
-            Identifier* ident = (Identifier*)assign->left;
-            /* In new Sino syntax, `name = value` creates the variable if it
-             * doesn't exist (like Python). env_set creates or updates. */
-            /* Use env_update to modify in the correct scope (walks up chain).
-             * If not found, create new variable with env_set. */
-            if (!env_update(interp->env, ident->base.token->literal, value)) {
-                env_set(interp->env, ident->base.token->literal, value);
+
+            if (assign->left->type == NODE_INDEX) {
+                /* Array element assignment: a[i] = v  or  m[i][j] = v */
+                Object* err = NULL;
+                Object** slot = eval_index_slot(interp, assign->left, &err);
+                if (!slot) { safe_free(value); return err ? err : object_error_new("Invalid assignment target"); }
+                Object* old = *slot;
+                *slot = object_clone(value);
+                if (old) object_free(old);
+                return object_clone(value);
             }
+
+            Identifier* ident = (Identifier*)assign->left;
+            /* `name = value` creates/updates a variable. env_assign scopes it
+             * to the current frame so function locals stay isolated from the
+             * caller (and blocks, which share the frame, update in place). */
+            env_assign(interp->env, ident->base.token->literal, value);
             return object_clone(value);
         }
         
         case NODE_COMPOUND_ASSIGN: {
             CompoundAssignExpression* ca = (CompoundAssignExpression*)node;
-            if (ca->target->type != NODE_IDENTIFIER) {
+            if (ca->target->type != NODE_IDENTIFIER &&
+                ca->target->type != NODE_INDEX) {
                 return object_error_new("Invalid compound assignment target");
             }
+
+            /* Index target: a[i] += v  or  m[i][j] *= v */
+            if (ca->target->type == NODE_INDEX) {
+                Object* err = NULL;
+                Object** slot = eval_index_slot(interp, ca->target, &err);
+                if (!slot) return err ? err : object_error_new("Invalid compound assignment target");
+                Object* old_val = *slot;
+                Object* rhs = eval_expression(interp, ca->value);
+                if (rhs->type == OBJ_ERROR) return rhs;
+                Object* result = NULL;
+                TokenType op = ca->op;
+                if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
+                    int a = old_val->as.int_val, b = rhs->as.int_val, r = 0;
+                    if (op == TOKEN_PLUS_ASSIGN) r = a + b;
+                    else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
+                    else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
+                    else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
+                    else if (op == TOKEN_MODULO_ASSIGN) r = a % b;
+                    result = object_int_new(r);
+                } else {
+                    double a = (old_val->type == OBJ_INT) ? old_val->as.int_val : old_val->as.float_val;
+                    double b = (rhs->type == OBJ_INT) ? rhs->as.int_val : rhs->as.float_val;
+                    double r = 0;
+                    if (op == TOKEN_PLUS_ASSIGN) r = a + b;
+                    else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
+                    else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
+                    else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
+                    else if (op == TOKEN_MODULO_ASSIGN) r = (int)a % (int)b;
+                    result = object_float_new(r);
+                }
+                safe_free(rhs);
+                Object* old_obj = *slot;
+                *slot = object_clone(result);
+                if (old_obj) object_free(old_obj);
+                return result;
+            }
+
             Identifier* ident = (Identifier*)ca->target;
-            Object* old_val = env_get(interp->env, ident->base.token->literal);
+            /* Scope compound assignment to the current frame like plain
+             * assignment, so `i += 1` inside a function updates the function's
+             * local `i`, not a same-named caller variable. */
+            Object* old_val = env_get_local(interp->env, ident->base.token->literal);
+            if (!old_val) old_val = env_get(interp->env, ident->base.token->literal);
             if (!old_val) {
                 return object_error_new("Undefined variable in compound assignment");
             }
@@ -1390,11 +1502,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 result = object_float_new(r);
             }
             safe_free(rhs);
-            /* Use env_update to modify in the correct scope (walks up chain).
-             * If not found (shouldn't happen since env_get succeeded), use env_set. */
-            if (!env_update(interp->env, ident->base.token->literal, result)) {
-                env_set(interp->env, ident->base.token->literal, result);
-            }
+            env_assign(interp->env, ident->base.token->literal, result);
             return object_clone(result);
         }
         
