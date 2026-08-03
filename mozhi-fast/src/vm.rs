@@ -7,7 +7,7 @@ use std::rc::Rc;
 fn is_builtin(name: &str) -> bool {
     matches!(name, "echo"|"print"|"len"|"push"|"pop"|"int"|"float"|"string"|"typeof"
         |"sqrt"|"abs"|"floor"|"ceil"|"round"|"min"|"max"|"clamp"|"pow"|"exp"|"log"|"ln"
-        |"log10"|"sin"|"cos"|"tan"|"input")
+        |"log10"|"sin"|"cos"|"tan"|"input"|"write_file"|"read_file"|"file_exists")
 }
 
 pub struct Vm {

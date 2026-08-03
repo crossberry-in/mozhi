@@ -70,6 +70,22 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
             stdin().read_line(&mut line).ok();
             Ok(Value::Str(line.trim_end().to_string()))
         }
+        "write_file" => {
+            if args.len() < 2 { return Err("write_file: need path and content".into()); }
+            let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("write_file: path must be string".into()) };
+            let content = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("write_file: content must be string".into()) };
+            std::fs::write(&path, &content).map_err(|e| format!("write_file: {}", e))?;
+            Ok(Value::Null)
+        }
+        "read_file" => {
+            let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("read_file: path must be string".into()) };
+            let content = std::fs::read_to_string(&path).map_err(|e| format!("read_file: {}", e))?;
+            Ok(Value::Str(content))
+        }
+        "file_exists" => {
+            let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("file_exists: path must be string".into()) };
+            Ok(Value::Bool(std::path::Path::new(&path).exists()))
+        }
         _ => Err(format!("unknown builtin: {}", name)),
     }
 }
