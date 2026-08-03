@@ -1,0 +1,356 @@
+// Stack-based bytecode VM for the Mozhi language.
+use crate::builtins::{call_builtin, call_method};
+use crate::opcode::{Chunk, Op};
+use crate::value::{Closure, Env, Value};
+
+fn is_builtin(name: &str) -> bool {
+    matches!(name, "echo"|"print"|"len"|"push"|"pop"|"int"|"float"|"string"|"typeof"
+        |"sqrt"|"abs"|"floor"|"ceil"|"round"|"min"|"max"|"clamp"|"pow"|"exp"|"log"|"ln"
+        |"log10"|"sin"|"cos"|"tan"|"input")
+}
+
+pub struct Vm {
+    pub chunks: Vec<Chunk>,
+    pub env: Env,
+    // control-flow depth for break/continue
+    pub run_result: Option<Value>,
+}
+
+#[derive(PartialEq)]
+pub enum Flow {
+    Normal,
+    Return,
+    Break,
+    Continue,
+}
+
+impl Vm {
+    pub fn new(chunks: Vec<Chunk>) -> Self {
+        let env = Env::new(None);
+        Vm { chunks, env, run_result: None }
+    }
+
+    fn chunk(&self, i: usize) -> &Chunk { &self.chunks[i] }
+
+    pub fn run_main(&mut self) -> Result<Option<Value>, String> {
+        self.run_chunk(0, None)
+    }
+
+    fn run_chunk(&mut self, ci: usize, call_env: Option<Env>) -> Result<Option<Value>, String> {
+        let mut env = call_env.unwrap_or_else(|| self.env.clone());
+        let flow = self.exec(&ci, 0, &mut env)?;
+        match flow {
+            Flow::Return => Ok(self.run_result.take()),
+            _ => Ok(None),
+        }
+    }
+
+    fn exec(&mut self, ci: &usize, ip0: usize, env: &mut Env) -> Result<Flow, String> {
+        let mut stack: Vec<Value> = Vec::new();
+        let mut ip = ip0;
+        let chunk_len = self.chunks[*ci].code.len();
+        let mut flow = Flow::Normal;
+
+        'vm: loop {
+            if ip >= chunk_len { break; }
+            let op = self.chunks[*ci].code[ip].clone();
+            ip += 1;
+            match op {
+                Op::Halt => break,
+                Op::Const(c) => {
+                    let v = self.chunks[*ci].consts[c].clone();
+                    stack.push(v);
+                }
+                Op::GetVar(n) => {
+                    let v = match env.get(&n) {
+                        Some(x) => x,
+                        None => {
+                            // builtin function?
+                            if is_builtin(&n) { Value::Builtin(n) }
+                            else { Value::Null }
+                        }
+                    };
+                    stack.push(v);
+                }
+                Op::SetVar(n) => {
+                    let v = stack.pop().unwrap_or(Value::Null);
+                    env.set_local(&n, v.clone());
+                    stack.push(v);
+                }
+                Op::GetIndex => {
+                    let idx = stack.pop().unwrap_or(Value::Null);
+                    let obj = stack.pop().unwrap_or(Value::Null);
+                    let v = index_get(&obj, &idx)?;
+                    stack.push(v);
+                }
+                Op::SetIndex => {
+                    let val = stack.pop().unwrap_or(Value::Null);
+                    let idx = stack.pop().unwrap_or(Value::Null);
+                    let obj = stack.pop().unwrap_or(Value::Null);
+                    index_set(&obj, &idx, val)?;
+                }
+                Op::Add => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_add(l, r)?); }
+                Op::Sub => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_arith(l, r, |a, b| a - b)?); }
+                Op::Mul => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_arith(l, r, |a, b| a * b)?); }
+                Op::Div => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_arith(l, r, |a, b| a / b)?); }
+                Op::Mod => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_mod(l, r)?); }
+                Op::Pow => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Float(l.as_float().powf(r.as_float()))); }
+                Op::Neg => { let v = stack.pop().unwrap_or(Value::Null); stack.push(neg(v)); }
+                Op::Not => { let v = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(!v.truthy())); }
+                Op::Eq => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(values_eq(&l, &r))); }
+                Op::Ne => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(!values_eq(&l, &r))); }
+                Op::Lt => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.as_float() < r.as_float())); }
+                Op::Gt => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.as_float() > r.as_float())); }
+                Op::Le => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.as_float() <= r.as_float())); }
+                Op::Ge => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.as_float() >= r.as_float())); }
+                Op::And => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.truthy() && r.truthy())); }
+                Op::Or => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(Value::Bool(l.truthy() || r.truthy())); }
+                Op::Jump(offset) => {
+                    let ni = ip as i64 + offset as i64;
+                    ip = if ni < 0 { 0 } else { ni as usize };
+                }
+                Op::JumpIfFalse(offset) => {
+                    let v = stack.pop().unwrap_or(Value::Null);
+                    if !v.truthy() {
+                        let ni = ip as i64 + offset as i64;
+                        ip = if ni < 0 { 0 } else { ni as usize };
+                    }
+                }
+                Op::Call(nargs) => {
+                    if stack.len() < nargs + 1 {
+                        return Err("call: stack underflow".into());
+                    }
+                    let f = stack[stack.len() - 1 - nargs].clone();
+                    let args: Vec<Value> = stack.split_off(stack.len() - nargs);
+                    stack.pop(); // pop function value
+                    let result = self.do_call(&mut stack, f, args)?;
+                    stack.push(result);
+                }
+                Op::CallMethod(nargs) => {
+                    // stack: [obj, method, args...]; nargs includes method + args
+                    let args: Vec<Value> = stack.split_off(stack.len() - (nargs - 1));
+                    let method = stack.pop().unwrap_or(Value::Null);
+                    let obj = stack.pop().unwrap_or(Value::Null);
+                    let m = match method {
+                        Value::Str(s) => s,
+                        _ => return Err("method name must be string".into()),
+                    };
+                    // method dispatch: builtin methods (string/array) OR user methods
+                    let result = self.dispatch_method(&obj, &m, &args)?;
+                    stack.push(result);
+                }
+                Op::Return => {
+                    let v = stack.pop().unwrap_or(Value::Null);
+                    self.run_result = Some(v);
+                    flow = Flow::Return;
+                    break 'vm;
+                }
+                Op::Pop => { stack.pop(); }
+                Op::Array(n) => {
+                    let items = stack.split_off(stack.len() - n);
+                    stack.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(items))));
+                }
+                Op::Map(n) => {
+                    // entries: k,v,k,v...
+                    let mut map = std::collections::HashMap::new();
+                    for _ in 0..n {
+                        let v = stack.pop().unwrap_or(Value::Null);
+                        let k = stack.pop().unwrap_or(Value::Null);
+                        if let Value::Str(ks) = k { map.insert(ks, v); }
+                    }
+                    stack.push(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(map))));
+                }
+                Op::Closure(cidx) => {
+                    let c = Closure {
+                        name: self.chunks[cidx].name.clone(),
+                        params: self.chunks[cidx].params.clone(),
+                        body: vec![], // not used in bytecode VM
+                        env: env.clone(),
+                    };
+                    stack.push(Value::Func(c));
+                }
+                Op::Dup => {
+                    let v = stack.last().unwrap_or(&Value::Null).clone();
+                    stack.push(v);
+                }
+                Op::GetLen => {
+                    let v = stack.pop().unwrap_or(Value::Null);
+                    let len = match &v {
+                        Value::Array(a) => a.borrow().len() as i64,
+                        Value::Str(s) => s.chars().count() as i64,
+                        _ => 0,
+                    };
+                    stack.push(Value::Int(len));
+                }
+                Op::Swap => {
+                    let a = stack.pop().unwrap_or(Value::Null);
+                    let b = stack.pop().unwrap_or(Value::Null);
+                    stack.push(a);
+                    stack.push(b);
+                }
+            }
+        }
+
+        // leftover top value -> not used for statements (popped)
+        if flow == Flow::Normal {
+            Ok(Flow::Normal)
+        } else {
+            Ok(flow)
+        }
+    }
+
+    fn dispatch_method(&mut self, obj: &Value, method: &str, args: &[Value]) -> Result<Value, String> {
+        // string/array/map builtin methods
+        match obj {
+            Value::Str(_) | Value::Array(_) => {
+                return call_method(obj, method, args);
+            }
+            _ => {}
+        }
+        // user-defined methods: not implemented in core yet
+        Err(format!("object has no method '{}'", method))
+    }
+
+    fn do_call(&mut self, stack: &mut Vec<Value>, f: Value, args: Vec<Value>) -> Result<Value, String> {
+        match f {
+            Value::Func(c) => {
+                // build call env
+                let mut env = Env::new(Some(c.env.clone()));
+                // bind the function's own name so recursion works (the closure's
+                // captured env is a snapshot taken before the name was assigned)
+                if let Some(n) = &c.name {
+                    env.set_local(n, Value::Func(c.clone()));
+                }
+                for (i, p) in c.params.iter().enumerate() {
+                    env.set_local(p, args.get(i).cloned().unwrap_or(Value::Null));
+                }
+                // find chunk by matching name + params
+                let ci = self.find_chunk(&c);
+                // run the function body with its own env (per-call frame)
+                let flow = self.exec(&ci, 0, &mut env)?;
+                let ret = self.run_result.take().unwrap_or(Value::Null);
+                match flow {
+                    Flow::Return => Ok(ret),
+                    _ => Ok(Value::Null),
+                }
+            }
+            Value::Builtin(name) => call_builtin(&name, &args),
+            _ => {
+                // method call: f is a const method name string? Actually for methods
+                // we handle via a wrapper: when calling with method, we pass obj as f.
+                Err("not a function".into())
+            }
+        }
+    }
+
+    fn find_chunk(&self, c: &Closure) -> usize {
+        // find chunk whose name+params match (and is not the main)
+        for i in 1..self.chunks.len() {
+            if self.chunks[i].params == c.params
+                && (c.name.is_none() || self.chunks[i].name == c.name) {
+                return i;
+            }
+        }
+        for i in 1..self.chunks.len() {
+            if self.chunks[i].params == c.params {
+                return i;
+            }
+        }
+        0
+    }
+}
+
+fn index_get(obj: &Value, idx: &Value) -> Result<Value, String> {
+    match obj {
+        Value::Array(a) => {
+            let arr = a.borrow();
+            let i = idx.as_float() as i64;
+            if i < 0 || i >= arr.len() as i64 { return Err("index out of bounds".into()); }
+            Ok(arr[i as usize].clone())
+        }
+        Value::Map(m) => {
+            if let Value::Str(k) = idx {
+                Ok(m.borrow().get(k).cloned().unwrap_or(Value::Null))
+            } else { Err("map index must be string".into()) }
+        }
+        Value::Str(s) => {
+            let i = idx.as_float() as i64;
+            if i < 0 || i >= s.chars().count() as i64 { return Err("index out of bounds".into()); }
+            Ok(Value::Str(s.chars().nth(i as usize).unwrap().to_string()))
+        }
+        _ => Err("index not supported".into()),
+    }
+}
+
+fn index_set(obj: &Value, idx: &Value, val: Value) -> Result<(), String> {
+    match obj {
+        Value::Array(a) => {
+            let i = idx.as_float() as i64;
+            let mut arr = a.borrow_mut();
+            if i < 0 || i >= arr.len() as i64 { return Err("index out of bounds".into()); }
+            arr[i as usize] = val;
+            Ok(())
+        }
+        Value::Map(m) => {
+            if let Value::Str(k) = idx {
+                m.borrow_mut().insert(k.clone(), val);
+                Ok(())
+            } else { Err("map index must be string".into()) }
+        }
+        _ => Err("index set not supported".into()),
+    }
+}
+
+fn bin_add(l: Value, r: Value) -> Result<Value, String> {
+    match (&l, &r) {
+        (Value::Str(a), b) => Ok(Value::Str(format!("{}{}", a, b))),
+        (a, Value::Str(b)) => Ok(Value::Str(format!("{}{}", a, b))),
+        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a + b)),
+        _ => Ok(Value::Float(l.as_float() + r.as_float())),
+    }
+}
+
+fn bin_arith(l: Value, r: Value, f: fn(f64, f64) -> f64) -> Result<Value, String> {
+    if let (Value::Int(a), Value::Int(b)) = (&l, &r) {
+        // preserve int when both int
+        if let Some(v) = int_op(*a, *b, f) { return Ok(Value::Int(v)); }
+    }
+    Ok(Value::Float(f(l.as_float(), r.as_float())))
+}
+
+fn int_op(a: i64, b: i64, f: fn(f64, f64) -> f64) -> Option<i64> {
+    let r = f(a as f64, b as f64);
+    if r.fract() == 0.0 && r.is_finite() { Some(r as i64) } else { None }
+}
+
+fn bin_mod(l: Value, r: Value) -> Result<Value, String> {
+    match (&l, &r) {
+        (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a % b)),
+        _ => Ok(Value::Float(l.as_float() % r.as_float())),
+    }
+}
+
+fn neg(v: Value) -> Value {
+    match v {
+        Value::Int(i) => Value::Int(-i),
+        Value::Float(f) => Value::Float(-f),
+        _ => Value::Null,
+    }
+}
+
+fn values_eq(l: &Value, r: &Value) -> bool {
+    match (l, r) {
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
+        (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Null, Value::Null) => true,
+        (Value::Array(a), Value::Array(b)) => {
+            let (x, y) = (a.borrow(), b.borrow());
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, w)| values_eq(u, w))
+        }
+        _ => false,
+    }
+}

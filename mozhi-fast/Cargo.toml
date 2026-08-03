@@ -1,0 +1,19 @@
+[package]
+name = "mozhi-fast"
+version = "0.1.0"
+edition = "2021"
+description = "Mozhi bytecode VM in Rust — a fast interpreter for the Mozhi language"
+
+[[bin]]
+name = "mozhi-fast"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Make mozhi-fast its own standalone workspace (independent of the parent
+# mozhi workspace, which has many stub crates).
+[workspace]
