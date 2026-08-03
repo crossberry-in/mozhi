@@ -76,8 +76,8 @@ jobs:
           chmod +x dist/mozhi-fast-* 2>/dev/null || true
           ls -la dist/
 
-      - name: Test binary (native)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Test binary (native only)
+        if: matrix.target == 'linux-x86_64'
         shell: bash
         run: |
           echo 'echo("mozhi-fast OK")' > /tmp/_t.mz
