@@ -1,10 +1,10 @@
-// sino_runtime.rs — Rust runtime library for the Sino interpreter
+// mozhi_runtime.rs — Rust runtime library for the Mozhi interpreter
 //
 // This library provides high-performance memory management and object
 // allocation functions that replace the C malloc/free-based system.
 // Rust's ownership model ensures memory safety with zero-cost abstractions.
 //
-// Build: rustc --crate-type staticlib -O sino_runtime.rs -o libsino_runtime.a
+// Build: rustc --crate-type staticlib -O mozhi_runtime.rs -o libmozhi_runtime.a
 
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::ffi::CStr;
@@ -89,14 +89,14 @@ thread_local! {
 // C-callable API
 // ============================================================================
 
-/// Fast memory allocation for Sino objects.
+/// Fast memory allocation for Mozhi objects.
 /// Uses a bump allocator for small objects, falls back to system alloc for large.
 #[no_mangle]
-pub extern "C" fn sino_alloc(size: usize) -> *mut c_void {
+pub extern "C" fn mozhi_alloc(size: usize) -> *mut c_void {
     POOL.with(|p| {
         let ptr = p.borrow_mut().alloc(size);
         if ptr.is_null() {
-            eprintln!("sino_alloc: out of memory (requested {} bytes)", size);
+            eprintln!("mozhi_alloc: out of memory (requested {} bytes)", size);
         }
         ptr as *mut c_void
     })
@@ -105,7 +105,7 @@ pub extern "C" fn sino_alloc(size: usize) -> *mut c_void {
 /// Free memory. For bump-allocated objects, this is a no-op (GC handles cleanup).
 /// For large objects, this calls the system free.
 #[no_mangle]
-pub extern "C" fn sino_free(ptr: *mut c_void, size: usize) {
+pub extern "C" fn mozhi_free(ptr: *mut c_void, size: usize) {
     if ptr.is_null() {
         return;
     }
@@ -122,14 +122,14 @@ pub extern "C" fn sino_free(ptr: *mut c_void, size: usize) {
 
 /// Duplicate a string (fast, uses the memory pool)
 #[no_mangle]
-pub extern "C" fn sino_strdup(s: *const c_char) -> *mut c_char {
+pub extern "C" fn mozhi_strdup(s: *const c_char) -> *mut c_char {
     if s.is_null() {
         return std::ptr::null_mut();
     }
     let c_str = unsafe { CStr::from_ptr(s) };
     let bytes = c_str.to_bytes();
     let len = bytes.len();
-    let ptr = sino_alloc(len + 1) as *mut c_char;
+    let ptr = mozhi_alloc(len + 1) as *mut c_char;
     if !ptr.is_null() {
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, len);
@@ -148,7 +148,7 @@ pub struct MemStats {
 }
 
 #[no_mangle]
-pub extern "C" fn sino_mem_stats() -> MemStats {
+pub extern "C" fn mozhi_mem_stats() -> MemStats {
     POOL.with(|p| {
         let pool = p.borrow();
         let (allocations, freed, pool_size) = pool.stats();
@@ -166,7 +166,7 @@ pub extern "C" fn sino_mem_stats() -> MemStats {
 
 /// Fast Fibonacci computation (iterative, no recursion overhead)
 #[no_mangle]
-pub extern "C" fn sino_fast_fibonacci(n: i64) -> i64 {
+pub extern "C" fn mozhi_fast_fibonacci(n: i64) -> i64 {
     if n <= 1 {
         return n;
     }
@@ -182,7 +182,7 @@ pub extern "C" fn sino_fast_fibonacci(n: i64) -> i64 {
 
 /// Fast integer power (exponentiation by squaring)
 #[no_mangle]
-pub extern "C" fn sino_fast_pow(base: i64, exp: i64) -> i64 {
+pub extern "C" fn mozhi_fast_pow(base: i64, exp: i64) -> i64 {
     if exp == 0 {
         return 1;
     }
@@ -201,7 +201,7 @@ pub extern "C" fn sino_fast_pow(base: i64, exp: i64) -> i64 {
 
 /// Fast GCD (Euclidean algorithm, optimized)
 #[no_mangle]
-pub extern "C" fn sino_fast_gcd(mut a: i64, mut b: i64) -> i64 {
+pub extern "C" fn mozhi_fast_gcd(mut a: i64, mut b: i64) -> i64 {
     while b != 0 {
         let t = b;
         b = a % b;
@@ -212,7 +212,7 @@ pub extern "C" fn sino_fast_gcd(mut a: i64, mut b: i64) -> i64 {
 
 /// Fast string hash (FNV-1a) for map keys
 #[no_mangle]
-pub extern "C" fn sino_string_hash(s: *const c_char) -> u64 {
+pub extern "C" fn mozhi_string_hash(s: *const c_char) -> u64 {
     if s.is_null() {
         return 0;
     }
@@ -228,7 +228,7 @@ pub extern "C" fn sino_string_hash(s: *const c_char) -> u64 {
 
 /// Fast array sum (SIMD-optimized via LLVM auto-vectorization)
 #[no_mangle]
-pub extern "C" fn sino_fast_array_sum(arr: *const i64, len: usize) -> i64 {
+pub extern "C" fn mozhi_fast_array_sum(arr: *const i64, len: usize) -> i64 {
     if arr.is_null() || len == 0 {
         return 0;
     }
@@ -239,7 +239,7 @@ pub extern "C" fn sino_fast_array_sum(arr: *const i64, len: usize) -> i64 {
 
 /// Fast array max (SIMD-optimized)
 #[no_mangle]
-pub extern "C" fn sino_fast_array_max(arr: *const i64, len: usize) -> i64 {
+pub extern "C" fn mozhi_fast_array_max(arr: *const i64, len: usize) -> i64 {
     if arr.is_null() || len == 0 {
         return 0;
     }
@@ -249,7 +249,7 @@ pub extern "C" fn sino_fast_array_max(arr: *const i64, len: usize) -> i64 {
 
 /// Fast array min (SIMD-optimized)
 #[no_mangle]
-pub extern "C" fn sino_fast_array_min(arr: *const i64, len: usize) -> i64 {
+pub extern "C" fn mozhi_fast_array_min(arr: *const i64, len: usize) -> i64 {
     if arr.is_null() || len == 0 {
         return 0;
     }
@@ -264,17 +264,17 @@ pub extern "C" fn sino_fast_array_min(arr: *const i64, len: usize) -> i64 {
 static mut GC_ENABLED: bool = true;
 
 #[no_mangle]
-pub extern "C" fn sino_gc_enable() {
+pub extern "C" fn mozhi_gc_enable() {
     unsafe { GC_ENABLED = true; }
 }
 
 #[no_mangle]
-pub extern "C" fn sino_gc_disable() {
+pub extern "C" fn mozhi_gc_disable() {
     unsafe { GC_ENABLED = false; }
 }
 
 #[no_mangle]
-pub extern "C" fn sino_gc_collect() -> u64 {
+pub extern "C" fn mozhi_gc_collect() -> u64 {
     // In a full implementation, this would walk all roots and free
     // unreachable objects. For now, we reset the bump allocator.
     POOL.with(|p| {
@@ -286,8 +286,8 @@ pub extern "C" fn sino_gc_collect() -> u64 {
 }
 
 #[no_mangle]
-pub extern "C" fn sino_gc_stats() -> MemStats {
-    sino_mem_stats()
+pub extern "C" fn mozhi_gc_stats() -> MemStats {
+    mozhi_mem_stats()
 }
 
 // ============================================================================
@@ -300,22 +300,22 @@ mod tests {
 
     #[test]
     fn test_fast_fibonacci() {
-        assert_eq!(sino_fast_fibonacci(0), 0);
-        assert_eq!(sino_fast_fibonacci(1), 1);
-        assert_eq!(sino_fast_fibonacci(10), 55);
-        assert_eq!(sino_fast_fibonacci(30), 832040);
+        assert_eq!(mozhi_fast_fibonacci(0), 0);
+        assert_eq!(mozhi_fast_fibonacci(1), 1);
+        assert_eq!(mozhi_fast_fibonacci(10), 55);
+        assert_eq!(mozhi_fast_fibonacci(30), 832040);
     }
 
     #[test]
     fn test_fast_pow() {
-        assert_eq!(sino_fast_pow(2, 10), 1024);
-        assert_eq!(sino_fast_pow(3, 3), 27);
-        assert_eq!(sino_fast_pow(5, 0), 1);
+        assert_eq!(mozhi_fast_pow(2, 10), 1024);
+        assert_eq!(mozhi_fast_pow(3, 3), 27);
+        assert_eq!(mozhi_fast_pow(5, 0), 1);
     }
 
     #[test]
     fn test_fast_gcd() {
-        assert_eq!(sino_fast_gcd(12, 8), 4);
-        assert_eq!(sino_fast_gcd(17, 5), 1);
+        assert_eq!(mozhi_fast_gcd(12, 8), 4);
+        assert_eq!(mozhi_fast_gcd(17, 5), 1);
     }
 }

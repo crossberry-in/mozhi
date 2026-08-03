@@ -1,5 +1,5 @@
 /*
- * Sino Assembly Optimized Hot Path Functions
+ * Mozhi Assembly Optimized Hot Path Functions
  *
  * These functions replace performance-critical C code with hand-optimized
  * assembly for x86_64. They are called from the interpreter's eval loop.
