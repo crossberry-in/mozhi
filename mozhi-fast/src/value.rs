@@ -20,6 +20,8 @@ pub enum Value {
     Map(MapT),
     // user function / closure
     Func(Closure),
+    // a module namespace (imported library): holds its own environment
+    Module(Rc<Env>),
     // builtin
     Builtin(String),
     // wrapped return signal
@@ -80,6 +82,7 @@ impl Value {
             Value::Array(_) => "array",
             Value::Map(_) => "map",
             Value::Func(_) => "function",
+            Value::Module(_) => "module",
             Value::Builtin(_) => "builtin",
             Value::Ret(_) => "return",
             Value::Break => "break",
@@ -127,6 +130,7 @@ impl fmt::Display for Value {
             }
             Value::Func(c) => write!(f, "fn({})", c.params.join(", ")),
             Value::Builtin(b) => write!(f, "builtin {}", b),
+            Value::Module(_) => write!(f, "module"),
             Value::Ret(v) => write!(f, "{}", v),
             Value::Break => write!(f, "break"),
             Value::Continue => write!(f, "continue"),

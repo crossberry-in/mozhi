@@ -8,6 +8,7 @@ pub struct Compiler {
     pub chunks: Vec<Chunk>,
     cur: usize,          // current chunk index
     loops: Vec<LoopInfo>,
+    pub module_error: Option<String>,
 }
 
 struct LoopInfo {
@@ -18,7 +19,7 @@ struct LoopInfo {
 impl Compiler {
     pub fn new() -> Self {
         let main = Chunk::new();
-        Compiler { chunks: vec![main], cur: 0, loops: Vec::new() }
+        Compiler { chunks: vec![main], cur: 0, loops: Vec::new(), module_error: None }
     }
 
     fn chunk(&mut self) -> &mut Chunk { &mut self.chunks[self.cur] }
@@ -121,6 +122,19 @@ impl Compiler {
                 let ci = self.compile_func(Some(name.clone()), params.clone(), body);
                 self.emit(Op::Closure(ci));
                 self.emit(Op::SetVar(name.clone()));
+            }
+            Stmt::Import { alias, pkg } => {
+                // Resolve the module source at compile time, compile its
+                // top-level statements into a module chunk, and emit LoadModule.
+                let mci = match crate::module::resolve(&pkg) {
+                    Ok(s) => self.compile_module(&s),
+                    Err(e) => {
+                        self.module_error = Some(e);
+                        0
+                    }
+                };
+                let alias_idx = self.const_idx(Value::Str(alias.clone()));
+                self.emit(Op::LoadModule(alias_idx, mci));
             }
             Stmt::Match(expr, cases, default) => {
                 // compile: expr value on stack; for each case, dup, compare, jump
@@ -296,6 +310,29 @@ impl Compiler {
         // compile body
         for st in body { self.compile_stmt(st); }
         // implicit return of top (or null)
+        self.emit(Op::Return);
+        self.cur = saved_cur;
+        idx
+    }
+
+    // Compile a module's source into a fresh module chunk (index returned).
+    fn compile_module(&mut self, source: &str) -> usize {
+        // parse the module
+        let mut parser = crate::parser::Parser::new(source);
+        let program = match parser.parse() {
+            Ok(p) => p,
+            Err(_) => return 0,
+        };
+        let idx = self.chunks.len();
+        self.chunks.push(Chunk::new());
+        let saved_cur = self.cur;
+        self.cur = idx;
+        for st in &program.statements {
+            // skip nested imports inside module for simplicity (avoid recursion)
+            if !matches!(st, Stmt::Import { .. }) {
+                self.compile_stmt(st);
+            }
+        }
         self.emit(Op::Return);
         self.cur = saved_cur;
         idx

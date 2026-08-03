@@ -55,7 +55,8 @@ impl Parser {
             Tok::Break => { self.advance(); Ok(Stmt::Break) }
             Tok::Continue => { self.advance(); Ok(Stmt::Continue) }
             Tok::LBrace => { self.advance(); let b = self.parse_block()?; Ok(Stmt::Block(b)) }
-            Tok::Struct | Tok::Enum | Tok::Trait | Tok::Impl | Tok::Import => {
+            Tok::Import => self.parse_import(),
+            Tok::Struct | Tok::Enum | Tok::Trait | Tok::Impl => {
                 // skip unsupported declarations (parse as no-op)
                 self.skip_decl()?;
                 Ok(Stmt::Expr(Expr::Null))
@@ -65,6 +66,31 @@ impl Parser {
                 Ok(Stmt::Expr(e))
             }
         }
+    }
+
+    fn parse_import(&mut self) -> PResult<Stmt> {
+        // import alias from "pkg"  OR  import "pkg"
+        self.advance(); // import
+        if matches!(self.cur(), Tok::Str(_)) {
+            // import "pkg" (no alias) — use basename as alias
+            let pkg = if let Tok::Str(s) = self.cur() { s.clone() } else { String::new() };
+            self.advance();
+            let alias = pkg.split('/').last().unwrap_or(&pkg)
+                .trim_end_matches(".mz").to_string();
+            return Ok(Stmt::Import { alias, pkg });
+        }
+        let alias = self.expect_ident()?;
+        if *self.cur() == Tok::From {
+            self.advance();
+        }
+        // from "pkg"
+        if let Tok::Str(s) = self.cur() {
+            let pkg = s.clone();
+            self.advance();
+            return Ok(Stmt::Import { alias, pkg });
+        }
+        // bare: import alias  (pkg = alias)
+        Ok(Stmt::Import { alias: alias.clone(), pkg: alias })
     }
 
     fn skip_decl(&mut self) -> PResult<()> {

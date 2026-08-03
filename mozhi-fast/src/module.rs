@@ -1,0 +1,247 @@
+// Module / package resolution for `import alias from "pkg"`.
+//
+// Resolution order:
+//   1. Direct file path (`/path/to/file.mz`, `./file.mz`)
+//   2. Project-local installs:   `./.mozhi/libs/<pkg>/...`
+//   3. Global installs:          `$HOME/.mozhi/libs/<pkg>/...`
+//   4. Package layout:           `<pkg>/src/mod.mz`
+//   5. Env override:             `$MZ_LIB`
+//   6. Auto-install from the mozhi-doc registry if not found (see add()).
+//
+// `mz add` installs libraries:
+//   mz add @user/repo[:subpath]    -> git clone https://github.com/user/repo
+//   mz add /path/to/file.mz        -> copy a local .mz file
+//   mz add <pkgname>               -> fetch from the mozhi-doc package registry
+use std::path::{Path, PathBuf};
+
+const DOC_REPO_RAW: &str = "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main";
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn lib_dirs(pkg: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    dirs.push(PathBuf::from(".mozhi/libs"));
+    if let Some(h) = home_dir() {
+        dirs.push(h.join(".mozhi/libs"));
+    }
+    dirs.push(PathBuf::from("."));
+    if let Ok(mz) = std::env::var("MZ_LIB") {
+        dirs.push(PathBuf::from(mz));
+    }
+    dirs.push(PathBuf::from(pkg));
+    dirs
+}
+
+fn basename(pkg: &str) -> String {
+    pkg.split(['/', '\\']).last().unwrap_or(pkg)
+        .trim_end_matches(".mz").to_string()
+}
+
+/// Try to resolve a package to its source text.
+pub fn resolve(pkg: &str) -> Result<String, String> {
+    // 1. direct file path
+    let p = Path::new(pkg);
+    if p.extension().map(|e| e == "mz").unwrap_or(false) && p.exists() {
+        return std::fs::read_to_string(p).map_err(|e| e.to_string());
+    }
+    let base = basename(pkg);
+
+    // 2-5. search lib dirs (multiple layouts)
+    for dir in lib_dirs(pkg) {
+        let candidates = [
+            dir.join(pkg).join(format!("{}.mz", base)),
+            dir.join(pkg).join("src").join("mod.mz"),
+            dir.join(pkg).join(format!("{}.mz", base)),
+            dir.join(format!("{}.mz", base)),
+            dir.join(pkg).join(format!("mod.mz")),
+        ];
+        for c in candidates {
+            if c.exists() {
+                return std::fs::read_to_string(&c).map_err(|e| e.to_string());
+            }
+        }
+    }
+
+    // 6. auto-install from the mozhi-doc registry, then re-resolve
+    match add(pkg) {
+        Ok(msg) => {
+            // re-search now that it's installed
+            for dir in lib_dirs(pkg) {
+                let candidates = [
+                    dir.join(pkg).join(format!("{}.mz", base)),
+                    dir.join(pkg).join("src").join("mod.mz"),
+                    dir.join(format!("{}.mz", base)),
+                ];
+                for c in candidates {
+                    if c.exists() {
+                        return std::fs::read_to_string(&c).map_err(|e| e.to_string());
+                    }
+                }
+            }
+            Err(format!("auto-installed ({}) but file not found", msg))
+        }
+        Err(e) => Err(format!(
+            "module '{}' not found and auto-install failed: {}. Try: mz add @user/repo  |  mz add /path/{}.mz  |  mz add {}",
+            pkg, e, base, base
+        )),
+    }
+}
+
+fn read(p: &Path) -> Result<String, String> {
+    std::fs::read_to_string(p).map_err(|e| e.to_string())
+}
+
+fn install_dir() -> PathBuf {
+    let local = PathBuf::from(".mozhi/libs");
+    if local.exists() { return local; }
+    if let Some(h) = home_dir() {
+        let g = h.join(".mozhi/libs");
+        if g.exists() { return g; }
+        return g;
+    }
+    local
+}
+
+/// `mz add` — install a library.
+///
+/// Sources:
+///   @user/repo[:subpath]    -> git clone https://github.com/user/repo
+///   user/repo[:subpath]     -> git clone
+///   https://.../repo        -> git clone
+///   /path/to/file.mz        -> copy a local .mz file
+///   <pkgname>               -> fetch from the mozhi-doc package registry
+pub fn add(spec: &str) -> Result<String, String> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return Err("mz add: empty spec".into());
+    }
+    // local file path
+    if s.starts_with('/') || s.starts_with("./") || s.ends_with(".mz") {
+        return add_local(s);
+    }
+    // git reference (contains @ or / or url)
+    if s.starts_with('@') || s.contains('/') || s.contains("://") {
+        return add_git(s);
+    }
+    // bare package name -> fetch from mozhi-doc registry
+    add_registry(s)
+}
+
+fn add_local(path: &str) -> Result<String, String> {
+    let src = Path::new(path);
+    if !src.exists() {
+        return Err(format!("file not found: {}", path));
+    }
+    let name = basename(src.file_name().unwrap_or_default().to_str().unwrap_or("lib"));
+    let dir = install_dir().join(&name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(format!("{}.mz", name));
+    std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
+    Ok(format!("installed {} -> {}", path, dest.display()))
+}
+
+fn add_git(spec: &str) -> Result<String, String> {
+    let spec2 = spec.trim_start_matches('@');
+    let (repo_part, subpath) = match spec2.find(':') {
+        Some(i) => (spec2[..i].to_string(), Some(spec2[i + 1..].to_string())),
+        None => (spec2.to_string(), None),
+    };
+    let url = if repo_part.contains("://") {
+        repo_part.clone()
+    } else {
+        format!("https://github.com/{}", repo_part)
+    };
+    let name = if let Some(sp) = &subpath {
+        sp.split('/').last().unwrap_or(&repo_part).to_string()
+    } else {
+        repo_part.split('/').last().unwrap_or(&repo_part).to_string()
+    };
+    let dir = install_dir().join(&name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = std::env::temp_dir().join(format!("mz_install_{}", name));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let status = std::process::Command::new("git")
+        .args(["clone", "--depth", "1", &url]).arg(&tmp).status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(_) => return Err(format!("git clone failed for {}", url)),
+        Err(e) => return Err(format!("git not available: {}", e)),
+    }
+    let src_root = if let Some(sp) = &subpath { tmp.join(sp) } else { tmp.clone() };
+    let mut copied = 0;
+    if let Ok(entries) = std::fs::read_dir(&src_root) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().map(|x| x == "mz").unwrap_or(false) {
+                let fname = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                std::fs::copy(&p, dir.join(&fname)).map_err(|err| err.to_string())?;
+                copied += 1;
+            }
+        }
+    }
+    // also copy src/mod.mz if present (package layout)
+    let modmz = src_root.join("src").join("mod.mz");
+    if modmz.exists() {
+        std::fs::copy(&modmz, dir.join("mod.mz")).map_err(|err| err.to_string())?;
+        copied += 1;
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    if copied == 0 {
+        return Err(format!("no .mz files found in {}", url));
+    }
+    Ok(format!("installed {} ({} .mz) -> {}", spec, copied, dir.display()))
+}
+
+/// Fetch a package from the mozhi-doc registry by name.
+fn add_registry(name: &str) -> Result<String, String> {
+    let base = basename(name);
+    let dir = install_dir().join(&base);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    // 1. try libs/<name>/<name>.mz
+    let url1 = format!("{}/libs/{}/{}.mz", DOC_REPO_RAW, base, base);
+    if let Ok(content) = fetch(&url1) {
+        if !content.trim().is_empty() {
+            let dest = dir.join(format!("{}.mz", base));
+            std::fs::write(&dest, &content).map_err(|e| e.to_string())?;
+            return Ok(format!("installed {} from mozhi-doc libs -> {}", name, dest.display()));
+        }
+    }
+    // 2. try pkg/<name>/src/mod.mz (package layout)
+    let url2 = format!("{}/mozhi-pkg/pkg/{}/src/mod.mz", DOC_REPO_RAW, base);
+    if let Ok(content) = fetch(&url2) {
+        if !content.trim().is_empty() {
+            let dest = dir.join("mod.mz");
+            std::fs::write(&dest, &content).map_err(|e| e.to_string())?;
+            return Ok(format!("installed {} from mozhi-doc registry -> {}", name, dest.display()));
+        }
+    }
+    // 3. try pkg/<name>/<name>.mz
+    let url3 = format!("{}/mozhi-pkg/pkg/{}/{}.mz", DOC_REPO_RAW, base, base);
+    if let Ok(content) = fetch(&url3) {
+        if !content.trim().is_empty() {
+            let dest = dir.join(format!("{}.mz", base));
+            std::fs::write(&dest, &content).map_err(|e| e.to_string())?;
+            return Ok(format!("installed {} from mozhi-doc registry -> {}", name, dest.display()));
+        }
+    }
+    Err(format!(
+        "package '{}' not found in the mozhi-doc registry. Try: mz add @user/repo  or  mz add /path/to/file.mz",
+        name
+    ))
+}
+
+fn fetch(url: &str) -> Result<String, String> {
+    // prefer curl; fall back to a minimal HTTP GET if curl missing
+    if let Ok(out) = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "15", url]).output()
+    {
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+        }
+    }
+    Err(format!("download failed: {}", url))
+}

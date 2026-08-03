@@ -171,6 +171,7 @@ fn keyword(s: &str) -> Option<Tok> {
         "while" => Tok::While,
         "for" => Tok::For,
         "in" => Tok::In,
+        "from" => Tok::From,
         "break" => Tok::Break,
         "continue" => Tok::Continue,
         "return" => Tok::Return,

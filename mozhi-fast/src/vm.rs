@@ -170,6 +170,36 @@ impl Vm {
                     };
                     stack.push(Value::Func(c));
                 }
+                Op::LoadModule(alias_idx, module_chunk) => {
+                    let alias = match &self.chunks[*ci].consts[alias_idx] {
+                        Value::Str(s) => s.clone(),
+                        _ => String::new(),
+                    };
+                    // create a module env (child of current) and run the module
+                    // chunk inside it so its functions bind there
+                    let mut menv = Env::new(Some(Rc::new(env.clone())));
+                    let _ = self.exec(&module_chunk, 0, &mut menv);
+                    // Move menv into a single shared Rc and re-point every
+                    // module function's closure to that SAME live env, so
+                    // self- and mutual recursion resolve all module members.
+                    let live = Rc::new(menv);
+                    // Build a module env whose functions all reference the shared
+                    // live env, so self- and mutual recursion resolve all members
+                    // (closures captured a snapshot during module execution).
+                    let mut modenv = Env::new(Some(Rc::new(env.clone())));
+                    for (k, v) in live.vars.iter() {
+                        match v {
+                            Value::Func(c) => {
+                                let mut c2 = c.clone();
+                                c2.env = live.clone();
+                                modenv.set_local(k, Value::Func(c2));
+                            }
+                            other => modenv.set_local(k, other.clone()),
+                        }
+                    }
+                    // bind alias to a Module value wrapping the module env
+                    env.set_local(&alias, Value::Module(Rc::new(modenv)));
+                }
                 Op::Dup => {
                     let v = stack.last().unwrap_or(&Value::Null).clone();
                     stack.push(v);
@@ -206,6 +236,35 @@ impl Vm {
             Value::Str(_) | Value::Array(_) => {
                 return call_method(obj, method, args);
             }
+            Value::Module(menv) => {
+                // look up a function/constant in the module's environment
+                let v = menv.get(method).unwrap_or(Value::Null);
+                match v {
+                    Value::Func(c) => {
+                        // call the module function with its closure env
+                        let mut env = Env::new(Some(c.env.clone()));
+                        // bind ALL module members into the call env so recursion
+                        // and mutual recursion resolve the live module functions
+                        // (the closure captured a snapshot of the env).
+                        for (k, v) in menv.vars.iter() {
+                            env.set_local(k, v.clone());
+                        }
+                        for (i, p) in c.params.iter().enumerate() {
+                            env.set_local(p, args.get(i).cloned().unwrap_or(Value::Null));
+                        }
+                        let ci = self.find_chunk(&c);
+                        let flow = self.exec(&ci, 0, &mut env)?;
+                        let ret = self.run_result.take().unwrap_or(Value::Null);
+                        return match flow { Flow::Return => Ok(ret), _ => Ok(Value::Null) };
+                    }
+                    Value::Builtin(b) => return call_builtin(&b, args),
+                    other => {
+                        // constant / value in module
+                        if args.is_empty() { return Ok(other); }
+                        return Err(format!("module '{}' member '{}' is not a function", "_", method));
+                    }
+                }
+            }
             _ => {}
         }
         // user-defined methods: not implemented in core yet
@@ -215,12 +274,16 @@ impl Vm {
     fn do_call(&mut self, stack: &mut Vec<Value>, f: Value, args: Vec<Value>) -> Result<Value, String> {
         match f {
             Value::Func(c) => {
+                if std::env::var("DBG").is_ok() { eprintln!("do_call fn name={:?} params={:?} ci={}", c.name, c.params, self.find_chunk(&c)); }
                 // build call env
                 let mut env = Env::new(Some(c.env.clone()));
-                // bind the function's own name so recursion works (the closure's
-                // captured env is a snapshot taken before the name was assigned)
                 if let Some(n) = &c.name {
                     env.set_local(n, Value::Func(c.clone()));
+                }
+                // bind all vars visible in the closure's env so module functions
+                // can see their siblings (mutual recursion)
+                for (k, v) in c.env.vars.iter() {
+                    env.set_local(k, v.clone());
                 }
                 for (i, p) in c.params.iter().enumerate() {
                     env.set_local(p, args.get(i).cloned().unwrap_or(Value::Null));
@@ -236,11 +299,7 @@ impl Vm {
                 }
             }
             Value::Builtin(name) => call_builtin(&name, &args),
-            _ => {
-                // method call: f is a const method name string? Actually for methods
-                // we handle via a wrapper: when calling with method, we pass obj as f.
-                Err("not a function".into())
-            }
+            _ => Err("not a function".into()),
         }
     }
 

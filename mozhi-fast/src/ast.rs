@@ -50,6 +50,8 @@ pub enum Stmt {
     Continue,
     // function declaration
     FuncDecl { name: String, params: Vec<String>, body: Vec<Stmt> },
+    // import: `import alias from "pkg"`
+    Import { alias: String, pkg: String },
     // match: (expr, [(pattern, value), ...], default)
     Match(Expr, Vec<(Expr, Expr)>, Option<Expr>),
     // expression then implicit result

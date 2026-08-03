@@ -31,6 +31,8 @@ pub enum Op {
     Map(usize),       // pop 2n values (k,v) -> push Map
     // closure creation: uses chunk at index (function body)
     Closure(usize),
+    // load a module: bind `alias` (const idx) to a Module built from module-chunk idx
+    LoadModule(usize, usize),
     // duplicate top (for index stores / method dispatch)
     Dup,
     // push a specific constant

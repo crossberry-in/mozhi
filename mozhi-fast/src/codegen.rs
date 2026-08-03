@@ -216,6 +216,7 @@ impl Codegen {
                 self.line("return 0.0;");
                 self.line("}");
             }
+            Stmt::Import { .. } => { /* native codegen ignores imports for now */ }
             Stmt::Match(expr, cases, default) => {
                 self.out.push_str("{\n");
                 self.indent += 1;
