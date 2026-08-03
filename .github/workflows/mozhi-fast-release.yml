@@ -43,9 +43,23 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Install Zig (for arm64 cross-link)
+        if: matrix.target == 'linux-arm64'
+        run: |
+          wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
+          cd /tmp && tar xf zig.tar.xz
+          echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
+          # wrapper: zig cc --target=aarch64-linux-gnu
+          printf '#!/usr/bin/env bash\nexec zig cc --target=aarch64-linux-gnu "$@"\n' > /usr/local/bin/zig-aarch64
+          chmod +x /usr/local/bin/zig-aarch64
+
       - name: Build mozhi-fast (release)
         working-directory: mozhi-fast
-        run: cargo build --release --target ${{ matrix.rust_target }}
+        env:
+          # use the zig wrapper as the C linker for the arm64 cross target
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: zig-aarch64
+        run: |
+          cargo build --release --target ${{ matrix.rust_target }}
 
       - name: Collect binary
         shell: bash

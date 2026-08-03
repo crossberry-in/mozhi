@@ -1,0 +1,6 @@
+# Cross-compilation linker config for mozhi-fast.
+# The aarch64-unknown-linux-gnu target has no C dependencies, so we use a Zig
+# wrapper as the linker (installed in CI) to cross-compile Linux ARM64 on
+# x86_64. The wrapper (zig-aarch64) invokes `zig cc --target=aarch64-linux-gnu`.
+[target.aarch64-unknown-linux-gnu]
+linker = "zig-aarch64"
