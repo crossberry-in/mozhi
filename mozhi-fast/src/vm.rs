@@ -2,6 +2,7 @@
 use crate::builtins::{call_builtin, call_method};
 use crate::opcode::{Chunk, Op};
 use crate::value::{Closure, Env, Value};
+use std::rc::Rc;
 
 fn is_builtin(name: &str) -> bool {
     matches!(name, "echo"|"print"|"len"|"push"|"pop"|"int"|"float"|"string"|"typeof"
@@ -11,7 +12,7 @@ fn is_builtin(name: &str) -> bool {
 
 pub struct Vm {
     pub chunks: Vec<Chunk>,
-    pub env: Env,
+    pub env: Rc<Env>,
     // control-flow depth for break/continue
     pub run_result: Option<Value>,
 }
@@ -26,7 +27,7 @@ pub enum Flow {
 
 impl Vm {
     pub fn new(chunks: Vec<Chunk>) -> Self {
-        let env = Env::new(None);
+        let env = Rc::new(Env::new(None));
         Vm { chunks, env, run_result: None }
     }
 
@@ -36,8 +37,8 @@ impl Vm {
         self.run_chunk(0, None)
     }
 
-    fn run_chunk(&mut self, ci: usize, call_env: Option<Env>) -> Result<Option<Value>, String> {
-        let mut env = call_env.unwrap_or_else(|| self.env.clone());
+    fn run_chunk(&mut self, ci: usize, call_env: Option<Rc<Env>>) -> Result<Option<Value>, String> {
+        let mut env = Env::new(call_env.or_else(|| Some(self.env.clone())));
         let flow = self.exec(&ci, 0, &mut env)?;
         match flow {
             Flow::Return => Ok(self.run_result.take()),
@@ -165,7 +166,7 @@ impl Vm {
                         name: self.chunks[cidx].name.clone(),
                         params: self.chunks[cidx].params.clone(),
                         body: vec![], // not used in bytecode VM
-                        env: env.clone(),
+                        env: Rc::new(env.clone()),
                     };
                     stack.push(Value::Func(c));
                 }
@@ -260,6 +261,7 @@ impl Vm {
     }
 }
 
+#[inline(always)]
 fn index_get(obj: &Value, idx: &Value) -> Result<Value, String> {
     match obj {
         Value::Array(a) => {
@@ -282,6 +284,7 @@ fn index_get(obj: &Value, idx: &Value) -> Result<Value, String> {
     }
 }
 
+#[inline(always)]
 fn index_set(obj: &Value, idx: &Value, val: Value) -> Result<(), String> {
     match obj {
         Value::Array(a) => {
@@ -301,6 +304,7 @@ fn index_set(obj: &Value, idx: &Value, val: Value) -> Result<(), String> {
     }
 }
 
+#[inline(always)]
 fn bin_add(l: Value, r: Value) -> Result<Value, String> {
     match (&l, &r) {
         (Value::Str(a), b) => Ok(Value::Str(format!("{}{}", a, b))),
@@ -310,6 +314,7 @@ fn bin_add(l: Value, r: Value) -> Result<Value, String> {
     }
 }
 
+#[inline(always)]
 fn bin_arith(l: Value, r: Value, f: fn(f64, f64) -> f64) -> Result<Value, String> {
     if let (Value::Int(a), Value::Int(b)) = (&l, &r) {
         // preserve int when both int
@@ -318,11 +323,13 @@ fn bin_arith(l: Value, r: Value, f: fn(f64, f64) -> f64) -> Result<Value, String
     Ok(Value::Float(f(l.as_float(), r.as_float())))
 }
 
+#[inline(always)]
 fn int_op(a: i64, b: i64, f: fn(f64, f64) -> f64) -> Option<i64> {
     let r = f(a as f64, b as f64);
     if r.fract() == 0.0 && r.is_finite() { Some(r as i64) } else { None }
 }
 
+#[inline(always)]
 fn bin_mod(l: Value, r: Value) -> Result<Value, String> {
     match (&l, &r) {
         (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a % b)),
@@ -330,6 +337,7 @@ fn bin_mod(l: Value, r: Value) -> Result<Value, String> {
     }
 }
 
+#[inline(always)]
 fn neg(v: Value) -> Value {
     match v {
         Value::Int(i) => Value::Int(-i),
@@ -338,6 +346,7 @@ fn neg(v: Value) -> Value {
     }
 }
 
+#[inline(always)]
 fn values_eq(l: &Value, r: &Value) -> bool {
     match (l, r) {
         (Value::Int(a), Value::Int(b)) => a == b,

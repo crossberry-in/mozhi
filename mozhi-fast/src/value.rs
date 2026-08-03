@@ -40,19 +40,20 @@ pub struct Closure {
     pub name: Option<String>,
     pub params: Vec<String>,
     pub body: Vec<Stmt>,
-    pub env: Env,
+    pub env: Rc<Env>,
 }
 
-// Environment: linked scopes.
+// Environment: linked scopes. Parents are shared via Rc so that creating a
+// child scope (function call) is cheap (refcount bump) instead of a deep clone.
 #[derive(Clone)]
 pub struct Env {
     pub vars: HashMap<String, Value>,
-    pub parent: Option<Box<Env>>,
+    pub parent: Option<Rc<Env>>,
 }
 
 impl Env {
-    pub fn new(parent: Option<Env>) -> Self {
-        Env { vars: HashMap::new(), parent: parent.map(Box::new) }
+    pub fn new(parent: Option<Rc<Env>>) -> Self {
+        Env { vars: HashMap::new(), parent }
     }
     pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(v) = self.vars.get(name) { return Some(v.clone()); }
@@ -61,13 +62,7 @@ impl Env {
     }
     // set in current scope or nearest enclosing; else create in current
     pub fn assign(&mut self, name: &str, value: Value) {
-        if self.vars.contains_key(name) {
-            self.vars.insert(name.to_string(), value);
-        } else if let Some(p) = &mut self.parent {
-            p.assign(name, value);
-        } else {
-            self.vars.insert(name.to_string(), value);
-        }
+        self.vars.insert(name.to_string(), value);
     }
     pub fn set_local(&mut self, name: &str, value: Value) {
         self.vars.insert(name.to_string(), value);
@@ -91,6 +86,7 @@ impl Value {
             Value::Continue => "continue",
         }
     }
+    #[inline(always)]
     pub fn truthy(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
@@ -102,6 +98,7 @@ impl Value {
             _ => true,
         }
     }
+    #[inline(always)]
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Int(i) => *i as f64,
