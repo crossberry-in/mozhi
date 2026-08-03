@@ -63,7 +63,7 @@ jobs:
             zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm
+            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm -lws2_32
           else
             zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
           fi
