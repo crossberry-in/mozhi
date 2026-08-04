@@ -15,6 +15,9 @@ pub struct Vm {
     pub env: Rc<Env>,
     // control-flow depth for break/continue
     pub run_result: Option<Value>,
+    // active module env (set when calling a module function) so do_call can
+    // bind module members during recursion / mutual recursion
+    cur_module: Option<Rc<Env>>,
 }
 
 #[derive(PartialEq)]
@@ -28,7 +31,7 @@ pub enum Flow {
 impl Vm {
     pub fn new(chunks: Vec<Chunk>) -> Self {
         let env = Rc::new(Env::new(None));
-        Vm { chunks, env, run_result: None }
+        Vm { chunks, env, run_result: None, cur_module: None }
     }
 
     fn chunk(&self, i: usize) -> &Chunk { &self.chunks[i] }
@@ -241,11 +244,13 @@ impl Vm {
                 let v = menv.get(method).unwrap_or(Value::Null);
                 match v {
                     Value::Func(c) => {
+                        // remember the active module env so nested calls (do_call)
+                        // can resolve sibling functions (mutual recursion)
+                        let saved_module = self.cur_module.clone();
+                        self.cur_module = Some(menv.clone());
                         // call the module function with its closure env
                         let mut env = Env::new(Some(c.env.clone()));
-                        // bind ALL module members into the call env so recursion
-                        // and mutual recursion resolve the live module functions
-                        // (the closure captured a snapshot of the env).
+                        // bind ALL module members into the call env
                         for (k, v) in menv.vars.iter() {
                             env.set_local(k, v.clone());
                         }
@@ -255,6 +260,7 @@ impl Vm {
                         let ci = self.find_chunk(&c);
                         let flow = self.exec(&ci, 0, &mut env)?;
                         let ret = self.run_result.take().unwrap_or(Value::Null);
+                        self.cur_module = saved_module;
                         return match flow { Flow::Return => Ok(ret), _ => Ok(Value::Null) };
                     }
                     Value::Builtin(b) => return call_builtin(&b, args),
@@ -274,7 +280,6 @@ impl Vm {
     fn do_call(&mut self, stack: &mut Vec<Value>, f: Value, args: Vec<Value>) -> Result<Value, String> {
         match f {
             Value::Func(c) => {
-                if std::env::var("DBG").is_ok() { eprintln!("do_call fn name={:?} params={:?} ci={}", c.name, c.params, self.find_chunk(&c)); }
                 // build call env
                 let mut env = Env::new(Some(c.env.clone()));
                 if let Some(n) = &c.name {
@@ -284,6 +289,13 @@ impl Vm {
                 // can see their siblings (mutual recursion)
                 for (k, v) in c.env.vars.iter() {
                     env.set_local(k, v.clone());
+                }
+                // if this call is inside a module, also bind the live module env's
+                // members (fixes mutual recursion between module functions)
+                if let Some(m) = &self.cur_module {
+                    for (k, v) in m.vars.iter() {
+                        env.set_local(k, v.clone());
+                    }
                 }
                 for (i, p) in c.params.iter().enumerate() {
                     env.set_local(p, args.get(i).cloned().unwrap_or(Value::Null));
