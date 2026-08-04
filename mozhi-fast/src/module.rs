@@ -22,14 +22,15 @@ fn home_dir() -> Option<PathBuf> {
 
 fn lib_dirs(pkg: &str) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    // activated environment first
+    if let Ok(mz) = std::env::var("MZ_LIB") {
+        if !mz.is_empty() { dirs.push(PathBuf::from(mz)); }
+    }
     dirs.push(PathBuf::from(".mozhi/libs"));
     if let Some(h) = home_dir() {
         dirs.push(h.join(".mozhi/libs"));
     }
     dirs.push(PathBuf::from("."));
-    if let Ok(mz) = std::env::var("MZ_LIB") {
-        dirs.push(PathBuf::from(mz));
-    }
     dirs.push(PathBuf::from(pkg));
     dirs
 }
@@ -96,6 +97,12 @@ fn read(p: &Path) -> Result<String, String> {
 }
 
 fn install_dir() -> PathBuf {
+    // when an environment is activated, install into the env's lib dir
+    if let Ok(env) = std::env::var("MZ_LIB") {
+        if !env.is_empty() {
+            return PathBuf::from(env);
+        }
+    }
     let local = PathBuf::from(".mozhi/libs");
     if local.exists() { return local; }
     if let Some(h) = home_dir() {
@@ -104,6 +111,38 @@ fn install_dir() -> PathBuf {
         return g;
     }
     local
+}
+
+/// Environment (ens) management — like a Python virtualenv for Mozhi packages.
+pub fn ens_dir() -> PathBuf {
+    if let Ok(e) = std::env::var("MZ_ENVS_DIR") { if !e.is_empty() { return PathBuf::from(e); } }
+    if let Some(h) = home_dir() { return h.join(".mozhi/ens"); }
+    PathBuf::from(".mozhi/ens")
+}
+
+/// Create an environment space (ens).
+pub fn ens_create(name: &str) -> Result<String, String> {
+    let dir = ens_dir().join(name);
+    std::fs::create_dir_all(dir.join("libs")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join("bin")).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "created environment '{}' at {} (activate with: source {}/activate)",
+        name, dir.display(), dir.display()
+    ))
+}
+
+/// List environment spaces.
+pub fn ens_list() -> Result<String, String> {
+    let dir = ens_dir();
+    let mut out = String::from("mz-ens environments:");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                out.push_str(&format!("\n  {}", e.file_name().to_string_lossy()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `mz add` — install a library.

@@ -55,6 +55,20 @@ fn main() {
             Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
         }
     }
+    // environment space (ens) management
+    if args[1] == "ens-create" || args[1] == "ens-new" {
+        let name = args.get(2).map(|s| s.as_str()).unwrap_or("default");
+        match module::ens_create(name) {
+            Ok(msg) => { println!("{}", msg); std::process::exit(0); }
+            Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
+        }
+    }
+    if args[1] == "ens-list" {
+        match module::ens_list() {
+            Ok(msg) => { println!("{}", msg); std::process::exit(0); }
+            Err(e) => { eprintln!("Error: {}", e); std::process::exit(1); }
+        }
+    }
     let native = args.len() >= 2 && args[1] == "--native";
     let path = if native { &args[2] } else { &args[1] };
     let source = match std::fs::read_to_string(path) {
