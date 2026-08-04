@@ -11,6 +11,9 @@ pub enum Op {
     // index read/write (array or map)
     GetIndex,
     SetIndex,
+    // field read/write (map/struct): obj, field(const idx)  ->  value
+    GetField(usize),
+    SetField(usize),
     // arithmetic / logical
     Add, Sub, Mul, Div, Mod, Pow, Neg, Not, And, Or,
     // comparison

@@ -254,6 +254,13 @@ impl Compiler {
                         self.compile_expr(value);
                         self.emit(Op::SetIndex);
                     }
+                    Expr::Method(obj, field, args) if args.is_empty() => {
+                        // field set: obj, value, SetField(field)
+                        self.compile_expr(obj);
+                        self.compile_expr(value);
+                        let fi = self.const_idx(Value::Str(field.clone()));
+                        self.emit(Op::SetField(fi));
+                    }
                     _ => { self.compile_expr(value); self.emit(Op::Pop); }
                 }
             }
@@ -277,10 +284,17 @@ impl Compiler {
                 self.emit(Op::Call(args.len()));
             }
             Expr::Method(obj, method, args) => {
-                self.compile_expr(obj);
-                self.emit_const(Value::Str(method.clone()));
-                for a in args { self.compile_expr(a); }
-                self.emit(Op::CallMethod(args.len() + 1));
+                if args.is_empty() {
+                    // field access (struct/map): obj -> GetField
+                    self.compile_expr(obj);
+                    let fi = self.const_idx(Value::Str(method.clone()));
+                    self.emit(Op::GetField(fi));
+                } else {
+                    self.compile_expr(obj);
+                    self.emit_const(Value::Str(method.clone()));
+                    for a in args { self.compile_expr(a); }
+                    self.emit(Op::CallMethod(args.len() + 1));
+                }
             }
             Expr::Array(items) => {
                 for it in items { self.compile_expr(it); }

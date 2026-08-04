@@ -8,6 +8,8 @@ type PResult<T> = Result<T, String>;
 pub struct Parser {
     tokens: Vec<Tok>,
     pos: usize,
+    // names declared with `struct Name { ... }`
+    struct_types: std::collections::HashSet<String>,
 }
 
 impl Parser {
@@ -20,7 +22,7 @@ impl Parser {
             tokens.push(t);
             if end { break; }
         }
-        Parser { tokens, pos: 0 }
+        Parser { tokens, pos: 0, struct_types: std::collections::HashSet::new() }
     }
 
     fn cur(&self) -> &Tok { &self.tokens[self.pos] }
@@ -56,7 +58,8 @@ impl Parser {
             Tok::Continue => { self.advance(); Ok(Stmt::Continue) }
             Tok::LBrace => { self.advance(); let b = self.parse_block()?; Ok(Stmt::Block(b)) }
             Tok::Import => self.parse_import(),
-            Tok::Struct | Tok::Enum | Tok::Trait | Tok::Impl => {
+            Tok::Struct => self.parse_struct_decl(),
+            Tok::Enum | Tok::Trait | Tok::Impl => {
                 // skip unsupported declarations (parse as no-op)
                 self.skip_decl()?;
                 Ok(Stmt::Expr(Expr::Null))
@@ -214,6 +217,58 @@ impl Parser {
         Ok(Stmt::Match(expr, cases, default))
     }
 
+    fn parse_struct_decl(&mut self) -> PResult<Stmt> {
+        // `struct Name { field: type, ... }` — fields are dynamic via Maps
+        self.advance(); // struct
+        let name = self.expect_ident()?; // Name
+        self.struct_types.insert(name);
+        self.expect(Tok::LBrace)?;
+        // skip fields until matching RBrace
+        while *self.cur() != Tok::RBrace && *self.cur() != Tok::Eof {
+            self.advance();
+        }
+        if *self.cur() == Tok::RBrace { self.advance(); }
+        Ok(Stmt::Expr(Expr::Null))
+    }
+
+    fn parse_struct_literal(&mut self) -> PResult<Expr> {
+        // cur is `{`. Parse `{ field: value, ... }` into a Map expression.
+        self.advance(); // {
+        let mut kv = Vec::new();
+        while *self.cur() != Tok::RBrace && *self.cur() != Tok::Eof {
+            let key = self.field_name()?;
+            self.advance();
+            self.expect(Tok::Colon)?;
+            let value = self.parse_expr()?;
+            kv.push((key, value));
+            if *self.cur() == Tok::Comma { self.advance(); } else { break; }
+        }
+        self.expect(Tok::RBrace)?;
+        self.parse_postfix(Expr::Map(kv))
+    }
+
+    // A struct field name can be an identifier OR a keyword used as a field
+    // name (e.g. `in`, `out`, `type`) — map known keywords to their strings.
+    fn field_name(&mut self) -> PResult<String> {
+        if let Tok::Ident(s) = self.cur() { return Ok(s.clone()); }
+        if let Tok::Str(s) = self.cur() { return Ok(s.clone()); }
+        let name = match self.cur() {
+            Tok::In => "in".into(),
+            Tok::For => "for".into(),
+            Tok::If => "if".into(),
+            Tok::Else => "else".into(),
+            Tok::While => "while".into(),
+            Tok::Match => "match".into(),
+            Tok::Return => "return".into(),
+            Tok::Trait => "trait".into(),
+            Tok::Impl => "impl".into(),
+            Tok::Const => "const".into(),
+            Tok::Fn => "fn".into(),
+            _ => return Err(format!("expected field name, got {:?}", self.cur())),
+        };
+        Ok(name)
+    }
+
     fn parse_fn_decl(&mut self) -> PResult<Stmt> {
         self.advance(); // fn
         let name = self.expect_ident()?;
@@ -226,6 +281,14 @@ impl Parser {
             }
         }
         self.expect(Tok::RParen)?;
+        // optional return-type annotation: `-> type`
+        if *self.cur() == Tok::Arrow {
+            self.advance();
+            // skip one or more type tokens (type name, optional [] for array)
+            while matches!(self.cur(), Tok::Ident(_) | Tok::LBracket | Tok::RBracket) {
+                self.advance();
+            }
+        }
         self.expect(Tok::LBrace)?;
         let body = self.parse_block()?;
         Ok(Stmt::FuncDecl { name, params, body })
@@ -287,6 +350,10 @@ impl Parser {
                 self.expect(Tok::RBracket)?;
                 self.parse_postfix(Expr::Array(items))
             }
+            Tok::LBrace => {
+                // anonymous map/object literal: `{ key: value, ... }`
+                self.parse_struct_literal()
+            }
             Tok::Fn => {
                 // anonymous function
                 self.advance();
@@ -299,6 +366,12 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RParen)?;
+                if *self.cur() == Tok::Arrow {
+                    self.advance();
+                    while matches!(self.cur(), Tok::Ident(_) | Tok::LBracket | Tok::RBracket) {
+                        self.advance();
+                    }
+                }
                 self.expect(Tok::LBrace)?;
                 let body = self.parse_block()?;
                 Ok(Expr::Fn { params, body, name: None })
@@ -365,15 +438,60 @@ impl Parser {
             }
             Tok::Dot => {
                 self.advance();
-                let method = self.expect_ident()?;
+                let method = self.field_name()?;
+                self.advance();
                 if *self.cur() == Tok::LParen {
                     self.advance();
                     let args = self.parse_args()?;
                     self.parse_postfix(Expr::Method(Box::new(e), method, args))
                 } else {
-                    // property access: treat as method call with no args on a string/array builtin
-                    self.parse_postfix(Expr::Method(Box::new(e), method, Vec::new()))
+                    // property/field access: `obj.field`
+                    let target = Expr::Method(Box::new(e), method, Vec::new());
+                    // if followed by assignment, `obj.field = v` (field set)
+                    if matches!(self.cur(), Tok::Assign | Tok::PlusAssign | Tok::MinusAssign | Tok::StarAssign | Tok::SlashAssign | Tok::ModAssign) {
+                        let op = self.cur().clone();
+                        self.advance();
+                        let value = self.parse_expr_prec(0)?;
+                        if op == Tok::Assign {
+                            return Ok(Expr::Assign(Box::new(target), Box::new(value)));
+                        }
+                        let binop = match op {
+                            Tok::PlusAssign => Tok::Plus, Tok::MinusAssign => Tok::Minus,
+                            Tok::StarAssign => Tok::Star, Tok::SlashAssign => Tok::Slash,
+                            Tok::ModAssign => Tok::Mod, _ => unreachable!(),
+                        };
+                        let rhs = Expr::Infix(Box::new(target.clone()), binop, Box::new(value));
+                        return Ok(Expr::Assign(Box::new(target), Box::new(rhs)));
+                    }
+                    let full = self.parse_postfix(target)?;
+                    // field access then indices, then possible assignment: obj.f[i] = v
+                    if matches!(self.cur(), Tok::Assign | Tok::PlusAssign | Tok::MinusAssign | Tok::StarAssign | Tok::SlashAssign | Tok::ModAssign) {
+                        let op = self.cur().clone();
+                        self.advance();
+                        let value = self.parse_expr_prec(0)?;
+                        if op == Tok::Assign {
+                            return Ok(Expr::Assign(Box::new(full), Box::new(value)));
+                        }
+                        let binop = match op {
+                            Tok::PlusAssign => Tok::Plus, Tok::MinusAssign => Tok::Minus,
+                            Tok::StarAssign => Tok::Star, Tok::SlashAssign => Tok::Slash,
+                            Tok::ModAssign => Tok::Mod, _ => unreachable!(),
+                        };
+                        let rhs = Expr::Infix(Box::new(full.clone()), binop, Box::new(value));
+                        return Ok(Expr::Assign(Box::new(full), Box::new(rhs)));
+                    }
+                    Ok(full)
                 }
+            }
+            Tok::LBrace => {
+                // struct literal only when `e` is a declared struct type name
+                if let Expr::Ident(n) = &e {
+                    if self.struct_types.contains(n) {
+                        return self.parse_struct_literal();
+                    }
+                }
+                // otherwise, `{` starts a block — not handled as expr suffix
+                self.parse_postfix(e)
             }
             _ => self.parse_postfix(e),
         }
@@ -407,7 +525,8 @@ impl Parser {
                 }
                 Tok::Dot => {
                     self.advance();
-                    let method = self.expect_ident()?;
+                    let method = self.field_name()?;
+                    self.advance();
                     if *self.cur() == Tok::LParen {
                         self.advance();
                         let args = self.parse_args()?;

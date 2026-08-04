@@ -93,6 +93,24 @@ impl Vm {
                     let obj = stack.pop().unwrap_or(Value::Null);
                     index_set(&obj, &idx, val)?;
                 }
+                Op::GetField(fi) => {
+                    let field = match &self.chunks[*ci].consts[fi] {
+                        Value::Str(s) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let obj = stack.pop().unwrap_or(Value::Null);
+                    let v = field_get(&obj, &field);
+                    stack.push(v);
+                }
+                Op::SetField(fi) => {
+                    let field = match &self.chunks[*ci].consts[fi] {
+                        Value::Str(s) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let val = stack.pop().unwrap_or(Value::Null);
+                    let obj = stack.pop().unwrap_or(Value::Null);
+                    field_set(&obj, &field, val)?;
+                }
                 Op::Add => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_add(l, r)?); }
                 Op::Sub => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_arith(l, r, |a, b| a - b)?); }
                 Op::Mul => { let r = stack.pop().unwrap_or(Value::Null); let l = stack.pop().unwrap_or(Value::Null); stack.push(bin_arith(l, r, |a, b| a * b)?); }
@@ -333,6 +351,20 @@ impl Vm {
 }
 
 #[inline(always)]
+fn field_get(obj: &Value, field: &str) -> Value {
+    match obj {
+        Value::Map(m) => m.borrow().get(field).cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+fn field_set(obj: &Value, field: &str, val: Value) -> Result<(), String> {
+    match obj {
+        Value::Map(m) => { m.borrow_mut().insert(field.to_string(), val); Ok(()) }
+        _ => Err(format!("cannot set field '{}' on {}", field, obj.type_name())),
+    }
+}
+
 fn index_get(obj: &Value, idx: &Value) -> Result<Value, String> {
     match obj {
         Value::Array(a) => {
