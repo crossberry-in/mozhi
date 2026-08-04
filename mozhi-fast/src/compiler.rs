@@ -32,6 +32,14 @@ impl Compiler {
         let c = self.const_idx(v);
         self.emit(Op::Const(c));
     }
+    fn emit_getvar(&mut self, name: &str) {
+        let i = self.chunk().intern(name);
+        self.emit(Op::GetVar(i));
+    }
+    fn emit_setvar(&mut self, name: &str) {
+        let i = self.chunk().intern(name);
+        self.emit(Op::SetVar(i));
+    }
 
     pub fn finish_main(mut self) -> Vec<Chunk> {
         self.chunks[0].code.push(Op::Halt);
@@ -45,7 +53,7 @@ impl Compiler {
     fn compile_stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::Expr(e) => { self.compile_expr(e); self.emit(Op::Pop); }
-            Stmt::Let(name, e) | Stmt::Const(name, e) => { self.compile_expr(e); self.emit(Op::SetVar(name.clone())); }
+            Stmt::Let(name, e) | Stmt::Const(name, e) => { self.compile_expr(e); self.emit_setvar(name); }
             Stmt::Return(e) => { self.compile_expr(e); self.emit(Op::Return); }
             Stmt::Block(b) => { for st in b { self.compile_stmt(st); } }
             Stmt::If(cond, then_b, alt) => {
@@ -121,7 +129,7 @@ impl Compiler {
             Stmt::FuncDecl { name, params, body } => {
                 let ci = self.compile_func(Some(name.clone()), params.clone(), body);
                 self.emit(Op::Closure(ci));
-                self.emit(Op::SetVar(name.clone()));
+                self.emit_setvar(name);
             }
             Stmt::Import { alias, pkg } => {
                 // Resolve the module source at compile time, compile its
@@ -174,32 +182,32 @@ impl Compiler {
         // temporary variable for the iterator (env-based). We'll use SetVar("_iter")
         // and SetVar("_i").
         self.compile_expr(iter);
-        self.emit(Op::SetVar("_iter".to_string()));
+        self.emit_setvar("_iter");
         self.emit_const(Value::Int(0));
-        self.emit(Op::SetVar("_i".to_string()));
+        self.emit_setvar("_i");
 
         let start = self.pos();
         // condition: _i < _iter.len()
-        self.emit(Op::GetVar("_i".to_string()));
-        self.emit(Op::GetVar("_iter".to_string()));
+        self.emit_getvar("_i");
+        self.emit_getvar("_iter");
         self.emit_const(Value::Str("len".to_string()));
         self.emit(Op::CallMethod(1)); // _iter.len()  (obj + method, 0 args)
         self.emit(Op::Lt);
         let jf = self.emit_jump(Op::JumpIfFalse(0));
 
         // var = _iter[_i]
-        self.emit(Op::GetVar("_iter".to_string()));
-        self.emit(Op::GetVar("_i".to_string()));
+        self.emit_getvar("_iter");
+        self.emit_getvar("_i");
         self.emit(Op::GetIndex);
-        self.emit(Op::SetVar(var.to_string()));
+        self.emit_setvar(var);
 
         self.loops.push(LoopInfo { break_jumps: Vec::new(), continue_target: 0 });
         for st in body { self.compile_stmt(st); }
         // increment _i
-        self.emit(Op::GetVar("_i".to_string()));
+        self.emit_getvar("_i");
         self.emit_const(Value::Int(1));
         self.emit(Op::Add);
-        self.emit(Op::SetVar("_i".to_string()));
+        self.emit_setvar("_i");
 
         self.emit(Op::Jump((start as isize) - (self.pos() as isize) - 1));
         let breaks = self.loops.pop().unwrap();
@@ -214,7 +222,7 @@ impl Compiler {
             Expr::Str(s) => self.emit_const(Value::Str(s.clone())),
             Expr::Bool(b) => self.emit_const(Value::Bool(*b)),
             Expr::Null => self.emit_const(Value::Null),
-            Expr::Ident(n) => self.emit(Op::GetVar(n.clone())),
+            Expr::Ident(n) => self.emit_getvar(n),
             Expr::Infix(l, op, r) => {
                 self.compile_expr(l);
                 self.compile_expr(r);
@@ -247,7 +255,7 @@ impl Compiler {
             }
             Expr::Assign(target, value) => {
                 match &**target {
-                    Expr::Ident(n) => { self.compile_expr(value); self.emit(Op::SetVar(n.clone())); }
+                    Expr::Ident(n) => { self.compile_expr(value); self.emit_setvar(n); }
                     Expr::Index(obj, idx) => {
                         self.compile_expr(obj);
                         self.compile_expr(idx);

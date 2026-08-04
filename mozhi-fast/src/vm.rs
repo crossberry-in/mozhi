@@ -57,7 +57,8 @@ impl Vm {
 
         'vm: loop {
             if ip >= chunk_len { break; }
-            let op = self.chunks[*ci].code[ip].clone();
+            // Op is Copy — no allocation
+            let op = self.chunks[*ci].code[ip];
             ip += 1;
             match op {
                 Op::Halt => break,
@@ -65,19 +66,21 @@ impl Vm {
                     let v = self.chunks[*ci].consts[c].clone();
                     stack.push(v);
                 }
-                Op::GetVar(n) => {
-                    let v = match env.get(&n) {
+                Op::GetVar(ni) => {
+                    let n = &self.chunks[*ci].names[ni];
+                    let v = match env.get(n) {
                         Some(x) => x,
                         None => {
                             // builtin function?
-                            if is_builtin(&n) { Value::Builtin(n) }
+                            if is_builtin(n) { Value::Builtin(n.clone()) }
                             else { Value::Null }
                         }
                     };
                     stack.push(v);
                 }
-                Op::SetVar(n) => {
+                Op::SetVar(ni) => {
                     let v = stack.pop().unwrap_or(Value::Null);
+                    let n = self.chunks[*ci].names[ni].clone();
                     env.set_local(&n, v.clone());
                     stack.push(v);
                 }

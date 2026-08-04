@@ -1,13 +1,13 @@
 // Bytecode opcodes for the Mozhi VM.
 use crate::value::Value;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum Op {
     // push constant from chunk's const pool
     Const(usize),
     // variable access (env-based for closures)
-    GetVar(String),
-    SetVar(String),
+    GetVar(usize),
+    SetVar(usize),
     // index read/write (array or map)
     GetIndex,
     SetIndex,
@@ -47,16 +47,24 @@ pub enum Op {
 pub struct Chunk {
     pub code: Vec<Op>,
     pub consts: Vec<Value>,
+    pub names: Vec<String>,
     pub params: Vec<String>,
     pub name: Option<String>,
 }
 
 impl Chunk {
     pub fn new() -> Self {
-        Chunk { code: Vec::new(), consts: Vec::new(), params: Vec::new(), name: None }
+        Chunk { code: Vec::new(), consts: Vec::new(), names: Vec::new(), params: Vec::new(), name: None }
     }
     pub fn add_const(&mut self, v: Value) -> usize {
         self.consts.push(v);
         self.consts.len() - 1
+    }
+    pub fn intern(&mut self, s: &str) -> usize {
+        if let Some(i) = self.names.iter().position(|x| x == s) {
+            return i;
+        }
+        self.names.push(s.to_string());
+        self.names.len() - 1
     }
 }
