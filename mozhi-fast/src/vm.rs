@@ -7,7 +7,11 @@ use std::rc::Rc;
 fn is_builtin(name: &str) -> bool {
     matches!(name, "echo"|"print"|"len"|"push"|"pop"|"int"|"float"|"string"|"typeof"
         |"sqrt"|"abs"|"floor"|"ceil"|"round"|"min"|"max"|"clamp"|"pow"|"exp"|"log"|"ln"
-        |"log10"|"sin"|"cos"|"tan"|"input"|"write_file"|"read_file"|"file_exists")
+        |"log10"|"sin"|"cos"|"tan"|"input"|"write_file"|"read_file"|"file_exists"
+        |"json_encode"|"json_decode"|"http_get"|"http_post"|"run"|"exec"|"exit"
+        |"now"|"timestamp"|"sleep"|"sort"|"reverse"|"contains"|"split"|"join"
+        |"replace"|"starts_with"|"ends_with"|"keys"|"values"|"zip"|"map"|"filter"
+        |"reduce"|"range"|"enumerate"|"format")
 }
 
 pub struct Vm {

@@ -86,6 +86,143 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
             let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("file_exists: path must be string".into()) };
             Ok(Value::Bool(std::path::Path::new(&path).exists()))
         }
+        // JSON
+        "json_encode" => {
+            Ok(Value::Str(args[0].to_json()))
+        }
+        "json_decode" => {
+            let s = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("json_decode: need string".into()) };
+            Value::from_json(&s).ok_or_else(|| "json_decode: invalid JSON".into())
+        }
+        // HTTP
+        "http_get" => {
+            let url = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("http_get: need URL".into()) };
+            if let Ok(out) = std::process::Command::new("curl").args(["-fsSL", "--max-time", "30", &url]).output() {
+                Ok(Value::Str(String::from_utf8_lossy(&out.stdout).to_string()))
+            } else {
+                Err("http_get: curl not available".into())
+            }
+        }
+        "http_post" => {
+            let url = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("http_post: need URL".into()) };
+            let body = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("http_post: need body".into()) };
+            if let Ok(out) = std::process::Command::new("curl").args(["-fsSL", "--max-time", "30", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body, &url]).output() {
+                Ok(Value::Str(String::from_utf8_lossy(&out.stdout).to_string()))
+            } else {
+                Err("http_post: curl not available".into())
+            }
+        }
+        // Process
+        "run" | "exec" => {
+            let cmd = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("run: need command string".into()) };
+            if let Ok(out) = std::process::Command::new("sh").args(["-c", &cmd]).output() {
+                Ok(Value::Str(String::from_utf8_lossy(&out.stdout).to_string()))
+            } else {
+                Err("run: failed".into())
+            }
+        }
+        "exit" => {
+            let code = if args.is_empty() { 0 } else { num(&args[0]) as i32 };
+            std::process::exit(code);
+        }
+        // Time
+        "now" => {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            Ok(Value::Float(d.as_secs_f64()))
+        }
+        "timestamp" => {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            Ok(Value::Int(d.as_secs() as i64))
+        }
+        "sleep" => {
+            let secs = num(&args[0]);
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            Ok(Value::Null)
+        }
+        // Array/String operations
+        "sort" => {
+            if let Value::Array(a) = &args[0] {
+                let mut v = a.borrow().clone();
+                v.sort_by(|a, b| a.to_string().cmp(&b.to_string()));
+                Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v))))
+            } else { Err("sort: need array".into()) }
+        }
+        "reverse" => {
+            match &args[0] {
+                Value::Array(a) => {
+                    let mut v = a.borrow().clone();
+                    v.reverse();
+                    Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(v))))
+                }
+                Value::Str(s) => Ok(Value::Str(s.chars().rev().collect())),
+                _ => Err("reverse: need array or string".into()),
+            }
+        }
+        "contains" => {
+            match &args[0] {
+                Value::Str(s) => {
+                    let needle = match &args[1] { Value::Str(n) => n.clone(), _ => return Err("contains: needle must be string".into()) };
+                    Ok(Value::Bool(s.contains(&needle)))
+                }
+                Value::Array(a) => {
+                    Ok(Value::Bool(a.borrow().iter().any(|v| v.to_string() == args[1].to_string())))
+                }
+                _ => Err("contains: need string or array".into()),
+            }
+        }
+        "split" => {
+            let s = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("split: need string".into()) };
+            let sep = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("split: need separator".into()) };
+            let parts: Vec<Value> = s.split(&sep).map(|p| Value::Str(p.to_string())).collect();
+            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(parts))))
+        }
+        "join" => {
+            if let Value::Array(a) = &args[0] {
+                let sep = if args.len() > 1 { match &args[1] { Value::Str(s) => s.clone(), _ => "".into() } } else { "".into() };
+                let parts: Vec<String> = a.borrow().iter().map(|v| v.to_string()).collect();
+                Ok(Value::Str(parts.join(&sep)))
+            } else { Err("join: need array".into()) }
+        }
+        "replace" => {
+            let s = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("replace: need string".into()) };
+            let from = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("replace: need from string".into()) };
+            let to = match &args[2] { Value::Str(s) => s.clone(), _ => return Err("replace: need to string".into()) };
+            Ok(Value::Str(s.replace(&from, &to)))
+        }
+        "starts_with" => {
+            let s = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("starts_with: need string".into()) };
+            let prefix = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("starts_with: need prefix".into()) };
+            Ok(Value::Bool(s.starts_with(&prefix)))
+        }
+        "ends_with" => {
+            let s = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("ends_with: need string".into()) };
+            let suffix = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("ends_with: need suffix".into()) };
+            Ok(Value::Bool(s.ends_with(&suffix)))
+        }
+        "range" => {
+            let start = num(&args[0]) as i64;
+            let end = if args.len() > 1 { num(&args[1]) as i64 } else { 0 };
+            let (s, e) = if args.len() > 1 { (start, end) } else { (0, start) };
+            let vals: Vec<Value> = (s..e).map(Value::Int).collect();
+            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vals))))
+        }
+        "keys" | "values" => {
+            // placeholder — returns empty array for now (maps not yet in Value)
+            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![]))))
+        }
+        "format" => {
+            // format("Hello {}", "world") -> "Hello world"
+            if args.len() < 2 { return Err("format: need format string and args".into()); }
+            let fmt = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("format: need string".into()) };
+            let mut result = fmt.clone();
+            for (i, arg) in args[1..].iter().enumerate() {
+                result = result.replace(&format!("{{{}}}", i), &arg.to_string());
+                result = result.replace("{}", &arg.to_string());
+            }
+            Ok(Value::Str(result))
+        }
         _ => Err(format!("unknown builtin: {}", name)),
     }
 }

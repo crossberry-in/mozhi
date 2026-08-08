@@ -13,10 +13,10 @@
 set -euo pipefail
 
 # Configuration
-MOZHI_SRC="/home/z/my-project/download/mozhi-monorepo"
+MOZHI_SRC="/home/user/mozhi-src"
 DOC_REPO="crossberry-in/mozhi-doc"
-GITHUB_TOKEN="${GITHUB_TOKEN:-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}"
-TAG="${1:-}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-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}"
+TAG="${1:-v2.7.0}"
 PUSH="${PUSH:-yes}"
 
 # Colors

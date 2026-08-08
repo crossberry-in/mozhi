@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 
 const DOC_REPO_RAW: &str = "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main";
+const PKGS_CLOUD_API: &str = "https://pkgs-mz.vercel.app/api";
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
@@ -242,7 +243,23 @@ fn add_registry(name: &str) -> Result<String, String> {
     let dir = install_dir().join(&base);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    // 0. consult the registry JSON to find the exact install path
+    // 0. Try pkgs-mz cloud API first (user + official packages)
+    let cloud_url = format!("{}/file?user=&pkg={}", PKGS_CLOUD_API, base);
+    // Search for the package in the cloud registry
+    if let Ok(reg_content) = fetch(&format!("{}/registry-json", PKGS_CLOUD_API)) {
+        if let Some((author, _)) = find_cloud_package(&reg_content, &base) {
+            let download_url = format!("{}/file?user={}&pkg={}", PKGS_CLOUD_API, author, base);
+            if let Ok(content) = fetch(&download_url) {
+                if !content.trim().is_empty() {
+                    let dest = dir.join("mod.mz");
+                    std::fs::write(&dest, &content).map_err(|e| e.to_string())?;
+                    return Ok(format!("installed {}/{} from pkgs-mz cloud -> {}", author, name, dest.display()));
+                }
+            }
+        }
+    }
+
+    // 1. consult the mozhi-doc registry JSON
     //    (like the C interpreter does)
     let reg_urls = [
         format!("{}/mozhi-pkg/registry/mz-registry.json", DOC_REPO_RAW),
@@ -294,6 +311,37 @@ fn add_registry(name: &str) -> Result<String, String> {
         "package '{}' not found in the mozhi-doc registry. Try: mz add @user/repo  or  mz add /path/to/file.mz",
         name
     ))
+}
+
+/// Find a package in the pkgs-mz cloud registry JSON.
+/// Returns (author, mainUrl) if found.
+fn find_cloud_package(reg: &str, pkg: &str) -> Option<(String, String)> {
+    let base = basename(pkg);
+    // Look for "name":"<pkg>" in the JSON
+    let needle = format!("\"name\":\"{}\"", base);
+    let idx = reg.find(&needle)?;
+    let rest = &reg[idx..];
+
+    // Find the author
+    let author_marker = "\"author\":\"";
+    let author_idx = rest.find(author_marker)?;
+    let author_start = author_idx + author_marker.len();
+    let author_end = rest[author_start..].find('"')?;
+    let author = rest[author_start..author_start + author_end].to_string();
+
+    // Find mainUrl
+    let url_marker = "\"mainUrl\":\"";
+    if let Some(url_idx) = rest.find(url_marker) {
+        let url_start = url_idx + url_marker.len();
+        if let Some(url_end) = rest[url_start..].find('"') {
+            let url = rest[url_start..url_start + url_end].to_string();
+            if !url.is_empty() {
+                return Some((author, url));
+            }
+        }
+    }
+
+    Some((author, String::new()))
 }
 
 /// Find the `install` path for a package in the registry JSON.

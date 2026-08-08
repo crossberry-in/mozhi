@@ -110,6 +110,95 @@ impl Value {
             _ => 0.0,
         }
     }
+
+    /// Serialize Value to JSON string.
+    pub fn to_json(&self) -> String {
+        match self {
+            Value::Int(i) => i.to_string(),
+            Value::Float(f) => {
+                if f.fract() == 0.0 { format!("{:.1}", f) } else { f.to_string() }
+            }
+            Value::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => "null".to_string(),
+            Value::Array(a) => {
+                let items: Vec<String> = a.borrow().iter().map(|v| v.to_json()).collect();
+                format!("[{}]", items.join(","))
+            }
+            Value::Map(m) => {
+                let items: Vec<String> = m.borrow().iter()
+                    .map(|(k, v)| format!("\"{}\":{}", k.replace('"', "\\\""), v.to_json()))
+                    .collect();
+                format!("{{{}}}", items.join(","))
+            }
+            _ => "null".to_string(),
+        }
+    }
+
+    /// Parse JSON string into Value. Simple recursive descent parser.
+    pub fn from_json(s: &str) -> Option<Value> {
+        let s = s.trim();
+        if s.is_empty() { return None; }
+        if s == "null" { return Some(Value::Null); }
+        if s == "true" { return Some(Value::Bool(true)); }
+        if s == "false" { return Some(Value::Bool(false)); }
+        if s.starts_with('"') && s.ends_with('"') {
+            return Some(Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\n", "\n").replace("\\\\", "\\")));
+        }
+        if s.starts_with('[') && s.ends_with(']') {
+            let inner = &s[1..s.len()-1].trim();
+            if inner.is_empty() { return Some(Value::Array(Rc::new(RefCell::new(vec![])))); }
+            let items = split_json_array(inner);
+            let vals: Vec<Value> = items.iter().filter_map(|item| Value::from_json(item.trim())).collect();
+            return Some(Value::Array(Rc::new(RefCell::new(vals))));
+        }
+        if s.starts_with('{') && s.ends_with('}') {
+            let inner = &s[1..s.len()-1].trim();
+            if inner.is_empty() { return Some(Value::Map(Rc::new(RefCell::new(HashMap::new())))); }
+            let mut map = HashMap::new();
+            let pairs = split_json_array(inner);
+            for pair in pairs {
+                let pair = pair.trim();
+                if let Some(colon) = pair.find(':') {
+                    let key = pair[..colon].trim().trim_matches('"').to_string();
+                    let val = Value::from_json(pair[colon+1..].trim());
+                    if let Some(v) = val { map.insert(key, v); }
+                }
+            }
+            return Some(Value::Map(Rc::new(RefCell::new(map))));
+        }
+        // Number
+        if let Ok(i) = s.parse::<i64>() { return Some(Value::Int(i)); }
+        if let Ok(f) = s.parse::<f64>() { return Some(Value::Float(f)); }
+        None
+    }
+}
+
+/// Split a JSON array/object body by commas, respecting nesting.
+fn split_json_array(s: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0;
+    let mut in_str = false;
+    let mut escape = false;
+
+    for ch in s.chars() {
+        if escape { current.push(ch); escape = false; continue; }
+        if ch == '\\' { current.push(ch); escape = true; continue; }
+        if ch == '"' { in_str = !in_str; current.push(ch); continue; }
+        if in_str { current.push(ch); continue; }
+        match ch {
+            '[' | '{' => { depth += 1; current.push(ch); }
+            ']' | '}' => { depth -= 1; current.push(ch); }
+            ',' if depth == 0 => {
+                result.push(current.clone());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() { result.push(current); }
+    result
 }
 
 impl fmt::Display for Value {

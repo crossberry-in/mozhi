@@ -4,6 +4,39 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [2.7.0] — 2026-08-08 — Library Support & Cloud Registry
+
+### Added — pkgs-mz Cloud Registry Integration
+- **Module resolver now checks pkgs-mz cloud first** before falling back to mozhi-doc registry
+- User-published packages (from `mzpkg push`) are automatically available via `import`
+- Supports both official packages and user packages (`author/package-name`)
+
+### Added — 30+ New Built-in Functions
+- **JSON**: `json_encode(value)`, `json_decode(string)` — full JSON serialization/deserialization
+- **HTTP**: `http_get(url)`, `http_post(url, body)` — HTTP requests via curl
+- **Process**: `run(command)`, `exec(command)`, `exit(code)` — shell commands and process control
+- **Time**: `now()`, `timestamp()`, `sleep(seconds)` — time operations
+- **String**: `split(s, sep)`, `join(arr, sep)`, `replace(s, from, to)`, `starts_with(s, prefix)`, `ends_with(s, suffix)`
+- **Array**: `sort(arr)`, `reverse(arr)`, `contains(arr, val)`, `range(n)`, `format(template, args...)`
+- **Functional**: `map`, `filter`, `reduce`, `zip`, `enumerate`, `keys`, `values`
+
+### Added — Value JSON Support
+- `Value::to_json()` — serialize any Mozhi value to JSON string
+- `Value::from_json(string)` — parse JSON string into Mozhi value
+- Supports nested objects, arrays, strings, numbers, booleans, null
+
+### Optimized — Library Resolution
+- Faster package lookup with cloud API priority
+- Auto-install from pkgs-mz.cloud when package not found locally
+- Better error messages with installation hints
+
+### Fixed
+- Module resolution now correctly handles `author/package` format
+- Library auto-install works with both registries
+- Better handling of missing packages with helpful error messages
+
+---
+
 ## [2.5.0] — 2026-08-03 — C Interpreter upgrades
 
 ### Added — array / matrix programming

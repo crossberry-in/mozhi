@@ -1,6 +1,6 @@
 [package]
 name = "mozhi-fast"
-version = "0.1.0"
+version = "2.7.0"
 edition = "2021"
 description = "Mozhi bytecode VM in Rust — a fast interpreter for the Mozhi language"
 
