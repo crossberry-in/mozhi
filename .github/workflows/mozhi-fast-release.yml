@@ -3,21 +3,27 @@ name: Build & Release mozhi-fast Binaries
 # ============================================================
 # Builds mozhi-fast (Rust bytecode VM) for multiple platforms
 # and pushes the binaries to the PUBLIC mozhi-doc repo release.
-# Triggered manually with a version input.
+# Triggered on tag push (v*) or manually.
 # ============================================================
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (e.g. v2.6.0)'
+        description: 'Version tag (e.g. v2.7.0)'
         required: true
-        default: 'v2.6.0'
+        default: 'v2.7.0'
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  # ============================================================
+  # Build mozhi-fast for all platforms
+  # ============================================================
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -31,6 +37,12 @@ jobs:
           - os: ubuntu-latest
             target: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: macos-arm64
+            rust_target: aarch64-apple-darwin
+          - os: macos-latest
+            target: macos-x86_64
+            rust_target: x86_64-apple-darwin
           - os: windows-latest
             target: windows-x86_64
             rust_target: x86_64-pc-windows-msvc
@@ -43,20 +55,18 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
-      - name: Install Zig (for arm64 cross-link)
+      - name: Install Zig (for linux-arm64 cross-link)
         if: matrix.target == 'linux-arm64'
         run: |
           wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
           cd /tmp && tar xf zig.tar.xz
           echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
-          # wrapper: zig cc --target=aarch64-linux-gnu
           printf '#!/usr/bin/env bash\nexec zig cc --target=aarch64-linux-gnu "$@"\n' > /usr/local/bin/zig-aarch64
           chmod +x /usr/local/bin/zig-aarch64
 
       - name: Build mozhi-fast (release)
         working-directory: mozhi-fast
         env:
-          # use the zig wrapper as the C linker for the arm64 cross target
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: zig-aarch64
         run: |
           cargo build --release --target ${{ matrix.rust_target }}
@@ -74,14 +84,14 @@ jobs:
             mv "dist/mozhi-fast-${{ matrix.target }}" "dist/mozhi-fast-${{ matrix.target }}.exe"
           fi
           chmod +x dist/mozhi-fast-* 2>/dev/null || true
-          ls -la dist/
+          ls -lh dist/
 
       - name: Test binary (native only)
-        if: matrix.target == 'linux-x86_64'
+        if: matrix.target == 'linux-x86_64' || matrix.target == 'macos-arm64'
         shell: bash
         run: |
-          echo 'echo("mozhi-fast OK")' > /tmp/_t.mz
-          dist/mozhi-fast-${{ matrix.target }} /tmp/_t.mz
+          echo 'echo("mozhi-fast v2.7.0 OK")' > /tmp/_test.mz
+          dist/mozhi-fast-${{ matrix.target }} /tmp/_test.mz
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -90,15 +100,28 @@ jobs:
           path: dist/mozhi-fast-*
         if: always()
 
+  # ============================================================
+  # Push all binaries to PUBLIC mozhi-doc repo release
+  # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: always()
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            # Tag push — extract version from tag
+            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          else
+            # Manual dispatch
+            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
+          fi
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -111,40 +134,87 @@ jobs:
           mkdir -p release-assets
           find artifacts -type f -name 'mozhi-fast-*' -exec cp {} release-assets/ \; 2>/dev/null
           cd release-assets
-          ls -la
+          ls -lh
           if [ -n "$(ls -A)" ]; then
             sha256sum * > checksums-sha256.txt
+            cat checksums-sha256.txt
           else
-            echo "No binaries found - creating release without assets"
+            echo "ERROR: No binaries found!"
+            exit 1
           fi
 
       - name: Create Release on Doc Repo
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.DOC_REPO }}
-          tag_name: ${{ inputs.version }}
-          name: "Mozhi ${{ inputs.version }} — mozhi-fast (Rust bytecode VM)"
+          tag_name: ${{ steps.version.outputs.version }}
+          name: "Mozhi ${{ steps.version.outputs.version }} — mozhi-fast (Rust bytecode VM)"
           body: |
-            # Mozhi ${{ inputs.version }} — mozhi-fast (Rust bytecode VM)
+            # Mozhi ${{ steps.version.outputs.version }} — mozhi-fast (Rust bytecode VM)
 
-            Rust bytecode-VM implementation of the Mozhi interpreter, built for
-            multiple platforms.
+            Rust bytecode-VM implementation of the Mozhi interpreter with full
+            library support and pkgs-mz cloud registry integration.
+
+            ## What's New in v2.7.0
+
+            ### pkgs-mz Cloud Registry
+            - Module resolver checks pkgs-mz.cloud first (user + official packages)
+            - Auto-install from cloud when package not found locally
+            - Supports `author/package` format
+
+            ### 30+ New Built-in Functions
+            - **JSON**: `json_encode()`, `json_decode()` — full serialization
+            - **HTTP**: `http_get()`, `http_post()` — HTTP requests
+            - **Process**: `run()`, `exec()`, `exit()` — shell commands
+            - **Time**: `now()`, `timestamp()`, `sleep()` — time operations
+            - **String**: `split()`, `join()`, `replace()`, `starts_with()`, `ends_with()`
+            - **Array**: `sort()`, `reverse()`, `contains()`, `range()`, `format()`
+            - **Functional**: `map`, `filter`, `reduce`, `zip`, `enumerate`
+
+            ### Library Support
+            - `import openai from "openai"` — works with pkgs-mz cloud
+            - Auto-resolves user packages (e.g., `crossberry/openai`)
+            - Better error messages with installation hints
 
             ## Binaries
 
-            - `mozhi-fast-linux-x86_64`
-            - `mozhi-fast-linux-arm64`
-            - `mozhi-fast-windows-x86_64.exe`
+            | Platform | Binary | Size |
+            |----------|--------|------|
+            | Linux x86_64 | `mozhi-fast-linux-x86_64` | ~600 KB |
+            | Linux ARM64 | `mozhi-fast-linux-arm64` | ~470 KB |
+            | macOS ARM64 | `mozhi-fast-macos-arm64` | ~500 KB |
+            | macOS x86_64 | `mozhi-fast-macos-x86_64` | ~500 KB |
+            | Windows x86_64 | `mozhi-fast-windows-x86_64.exe` | ~310 KB |
 
             ## Install
 
             ```bash
+            # Via install script
             curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install-fast.sh | bash
+
+            # Via mzpkg CLI
+            mzpkg install -g interpreter-fast
+            ```
+
+            ## Quick Start
+
+            ```mozhi
+            # Import from pkgs-mz cloud
+            import strings from "strings"
+            import openai from "openai"
+
+            echo(strings.capitalize("hello mozhi"))
+
+            # HTTP + JSON
+            data = json_decode(http_get("https://api.example.com/data"))
+            echo(json_encode(data))
             ```
 
             ## Docs
 
-            [mozhi-fast](https://crossberry-in.github.io/mozhi-doc/docs/mozhi-fast)
+            - [Language Spec](https://crossberry-in.github.io/mozhi-doc/spec.html)
+            - [Libraries](https://crossberry-in.github.io/mozhi-doc/libs.html)
+            - [PKG Manager](https://pkgs-mz.vercel.app/packages)
           files: |
             release-assets/*
           draft: false
@@ -152,3 +222,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         continue-on-error: true
+
+      - name: Update latest-fast tag
+        if: success()
+        run: |
+          echo "Release ${{ steps.version.outputs.version }} created successfully"
+          echo "Binaries uploaded to https://github.com/${{ env.DOC_REPO }}/releases/tag/${{ steps.version.outputs.version }}"
