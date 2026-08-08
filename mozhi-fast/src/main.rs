@@ -3,6 +3,7 @@ mod builtins;
 mod bytecode;
 mod codegen;
 mod compiler;
+mod jscodegen;
 mod lexer;
 mod module;
 mod opcode;
@@ -43,15 +44,25 @@ fn run_native(source: &str) -> Result<(), String> {
 fn cmd_build(args: &[String]) {
     if args.len() < 2 {
         eprintln!("usage:");
-        eprintln!("  mozhi-fast build <file.mz>                    compile to bytecode binary (.mzb)");
-        eprintln!("  mozhi-fast build <file.mz> -o <output.mzb>    specify output file");
-        eprintln!("  mozhi-fast build <file.mz> --encrypt          encrypt bytecode (closed source)");
+        eprintln!("  mozhi-fast build <file.mz>                      compile to bytecode (.mzb)");
+        eprintln!("  mozhi-fast build <file.mz> --target js          compile to JavaScript (.js)");
+        eprintln!("  mozhi-fast build <file.mz> --target c           compile to C (.c)");
+        eprintln!("  mozhi-fast build <file.mz> --target native      compile to native binary (executable)");
+        eprintln!("  mozhi-fast build <file.mz> --target native -o app");
+        eprintln!("  mozhi-fast build <file.mz> --encrypt            encrypt bytecode (closed source)");
         eprintln!("  mozhi-fast build <file.mz> --encrypt --password <pw>");
+        eprintln!("");
+        eprintln!("targets:");
+        eprintln!("  mzbc     — Mozhi bytecode (default, .mzb)");
+        eprintln!("  js       — JavaScript (.js, run with node)");
+        eprintln!("  c        — C source (.c, compile with gcc/cc)");
+        eprintln!("  native   — Native machine code binary (no interpreter needed)");
         std::process::exit(1);
     }
 
     let input = &args[1];
-    let mut output = input.replace(".mz", ".mzb");
+    let mut target = "mzbc".to_string();
+    let mut output = String::new();
     let mut encrypt = false;
     let mut password: Option<String> = None;
 
@@ -59,6 +70,7 @@ fn cmd_build(args: &[String]) {
     while i < args.len() {
         match args[i].as_str() {
             "-o" => { i += 1; if i < args.len() { output = args[i].clone(); } }
+            "--target" | "-t" => { i += 1; if i < args.len() { target = args[i].clone(); } }
             "--encrypt" | "-e" => { encrypt = true; }
             "--password" | "-p" => { i += 1; if i < args.len() { password = Some(args[i].clone()); } }
             _ => {}
@@ -72,35 +84,135 @@ fn cmd_build(args: &[String]) {
         Err(e) => { eprintln!("Cannot open file: {}", e); std::process::exit(1); }
     };
 
-    // Compile
-    eprintln!("Compiling {}...", input);
-    let chunks = match compile_source(&source) {
-        Ok(c) => c,
-        Err(e) => { eprintln!("Compilation error: {}", e); std::process::exit(1); }
-    };
+    let base_name = input.replace(".mz", "");
 
-    let total_ops: usize = chunks.iter().map(|c| c.code.len()).sum();
-    let total_consts: usize = chunks.iter().map(|c| c.consts.len()).sum();
-    eprintln!("  {} chunk(s), {} opcodes, {} constants", chunks.len(), total_ops, total_consts);
+    match target.as_str() {
+        // ── JavaScript ──────────────────────────────────
+        "js" | "javascript" => {
+            eprintln!("Compiling {} → JavaScript...", input);
+            let mut parser = parser::Parser::new(&source);
+            let program = match parser.parse() {
+                Ok(p) => p,
+                Err(e) => { eprintln!("Parse error: {}", e); std::process::exit(1); }
+            };
+            let mut jsgen = jscodegen::JSCodegen::new();
+            let js_code = jsgen.generate(&program.statements);
 
-    // Serialize
-    let binary = match bytecode::serialize(&chunks, encrypt, password.as_deref()) {
-        Ok(b) => b,
-        Err(e) => { eprintln!("Serialization error: {}", e); std::process::exit(1); }
-    };
-
-    // Write
-    match std::fs::write(&output, &binary) {
-        Ok(_) => {
-            if encrypt {
-                eprintln!("✓ Built encrypted bytecode: {} ({} bytes)", output, binary.len());
-                eprintln!("  Run with: mozhi-fast run {} --password <pw>", output);
-            } else {
-                eprintln!("✓ Built bytecode: {} ({} bytes)", output, binary.len());
-                eprintln!("  Run with: mozhi-fast run {}", output);
+            let out_file = if output.is_empty() { format!("{}.js", base_name) } else { output };
+            match std::fs::write(&out_file, &js_code) {
+                Ok(_) => {
+                    eprintln!("✓ Built JavaScript: {} ({} bytes)", out_file, js_code.len());
+                    eprintln!("  Run with: node {}", out_file);
+                }
+                Err(e) => { eprintln!("Cannot write: {}", e); std::process::exit(1); }
             }
         }
-        Err(e) => { eprintln!("Cannot write file: {}", e); std::process::exit(1); }
+
+        // ── C source ────────────────────────────────────
+        "c" => {
+            eprintln!("Compiling {} → C...", input);
+            let mut parser = parser::Parser::new(&source);
+            let program = match parser.parse() {
+                Ok(p) => p,
+                Err(e) => { eprintln!("Parse error: {}", e); std::process::exit(1); }
+            };
+            let mut cg = codegen::Codegen::new();
+            let c_code = cg.generate(&program.statements);
+
+            let out_file = if output.is_empty() { format!("{}.c", base_name) } else { output };
+            match std::fs::write(&out_file, &c_code) {
+                Ok(_) => {
+                    eprintln!("✓ Built C source: {} ({} bytes)", out_file, c_code.len());
+                    eprintln!("  Compile: cc -O2 {} -o {} -lm", out_file, base_name);
+                }
+                Err(e) => { eprintln!("Cannot write: {}", e); std::process::exit(1); }
+            }
+        }
+
+        // ── Native binary (compile via C → machine code) ──
+        "native" | "bin" | "binary" | "exe" => {
+            eprintln!("Compiling {} → native binary...", input);
+            let mut parser = parser::Parser::new(&source);
+            let program = match parser.parse() {
+                Ok(p) => p,
+                Err(e) => { eprintln!("Parse error: {}", e); std::process::exit(1); }
+            };
+            let mut cg = codegen::Codegen::new();
+            let c_code = cg.generate(&program.statements);
+
+            // Write temporary C file
+            let tmp_c = format!("/tmp/_mozhi_build_{}.c", std::process::id());
+            if let Err(e) = std::fs::write(&tmp_c, &c_code) {
+                eprintln!("Cannot write temp file: {}", e);
+                std::process::exit(1);
+            }
+
+            let out_file = if output.is_empty() { base_name.clone() } else { output };
+
+            // Try cc, then gcc, then clang
+            let compilers = ["cc", "gcc", "clang"];
+            let mut compiled = false;
+
+            for compiler in &compilers {
+                let result = std::process::Command::new(compiler)
+                    .args(&["-O2", "-o", &out_file, &tmp_c, "-lm"])
+                    .output();
+
+                match result {
+                    Ok(output) if output.status.success() => {
+                        compiled = true;
+                        let _ = std::fs::remove_file(&tmp_c);
+                        let meta = std::fs::metadata(&out_file).ok();
+                        let size = meta.map(|m| m.len()).unwrap_or(0);
+                        eprintln!("✓ Built native binary: {} ({} bytes)", out_file, size);
+                        eprintln!("  Run with: ./{}", out_file);
+                        eprintln!("  Compiler: {}", compiler);
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+
+            let _ = std::fs::remove_file(&tmp_c);
+
+            if !compiled {
+                eprintln!("✗ No C compiler found (cc/gcc/clang)");
+                eprintln!("  Install a C compiler or use: mozhi-fast build {} --target c", input);
+                std::process::exit(1);
+            }
+        }
+
+        // ── Bytecode (default) ──────────────────────────
+        _ => {
+            eprintln!("Compiling {}...", input);
+            let chunks = match compile_source(&source) {
+                Ok(c) => c,
+                Err(e) => { eprintln!("Compilation error: {}", e); std::process::exit(1); }
+            };
+
+            let total_ops: usize = chunks.iter().map(|c| c.code.len()).sum();
+            let total_consts: usize = chunks.iter().map(|c| c.consts.len()).sum();
+            eprintln!("  {} chunk(s), {} opcodes, {} constants", chunks.len(), total_ops, total_consts);
+
+            let binary = match bytecode::serialize(&chunks, encrypt, password.as_deref()) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("Serialization error: {}", e); std::process::exit(1); }
+            };
+
+            let out_file = if output.is_empty() { format!("{}.mzb", base_name) } else { output };
+            match std::fs::write(&out_file, &binary) {
+                Ok(_) => {
+                    if encrypt {
+                        eprintln!("✓ Built encrypted bytecode: {} ({} bytes)", out_file, binary.len());
+                        eprintln!("  Run with: mozhi-fast run {} --password <pw>", out_file);
+                    } else {
+                        eprintln!("✓ Built bytecode: {} ({} bytes)", out_file, binary.len());
+                        eprintln!("  Run with: mozhi-fast run {}", out_file);
+                    }
+                }
+                Err(e) => { eprintln!("Cannot write: {}", e); std::process::exit(1); }
+            }
+        }
     }
 }
 
@@ -153,22 +265,31 @@ fn cmd_run(args: &[String]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Mozhi Fast v2.7.0 — Bytecode VM");
+        eprintln!("Mozhi Fast v2.7.0 — Bytecode VM + Multi-target Compiler");
         eprintln!("");
         eprintln!("usage:");
-        eprintln!("  mozhi-fast <file.mz>                  run a script (bytecode VM)");
-        eprintln!("  mozhi-fast --native <file.mz>         run with native codegen (JIT)");
-        eprintln!("  mozhi-fast build <file.mz>            compile to .mzb bytecode binary");
-        eprintln!("  mozhi-fast build <file.mz> --encrypt  compile encrypted (closed source)");
-        eprintln!("  mozhi-fast run <file.mzb>             run compiled bytecode");
-        eprintln!("  mozhi-fast add <spec>                 install a library");
+        eprintln!("  mozhi-fast <file.mz>                    run a script (bytecode VM)");
+        eprintln!("  mozhi-fast --native <file.mz>           run with native codegen");
+        eprintln!("  mozhi-fast build <file.mz>              compile to bytecode (.mzb)");
+        eprintln!("  mozhi-fast build <file.mz> --target js  compile to JavaScript (.js)");
+        eprintln!("  mozhi-fast build <file.mz> --target c   compile to C (.c)");
+        eprintln!("  mozhi-fast build <file.mz> --target native  compile to machine code binary");
+        eprintln!("  mozhi-fast build <file.mz> --encrypt    encrypt bytecode (closed source)");
+        eprintln!("  mozhi-fast run <file.mzb>               run compiled bytecode");
+        eprintln!("  mozhi-fast add <spec>                   install a library");
+        eprintln!("");
+        eprintln!("build targets:");
+        eprintln!("  mzbc (default) — Mozhi bytecode (.mzb)");
+        eprintln!("  js             — JavaScript (.js) — run with node");
+        eprintln!("  c              — C source (.c) — compile with gcc/cc");
+        eprintln!("  native         — Machine code binary — no interpreter needed");
         eprintln!("");
         eprintln!("examples:");
-        eprintln!("  mozhi-fast hello.mz                   # run script");
-        eprintln!("  mozhi-fast build hello.mz             # compile to hello.mzb");
-        eprintln!("  mozhi-fast build hello.mz --encrypt   # compile encrypted");
-        eprintln!("  mozhi-fast run hello.mzb              # run bytecode");
-        eprintln!("  mozhi-fast run hello.mzb -p secret    # run encrypted bytecode");
+        eprintln!("  mozhi-fast hello.mz");
+        eprintln!("  mozhi-fast build hello.mz                         # → hello.mzb");
+        eprintln!("  mozhi-fast build hello.mz --target js             # → hello.js");
+        eprintln!("  mozhi-fast build hello.mz --target native -o app  # → app (binary)");
+        eprintln!("  mozhi-fast build hello.mz --encrypt               # → hello.mzb (encrypted)");
         std::process::exit(1);
     }
 
