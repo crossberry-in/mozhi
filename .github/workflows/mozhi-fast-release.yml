@@ -19,6 +19,8 @@ on:
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
+  PKGS_MZ_REPO: crosslink369/pkgs-mz
+  PKGS_MZ_TOKEN: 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
 
 jobs:
   # ============================================================
@@ -228,3 +230,85 @@ jobs:
         run: |
           echo "Release ${{ steps.version.outputs.version }} created successfully"
           echo "Binaries uploaded to https://github.com/${{ env.DOC_REPO }}/releases/tag/${{ steps.version.outputs.version }}"
+
+  # ============================================================
+  # Push binaries to pkgs-mz repo (for mzpkg install -g)
+  # ============================================================
+  push-to-pkgs-mz:
+    name: Push Binaries to pkgs-mz (mzpkg cloud)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+        continue-on-error: true
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Collect binaries
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f -name 'mozhi-fast-*' -exec cp {} release-assets/ \; 2>/dev/null
+          cd release-assets
+          ls -lh
+          if [ -z "$(ls -A)" ]; then
+            echo "ERROR: No binaries found!"
+            exit 1
+          fi
+
+      - name: Upload to pkgs-mz release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          REPO="${{ env.PKGS_MZ_REPO }}"
+          TOKEN="${{ env.PKGS_MZ_TOKEN }}"
+          TAG="interpreter-${VERSION}"
+
+          # Check if release exists
+          RESP=$(curl -s -H "Authorization: token $TOKEN" \
+            "https://api.github.com/repos/$REPO/releases/tags/$TAG")
+          RELEASE_ID=$(echo "$RESP" | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))" 2>/dev/null || echo "")
+
+          if [ -z "$RELEASE_ID" ]; then
+            echo "Creating release $TAG..."
+            RESP=$(curl -s -X POST \
+              -H "Authorization: token $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/releases" \
+              -d "{
+                \"tag_name\": \"$TAG\",
+                \"name\": \"Mozhi Interpreter $VERSION\",
+                \"body\": \"Pre-built mozhi-fast binaries for mzpkg install -g\\n\\nInstall: mzpkg install -g interpreter-fast\",
+                \"draft\": false,
+                \"prerelease\": false
+              }")
+            RELEASE_ID=$(echo "$RESP" | python3 -c "import json,sys; print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
+            if [ -z "$RELEASE_ID" ]; then
+              echo "Failed to create release: $RESP"
+              exit 1
+            fi
+          fi
+
+          echo "Uploading binaries to release $RELEASE_ID..."
+          for f in release-assets/*; do
+            FNAME=$(basename "$f")
+            echo "  Uploading $FNAME..."
+            curl -s -X POST \
+              -H "Authorization: token $TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$f" \
+              "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$FNAME" \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(f'    ✓ {d.get(\"name\",\"?\")} ({d.get(\"size\",0)} bytes)')" 2>/dev/null || echo "    ✗ $FNAME failed"
+          done
+
+          echo ""
+          echo "✅ All binaries uploaded to pkgs-mz release: $TAG"
