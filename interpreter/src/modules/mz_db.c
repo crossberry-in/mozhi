@@ -51,6 +51,8 @@ Object* mz_db_module(void) {
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 typedef struct {
     sqlite3* handle;
@@ -429,21 +431,20 @@ static Object* db_connect(Object* args) {
         char errbuf[512];
         char* resolved = mz_fs_resolve(path, errbuf, sizeof(errbuf));
         if (!resolved) { free(path); return object_error_new(errbuf); }
-        /* ensure parent directory exists so first-run projects work */
+        /* ensure the parent directory exists so first-run projects work
+         * (e.g. data/ in a fresh checkout) */
         char parent[1024];
         snprintf(parent, sizeof(parent), "%s", resolved);
         char* slash = strrchr(parent, '/');
-        int parent_ok = 1;
         if (slash && slash != parent) {
             *slash = 0;
-            parent_ok = 1;   /* sqlite creates the file; parent must exist */
-            if (access(parent, W_OK) != 0) parent_ok = 0;
-        }
-        if (!parent_ok) {
-            char bad_path[512];
-            snprintf(bad_path, sizeof(bad_path), "%s", path);
-            free(resolved); free(path);
-            return mz_errorf("db.connect: parent directory of '%s' does not exist or is not writable", bad_path);
+            mkdir(parent, 0755);   /* no-op when it already exists */
+            if (access(parent, W_OK) != 0) {
+                char bad_path[512];
+                snprintf(bad_path, sizeof(bad_path), "%s", path);
+                free(resolved); free(path);
+                return mz_errorf("db.connect: parent directory of '%s' is not writable", bad_path);
+            }
         }
         snprintf(abs_path, sizeof(abs_path), "%s", resolved);
         free(resolved);
