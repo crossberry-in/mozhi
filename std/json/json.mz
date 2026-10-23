@@ -1,17 +1,27 @@
 # Mozhi Standard Library — JSON
-# JSON parsing and serialization (stub)
+#
+# Thin Mozhi wrapper over the native `json` module (implemented in the C
+# interpreter since v3.0). `import json` binds the native module directly;
+# this file exists for wildcard-style imports (import json_old) and as the
+# documented surface for std-based installs.
+
+import json_native from "mozhi-json"
 
 fn parse(text) {
-    # TODO: Implement JSON parser
-    return null
+    return json_native.parse(text)
 }
 
 fn stringify(value) {
-    # TODO: Implement JSON serializer
-    return ""
+    return json_native.stringify(value)
 }
 
 fn stringify_pretty(value, indent) {
-    # TODO: Implement pretty JSON serializer
-    return ""
+    if indent == null {
+        return json_native.stringify_pretty(value, 2)
+    }
+    return json_native.stringify_pretty(value, indent)
+}
+
+fn validate(text) {
+    return json_native.validate(text)
 }

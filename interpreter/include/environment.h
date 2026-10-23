@@ -13,10 +13,12 @@ typedef struct EnvEntry {
 typedef struct Environment {
     EnvEntry* entries;
     struct Environment* outer;
+    int loop_frame;   /* loop bodies assign through to enclosing scopes */
 } Environment;
 
 Environment* env_new(Environment* outer);
 void env_free(Environment* env);
+void env_set_loop_frame(Environment* env);
 int env_set(Environment* env, const char* name, Object* value);
 Object* env_get(Environment* env, const char* name);
 int env_update(Environment* env, const char* name, Object* value);

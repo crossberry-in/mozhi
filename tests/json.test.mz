@@ -1,0 +1,50 @@
+# Native JSON module unit tests
+import json
+
+# parse: all types
+assert_eq(json.parse("42"), 42, "int")
+assert_eq(json.parse("-3.5"), -3.5, "negative float")
+assert_eq(json.parse("\"hi\""), "hi", "string")
+assert_eq(json.parse("true"), true, "true")
+assert_eq(json.parse("false"), false, "false")
+assert_null(json.parse("null"), "null")
+assert_eq(json.parse("[]").len(), 0, "empty array")
+assert_eq(json.parse("{}").len(), 0, "empty object")
+assert_eq(json.parse("[1, 2, 3]").len(), 3, "array")
+assert_eq(json.parse("[1, 2, 3]")[2], 3, "array index")
+assert_eq(json.parse("{\"a\": 1}").a, 1, "object property")
+
+# nested
+let nested = json.parse("{\"list\": [1, {\"deep\": \"yes\"}], \"flag\": true}")
+assert_eq(nested.list[1].deep, "yes", "nested access")
+assert_eq(nested.flag, true, "nested flag")
+
+# escapes and unicode
+assert_eq(json.parse("\"a\\nb\""), "a\nb", "newline escape")
+assert_eq(json.parse("\"q\\\"q\""), "q\"q", "quote escape")
+assert_eq(json.parse("\"\\u0041\\u00e9\""), "Aé", "unicode escapes")
+assert_eq(json.parse("\"\\ud83d\\ude00\""), "😀", "surrogate pair")
+
+# stringify
+assert_eq(json.stringify(42), "42", "stringify int")
+assert_eq(json.stringify("x"), "\"x\"", "stringify string")
+assert_eq(json.stringify({ a: 1, b: "two" }), "{\"a\":1,\"b\":\"two\"}", "stringify object")
+assert_eq(json.stringify([1, [2, 3]]), "[1,[2,3]]", "stringify nested array")
+assert_eq(json.stringify(null), "null", "stringify null")
+assert_eq(json.stringify({ s: "quote\"back\\slash\nnl" }), "{\"s\":\"quote\\\"back\\\\slash\\nnl\"}", "stringify escapes")
+
+# pretty
+let pretty = json.stringify_pretty({ a: 1, b: [1, 2] }, 2)
+assert(pretty.contains("\n"), "pretty has newlines")
+assert(pretty.contains("  "), "pretty indents")
+
+# validate
+assert_eq(json.validate("{\"ok\": 1}").valid, true, "validate valid")
+assert_eq(json.validate("{\"bad\"}").valid, false, "validate invalid")
+assert_eq(json.validate("[1,]").valid, false, "validate trailing comma")
+assert_eq(json.validate("").valid, false, "validate empty")
+
+# malformed input raises errors with position
+assert_eq(json.validate("{oops").position > 0, true, "error position reported")
+
+echo("json.test.mz OK")

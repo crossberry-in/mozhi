@@ -93,6 +93,8 @@ static int is_digit(char c) {
 
 static MZTokenType lookup_keyword(const char* ident) {
     if (strcmp(ident, "const") == 0) return TOKEN_CONST;
+    /* `let` is an alias for `const` (matches mozhi-fast and the docs) */
+    if (strcmp(ident, "let") == 0) return TOKEN_CONST;
     if (strcmp(ident, "fn") == 0) return TOKEN_FN;
     if (strcmp(ident, "if") == 0) return TOKEN_IF;
     if (strcmp(ident, "else") == 0) return TOKEN_ELSE;

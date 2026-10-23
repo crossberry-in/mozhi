@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="tagline">{{ tagline }}</p>
+
+<section>
+    <h2>Add a note</h2>
+    <form id="note-form">
+        <input type="text" name="title" placeholder="Title" required>
+        <input type="text" name="body" placeholder="Body (optional)">
+        <button type="submit">Save</button>
+    </form>
+</section>
+
+<section>
+    <h2>Notes <span class="count">{{ note_count }}</span></h2>
+    {% if note_count == 0 %}
+        <p class="empty">No notes yet — add one above or POST to /api/notes.</p>
+    {% else %}
+        <ul class="notes">
+        {% for note in notes %}
+            <li>
+                <strong>{{ note.title }}</strong>
+                <small>{{ note.created_at }}</small>
+                <button class="delete" data-id="{{ note.id }}">x</button>
+            </li>
+        {% endfor %}
+        </ul>
+    {% endif %}
+</section>
+{% endblock %}

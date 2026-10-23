@@ -1,22 +1,32 @@
-# Mozhi Standard Library — HTTP
-# HTTP client (stub — implementation in Rust runtime)
+# Mozhi Standard Library — HTTP client
+#
+# Since v3.0 the interpreter ships a native `http` module (implemented with
+# POSIX sockets in C): `import http` binds it directly. This file provides
+# the same surface for older wildcard-style installs.
 
+import http_native from "mozhi-http"
+
+# http.get(url) -> { status, body, headers }
 fn get(url) {
-    # TODO: Implement HTTP GET via Rust runtime
-    return null
+    return http_native.get(url)
 }
 
+# http.post(url, body) -> { status, body, headers }
 fn post(url, body) {
-    # TODO: Implement HTTP POST
-    return null
+    return http_native.post(url, body)
 }
 
-fn put(url, body) {
-    # TODO: Implement HTTP PUT
-    return null
+# http.request({ method, url, headers, body }) -> { status, body, headers }
+fn request(options) {
+    return http_native.request(options)
 }
 
-fn delete(url) {
-    # TODO: Implement HTTP DELETE
-    return null
+# Convenience: parse a JSON response body
+fn get_json(url) {
+    let resp = http_native.get(url)
+    if resp.status != 200 {
+        return null
+    }
+    import json
+    return json.parse(resp.body)
 }

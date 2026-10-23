@@ -6,7 +6,12 @@ Environment* env_new(Environment* outer) {
     Environment* env = malloc(sizeof(Environment));
     env->entries = NULL;
     env->outer = outer;
+    env->loop_frame = 0;
     return env;
+}
+
+void env_set_loop_frame(Environment* env) {
+    if (env) env->loop_frame = 1;
 }
 
 void env_free(Environment* env) {
@@ -74,6 +79,24 @@ int env_assign(Environment* env, const char* name, Object* value) {
             return 1;
         }
         entry = entry->next;
+    }
+    /* Loop frames (for / for-in bodies) assign through to enclosing scopes
+     * so accumulator patterns like `total = total + n` work as expected. */
+    if (env->loop_frame) {
+        Environment* outer = env->outer;
+        while (outer) {
+            EnvEntry* o = outer->entries;
+            while (o) {
+                if (strcmp(o->name, name) == 0) {
+                    object_free(o->value);
+                    o->value = value;
+                    return 1;
+                }
+                o = o->next;
+            }
+            if (!outer->loop_frame) break;   /* stop at function boundary */
+            outer = outer->outer;
+        }
     }
     /* Otherwise create a NEW local in the current frame. This keeps function
      * locals isolated from the caller's scope (a function's `i = 0` must not

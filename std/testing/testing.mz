@@ -1,61 +1,24 @@
 # Mozhi Standard Library — Testing
-# Testing framework
-
-fn assert_eq(actual, expected, message) {
-    if actual != expected {
-        echo("FAIL: ", message)
-        echo("  Expected: ", expected)
-        echo("  Actual:   ", actual)
-        return 1
-    }
-    echo("PASS: ", message)
-    return 0
-}
-
-fn assert_ne(actual, expected, message) {
-    if actual == expected {
-        echo("FAIL: ", message)
-        echo("  Expected: not ", expected)
-        echo("  Actual:   ", actual)
-        return 1
-    }
-    echo("PASS: ", message)
-    return 0
-}
-
-fn assert_true(value, message) {
-    if value != true {
-        echo("FAIL: ", message)
-        return 1
-    }
-    echo("PASS: ", message)
-    return 0
-}
-
-fn assert_false(value, message) {
-    if value != false {
-        echo("FAIL: ", message)
-        return 1
-    }
-    echo("PASS: ", message)
-    return 0
-}
-
-fn run_tests(tests) {
-    passed = 0
-    failed = 0
-    for test in tests {
-        result = test()
-        if result == 0 {
-            passed += 1
-        } else {
-            failed += 1
-        }
-    }
-    echo("")
-    echo("=== Test Results ===")
-    echo("Passed: ", passed)
-    echo("Failed: ", failed)
-    echo("Total:  ", passed + failed)
-    return failed
-}
+#
+# Since v3.0 assertions are NATIVE builtins (implemented in the interpreter,
+# always available — no import needed). On failure they abort the running
+# script with a runtime error, which makes `mozhi test` report the file as
+# FAILED. On success they return null.
+#
+#   assert(cond[, message])          truthy check
+#   assert_eq(actual, expected[, message])
+#   assert_ne(a, b[, message])
+#   assert_null(value[, message])
+#
+# Example test file (tests/app.test.mz, run with `mozhi test`):
+#
+#   import json
+#   import math
+#
+#   assert_eq(json.parse("[1,2,3]").len(), 3, "json arrays")
+#   assert_eq(math.round(3.14159, 2), 3.14, "round precision")
+#   assert_null(json.parse("null"), "null roundtrip")
+#
+# This file intentionally defines no functions: the native builtins take
+# precedence over user-defined names of the same kind, so a re-export here
+# would be dead code. See docs/TESTING.md for the full guide.

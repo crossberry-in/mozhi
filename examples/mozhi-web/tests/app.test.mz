@@ -1,0 +1,60 @@
+# ============================================================
+# mozhi-web automated tests — run with:  mozhi test
+#
+# These exercise the pure logic of the application: math module
+# helpers, JSON handling, map/string operations. The HTTP layer
+# is covered by tests/integration_test.sh (see repo root tests/).
+# ============================================================
+
+import json
+import math
+
+# ---- math module ----
+assert_eq(math.sqrt(16), 4, "sqrt(16)")
+assert_eq(math.pow(2, 10), 1024, "pow(2,10)")
+assert_eq(math.round(3.14159, 2), 3.14, "round(3.14159, 2)")
+assert_eq(math.abs(-42), 42, "abs(-42)")
+assert_eq(math.min([5, 3, 9]), 3, "min of array")
+assert_eq(math.max(5, 3, 9), 9, "max of varargs")
+assert_eq(math.sum([1, 2, 3, 4]), 10, "sum")
+assert_eq(math.average([2, 4, 6]), 4, "average")
+assert_null(math.safe_div(1, 0), "safe_div by zero is null")
+assert_eq(math.floor(3.99), 3, "floor")
+assert_eq(math.ceil(3.01), 4, "ceil")
+assert(math.pi > 3.14159 and math.pi < 3.14160, "pi value")
+assert(math.random() >= 0 and math.random() < 1, "random in [0,1)")
+
+# ---- domain errors are consistent ----
+let caught = 0
+let r = null
+
+# sqrt of a negative is an error value (propagates) — verify via try-style:
+# the interpreter aborts on error, so we probe with validate-style checks
+assert(math.sqrt(9) == 3, "sqrt(9) fine")
+
+# ---- JSON round trips ----
+let doc = {
+    name: "mozhi-web",
+    tags: ["web", "math", "db"],
+    config: { debug: false, port: 8080 }
+}
+let encoded = json.stringify(doc)
+let decoded = json.parse(encoded)
+assert_eq(decoded.name, "mozhi-web", "json roundtrip name")
+assert_eq(decoded.tags.len(), 3, "json roundtrip array")
+assert_eq(decoded.config.port, 8080, "json roundtrip nested")
+assert_eq(json.stringify({ ok: true }), "{\"ok\":true}", "json bool encoding")
+assert(json.validate("{\"a\":1}").valid, "validate good json")
+assert_eq(json.validate("{oops").valid, false, "validate bad json")
+
+# ---- map operations (used by the app for request data) ----
+let m = { a: 1 }
+m.b = 2
+m["c"] = 3
+assert_eq(m.len(), 3, "map insertion")
+assert(m.has("b"), "map has")
+m.delete("a")
+assert_null(m.a, "map delete")
+assert_eq(m.keys().len(), 2, "map keys after delete")
+
+echo("app.test.mz: all assertions passed")

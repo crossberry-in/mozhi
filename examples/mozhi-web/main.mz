@@ -1,0 +1,236 @@
+# ============================================================
+# Mozhi Web — full-stack example application (main.mz)
+#
+# Demonstrates every native server-side capability of Mozhi:
+#   - HTTP server with routing, params, and middleware
+#   - HTML template rendering with auto-escaping
+#   - JSON APIs with request validation
+#   - the math module
+#   - sandboxed filesystem access
+#   - SQLite storage with migrations and parameterized queries
+#
+# All business logic below runs inside the Mozhi interpreter.
+# No PHP, Python, or external language bridges are involved.
+# ============================================================
+
+import web
+import json
+import math
+import db
+import fs
+
+# ------------------------------------------------------------
+# Application setup
+# ------------------------------------------------------------
+
+let app = web.create({
+    read_timeout: 15,
+    body_limit: 1048576,
+    log: true
+})
+
+app.static("public")
+app.views("views")
+
+# ------------------------------------------------------------
+# Database: SQLite with a tracked migration
+# ------------------------------------------------------------
+
+let conn = db.connect({
+    driver: "sqlite",
+    path: "data/app.db"
+})
+
+let applied = conn.migrate([
+    {
+        name: "001_create_notes",
+        sql: "CREATE TABLE IF NOT EXISTS notes ("
+             + " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+             + " title TEXT NOT NULL,"
+             + " body  TEXT NOT NULL DEFAULT '',"
+             + " created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+             + ")"
+    }
+])
+for name in applied {
+    echo("migration applied: " + name)
+}
+
+# ------------------------------------------------------------
+# Middleware
+# ------------------------------------------------------------
+
+# Security headers on every response
+app.use(fn(req, res, next) {
+    res.header("X-Content-Type-Options", "nosniff")
+    res.header("X-Frame-Options", "DENY")
+    next()
+})
+
+# ------------------------------------------------------------
+# Routes: HTML
+# ------------------------------------------------------------
+
+app.get("/", fn(req, res) {
+    let notes = conn.query("SELECT id, title, created_at FROM notes ORDER BY id DESC LIMIT 20")
+    return res.render("index.html", {
+        title: "Mozhi Web",
+        tagline: "One language. Full-stack development.",
+        notes: notes,
+        note_count: notes.len()
+    })
+})
+
+# ------------------------------------------------------------
+# Routes: JSON API
+# ------------------------------------------------------------
+
+app.get("/api/health", fn(req, res) {
+    return res.json({
+        status: "ok",
+        language: "Mozhi",
+        version: "3.0.0",
+        time: time()
+    })
+})
+
+# Mathematical calculation endpoint — uses the native math module.
+# POST { "op": "add|sub|mul|div|pow|sqrt", "a": number, "b": number }
+app.post("/api/calculate", fn(req, res) {
+    let data = req.json()
+
+    # request-body validation
+    if data.op == null {
+        res.status(400)
+        return res.json({ error: "missing field 'op'" })
+    }
+    if data.a == null {
+        res.status(400)
+        return res.json({ error: "missing field 'a'" })
+    }
+
+    let result = null
+    if data.op == "add" {
+        if data.b == null {
+            res.status(400)
+            return res.json({ error: "missing field 'b'" })
+        }
+        result = data.a + data.b
+    } else if data.op == "sub" {
+        result = data.a - data.b
+    } else if data.op == "mul" {
+        result = data.a * data.b
+    } else if data.op == "div" {
+        if data.b == null or data.b == 0 {
+            res.status(422)
+            return res.json({ error: "division by zero" })
+        }
+        result = data.a / data.b
+    } else if data.op == "pow" {
+        result = math.pow(data.a, data.b)
+    } else if data.op == "sqrt" {
+        result = math.sqrt(data.a)
+    } else {
+        res.status(422)
+        return res.json({ error: "unknown op '" + data.op + "'" })
+    }
+
+    return res.json({
+        op: data.op,
+        result: result
+    })
+})
+
+# Notes API backed by SQLite — always parameterized, never interpolated.
+app.get("/api/notes", fn(req, res) {
+    let notes = conn.query("SELECT id, title, body, created_at FROM notes ORDER BY id DESC")
+    return res.json({ notes: notes, count: notes.len() })
+})
+
+app.post("/api/notes", fn(req, res) {
+    let data = req.json()
+
+    if data.title == null or data.title == "" {
+        res.status(422)
+        return res.json({ error: "field 'title' is required" })
+    }
+    if (data.title + "").len() > 200 {
+        res.status(422)
+        return res.json({ error: "field 'title' is too long (max 200)" })
+    }
+    let body_text = ""
+    if data.body != null {
+        body_text = data.body + ""
+    }
+
+    let info = conn.exec(
+        "INSERT INTO notes (title, body) VALUES (?, ?)",
+        [data.title, body_text]
+    )
+
+    let created = conn.query("SELECT id, title, body, created_at FROM notes WHERE id = ?",
+                             [info.last_insert_id])
+    res.status(201)
+    return res.json({ note: created[0] })
+})
+
+app.delete("/api/notes/:id", fn(req, res) {
+    let info = conn.exec("DELETE FROM notes WHERE id = ?", [req.param("id")])
+    if info.affected_rows == 0 {
+        res.status(404)
+        return res.json({ error: "note not found" })
+    }
+    return res.json({ deleted: req.param("id") })
+})
+
+# Filesystem demo: list files in the sandboxed data/ directory only.
+app.get("/api/files", fn(req, res) {
+    if not fs.exists("data") {
+        return res.json({ files: [] })
+    }
+    let entries = fs.list("data")
+    return res.json({ files: entries })
+})
+
+# ------------------------------------------------------------
+# Error handlers
+# ------------------------------------------------------------
+
+app.not_found(fn(req, res) {
+    res.status(404)
+    if req.path.starts_with("/api/") {
+        return res.json({ error: "not found", path: req.path })
+    }
+    return res.render("404.html", { title: "Not Found", path: req.path })
+})
+
+app.error(fn(req, res, err) {
+    # The error detail is logged server-side; clients get a generic page.
+    echo("500 on " + req.method + " " + req.path + ": " + err)
+    res.status(500)
+    if req.path.starts_with("/api/") {
+        return res.json({ error: "internal server error" })
+    }
+    return res.html("<h1>500 — Internal Server Error</h1>")
+})
+
+# ------------------------------------------------------------
+# Start server (host/port come from mozhi.toml via the CLI,
+# overridable with MOZHI_HOST / MOZHI_PORT environment vars)
+# ------------------------------------------------------------
+
+let host = env("MOZHI_HOST")
+let port = env("MOZHI_PORT")
+if host == null {
+    host = "127.0.0.1"
+}
+if port == null {
+    port = 8080
+}
+
+echo("mozhi-web: starting on " + host + ":" + port)
+app.listen(host, int(port))
+
+# Reaching this line means the server stopped gracefully (Ctrl-C or reload).
+conn.close()
+echo("mozhi-web: stopped")

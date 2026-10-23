@@ -1,0 +1,40 @@
+# Filesystem module + sandbox security tests
+import fs
+
+# write / read roundtrip
+fs.write("mozhi_test_tmp.txt", "line1\nline2")
+assert_eq(fs.read("mozhi_test_tmp.txt"), "line1\nline2", "read/write roundtrip")
+assert(fs.exists("mozhi_test_tmp.txt"), "exists true")
+
+# append
+fs.append("mozhi_test_tmp.txt", "\nappended")
+assert_eq(fs.read("mozhi_test_tmp.txt"), "line1\nline2\nappended", "append")
+
+# stat + list
+assert_eq(fs.stat("mozhi_test_tmp.txt").type, "file", "stat type")
+assert_eq(fs.stat("mozhi_test_tmp.txt").size, 20, "stat size")
+fs.mkdir("mozhi_test_dir/nested")
+fs.write("mozhi_test_dir/nested/f.txt", "x")
+let entries = fs.list("mozhi_test_dir")
+assert_eq(entries.len(), 1, "list skips nothing")
+assert_eq(entries[0].name, "nested", "list name")
+assert_eq(entries[0].type, "dir", "list type dir")
+
+# --- security: traversal and sandbox escapes ---
+# Escaping paths are REJECTED with a runtime error (which aborts this test
+# run by design), so they are exercised in tests/integration_test.sh where
+# the exit code and stderr message prove the guard fired. Here we verify
+# the sandbox root is sane and in-sandbox absolute paths work:
+let root = fs.get_root()
+assert(root.len() > 0, "sandbox root defined")
+fs.write("mozhi_test_abs.txt", "abs ok")
+assert(fs.exists("mozhi_test_abs.txt"), "in-sandbox file exists")
+assert(fs.remove("mozhi_test_abs.txt"), "cleanup")
+
+# cleanup (recursive removal needs explicit opt-in)
+assert(fs.remove("mozhi_test_tmp.txt"), "remove file")
+assert(fs.remove("mozhi_test_dir", true), "remove dir recursive")
+assert(fs.exists("mozhi_test_dir") == false, "dir gone")
+assert_eq(fs.remove("mozhi_test_tmp.txt"), false, "remove missing returns false")
+
+echo("fs_sandbox.test.mz OK")

@@ -1,88 +1,954 @@
+/*
+ * main.c — Mozhi CLI.
+ *
+ * Commands:
+ *   mozhi                      interactive REPL
+ *   mozhi <file.mz>            run a script
+ *   mozhi run <file.mz>        run a script
+ *   mozhi new <name> [--template web|minimal]
+ *                              scaffold a new project
+ *   mozhi dev                  run the project from mozhi.toml with
+ *                              auto-reload on source/template changes
+ *   mozhi serve [--host H] [--port P]
+ *                              run the project without auto-reload;
+ *                              overrides mozhi.toml [server]
+ *   mozhi test [dir]           run *.test.mz files, report pass/fail
+ *   mozhi fmt [path]           re-indent .mz files (string/comment aware)
+ *   mozhi lint [path]          parse checks + basic warnings
+ *   mozhi build [--release]    verify imports and emit dist/ bundle
+ *   mozhi version | help
+ */
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "interpreter.h"
+#include "parser.h"
+#include "lexer.h"
+#include "token.h"
+#include "mz_config.h"
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <errno.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <limits.h>
+#include <time.h>
+#include <sys/wait.h>
+#include <sys/wait.h>
 
 #define MAX_LINE 4096
+
+/* ================= helpers ================= */
+
+static char* read_file_content(const char* path, long* out_size) {
+    FILE* file = fopen(path, "rb");
+    if (!file) return NULL;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    char* buffer = malloc((size_t)size + 1);
+    size_t rd = fread(buffer, 1, (size_t)size, file);
+    buffer[rd] = 0;
+    fclose(file);
+    if (out_size) *out_size = (long)rd;
+    return buffer;
+}
+
+static int path_is_dir(const char* p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int path_exists(const char* p) {
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+static void ensure_dir(const char* path) {
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    if (len && tmp[len - 1] == '/') tmp[len - 1] = 0;
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static int run_file(const char* path, int quiet_result) {
+    char* source = read_file_content(path, NULL);
+    if (!source) {
+        fprintf(stderr, "Cannot open file: %s\n", path);
+        return 1;
+    }
+    Interpreter* interp = interpreter_new();
+    Object* result = interpreter_run(interp, source);
+    int had_error = 0;
+
+    if (result->type == OBJ_ERROR) {
+        fprintf(stderr, "Error: %s\n", result->as.error.message);
+        had_error = 1;
+    } else if (!quiet_result) {
+        switch (result->type) {
+            case OBJ_INT: printf("%d\n", result->as.int_val); break;
+            case OBJ_FLOAT: printf("%g\n", result->as.float_val); break;
+            case OBJ_STRING: printf("%s\n", result->as.string_val); break;
+            case OBJ_BOOLEAN: printf("%s\n", result->as.bool_val ? "true" : "false"); break;
+            default: break;
+        }
+    }
+
+    if (result->type != OBJ_ARRAY && result->type != OBJ_MAP &&
+        result->type != OBJ_NATIVE && result->type != OBJ_MODULE) {
+        object_free(result);
+    }
+    interpreter_free(interp);
+    free(source);
+    return had_error;
+}
+
+/* ================= REPL ================= */
 
 static void repl(void) {
     Interpreter* interp = interpreter_new();
     char line[MAX_LINE];
-    
-    printf("Mozhi v2.0 (C++/ASM/Rust Implementation)\n");
+
+    printf("Mozhi v3.0 REPL (native modules: math, json, web, http, fs, db, template)\n");
     printf("Type 'exit' to quit\n\n");
-    
+
     while (1) {
         printf(">> ");
+        fflush(stdout);
         if (!fgets(line, sizeof(line), stdin)) break;
-        
+
         line[strcspn(line, "\n")] = 0;
-        
-        if (strcmp(line, "exit") == 0 || strcmp(line, "quit") == 0) {
-            break;
-        }
-        
+
+        if (strcmp(line, "exit") == 0 || strcmp(line, "quit") == 0) break;
         if (strlen(line) == 0) continue;
-        
+
         Object* result = interpreter_run(interp, line);
-        
-        switch (result->type) {
-            case OBJ_INT:
-                printf("%d\n", result->as.int_val);
-                break;
-            case OBJ_FLOAT:
-                printf("%g\n", result->as.float_val);
-                break;
-            case OBJ_STRING:
+
+        if (result->type != OBJ_NULL) {
+            char* s = object_to_display_string(result);
+            if (result->type == OBJ_STRING) {
                 printf("\"%s\"\n", result->as.string_val);
-                break;
-            case OBJ_BOOLEAN:
-                printf("%s\n", result->as.bool_val ? "true" : "false");
-                break;
-            case OBJ_NULL:
-                printf("null\n");
-                break;
-            case OBJ_ERROR:
+            } else if (result->type == OBJ_ERROR) {
                 fprintf(stderr, "Error: %s\n", result->as.error.message);
-                break;
-            case OBJ_FUNCTION:
-                printf("<function>\n");
-                break;
-            case OBJ_ARRAY:
-                printf("<array>\n");
-                break;
-            default:
-                printf("<object>\n");
-                break;
+            } else {
+                printf("%s\n", s);
+            }
+            free(s);
         }
-        
-        /* Don't free result if it's a shared array reference (still owned by env). */
-        if (result->type != OBJ_ARRAY) {
+
+        if (result->type != OBJ_ARRAY && result->type != OBJ_MAP &&
+            result->type != OBJ_NATIVE && result->type != OBJ_MODULE) {
             object_free(result);
         }
     }
-    
+
     interpreter_free(interp);
     printf("\n");
 }
 
-static char* read_file(const char* path) {
-    FILE* file = fopen(path, "rb");
-    if (!file) {
-        fprintf(stderr, "Cannot open file: %s\n", path);
-        return NULL;
+/* ================= mozhi new ================= */
+
+static const char* SCAFFOLD_MAIN =
+    "import web\n"
+    "import json\n"
+    "import math\n"
+    "\n"
+    "let app = web.create()\n"
+    "\n"
+    "# request logging middleware\n"
+    "app.use(fn(req, res, next) {\n"
+    "    next()\n"
+    "})\n"
+    "\n"
+    "app.get(\"/\", fn(req, res) {\n"
+    "    return res.render(\"index.html\", {\n"
+    "        title: \"Mozhi Web\",\n"
+    "        message: \"One language. Full-stack development.\"\n"
+    "    })\n"
+    "})\n"
+    "\n"
+    "app.get(\"/api/health\", fn(req, res) {\n"
+    "    return res.json({ status: \"ok\", language: \"Mozhi\" })\n"
+    "})\n"
+    "\n"
+    "app.post(\"/api/calculate\", fn(req, res) {\n"
+    "    let data = req.json()\n"
+    "    if data.a == null or data.b == null {\n"
+    "        res.status(400)\n"
+    "        return res.json({ error: \"expected JSON body with a and b\" })\n"
+    "    }\n"
+    "    return res.json({ result: data.a + data.b })\n"
+    "})\n"
+    "\n"
+    "let host = env(\"MOZHI_HOST\")\n"
+    "let port = env(\"MOZHI_PORT\")\n"
+    "if host == null { host = \"127.0.0.1\" }\n"
+    "if port == null { port = 8080 }\n"
+    "app.listen(host, int(port))\n";
+
+static const char* SCAFFOLD_TOML =
+    "[project]\n"
+    "name = \"%s\"\n"
+    "version = \"0.1.0\"\n"
+    "entry = \"main.mz\"\n"
+    "\n"
+    "[server]\n"
+    "host = \"127.0.0.1\"\n"
+    "port = 8080\n"
+    "\n"
+    "[paths]\n"
+    "public = \"public\"\n"
+    "views = \"views\"\n"
+    "data = \"data\"\n";
+
+static const char* SCAFFOLD_INDEX =
+    "<!DOCTYPE html>\n"
+    "<html lang=\"en\">\n"
+    "<head>\n"
+    "    <meta charset=\"UTF-8\">\n"
+    "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    "    <title>{{ title }}</title>\n"
+    "    <link rel=\"stylesheet\" href=\"/style.css\">\n"
+    "</head>\n"
+    "<body>\n"
+    "    <h1>{{ title }}</h1>\n"
+    "    <p>{{ message }}</p>\n"
+    "</body>\n"
+    "</html>\n";
+
+static const char* SCAFFOLD_CSS =
+    "body {\n"
+    "    font-family: system-ui, sans-serif;\n"
+    "    max-width: 42rem;\n"
+    "    margin: 4rem auto;\n"
+    "    padding: 0 1rem;\n"
+    "    color: #1a1a2e;\n"
+    "}\n"
+    "h1 { color: #16537e; }\n";
+
+static const char* SCAFFOLD_TEST =
+    "import json\n"
+    "import math\n"
+    "\n"
+    "# Run with: mozhi test\n"
+    "assert_eq(math.sqrt(16), 4, \"sqrt 16\")\n"
+    "assert_eq(json.parse(\"[1,2,3]\").len(), 3, \"json array\")\n";
+
+static void write_text_file(const char* path, const char* content) {
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "mozhi new: cannot write %s: %s\n", path, strerror(errno));
+        return;
     }
-    
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    
-    char* buffer = malloc(size + 1);
-    fread(buffer, 1, size, file);
-    buffer[size] = 0;
-    fclose(file);
-    
-    return buffer;
+    fwrite(content, 1, strlen(content), f);
+    fclose(f);
+}
+
+static int cmd_new(int argc, char** argv) {
+    if (argc < 1) {
+        fprintf(stderr, "usage: mozhi new <name> [--template web|minimal]\n");
+        return 1;
+    }
+    const char* name = argv[0];
+    int template_web = 1;   /* default template */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--template") == 0 && i + 1 < argc) {
+            i++;
+            if (strcmp(argv[i], "minimal") == 0) template_web = 0;
+            else if (strcmp(argv[i], "web") == 0) template_web = 1;
+            else {
+                fprintf(stderr, "mozhi new: unknown template '%s' (use web or minimal)\n", argv[i]);
+                return 1;
+            }
+        }
+    }
+    if (path_exists(name)) {
+        fprintf(stderr, "mozhi new: '%s' already exists\n", name);
+        return 1;
+    }
+
+    ensure_dir(name);
+    if (template_web) {
+        char p[PATH_MAX];
+        snprintf(p, sizeof(p), "%s/views", name); ensure_dir(p);
+        snprintf(p, sizeof(p), "%s/public", name); ensure_dir(p);
+        snprintf(p, sizeof(p), "%s/data", name); ensure_dir(p);
+        snprintf(p, sizeof(p), "%s/tests", name); ensure_dir(p);
+
+        char toml[1024];
+        snprintf(toml, sizeof(toml), SCAFFOLD_TOML, name);
+
+        snprintf(p, sizeof(p), "%s/main.mz", name); write_text_file(p, SCAFFOLD_MAIN);
+        snprintf(p, sizeof(p), "%s/mozhi.toml", name); write_text_file(p, toml);
+        snprintf(p, sizeof(p), "%s/views/index.html", name); write_text_file(p, SCAFFOLD_INDEX);
+        snprintf(p, sizeof(p), "%s/public/style.css", name); write_text_file(p, SCAFFOLD_CSS);
+        snprintf(p, sizeof(p), "%s/tests/app.test.mz", name); write_text_file(p, SCAFFOLD_TEST);
+    } else {
+        char p[PATH_MAX];
+        char toml[1024];
+        snprintf(toml, sizeof(toml), SCAFFOLD_TOML, name);
+        snprintf(p, sizeof(p), "%s/main.mz", name);
+        write_text_file(p, "echo(\"hello from Mozhi\")\n");
+        snprintf(p, sizeof(p), "%s/mozhi.toml", name);
+        write_text_file(p, toml);
+    }
+
+    printf("Created %s (%s template)\n", name, template_web ? "web" : "minimal");
+    printf("Next steps:\n  cd %s\n  mozhi dev\n", name);
+    return 0;
+}
+
+/* ================= mozhi test ================= */
+
+static int collect_test_files(const char* dir, char files[][PATH_MAX], int max) {
+    DIR* d = opendir(dir);
+    if (!d) return 0;
+    struct dirent* e;
+    int n = 0;
+    while ((e = readdir(d)) != NULL && n < max) {
+        size_t len = strlen(e->d_name);
+        if (len > 8 && strcmp(e->d_name + len - 8, ".test.mz") == 0) {
+            snprintf(files[n], PATH_MAX, "%s/%s", dir, e->d_name);
+            n++;
+        }
+    }
+    closedir(d);
+    /* sort for stable output */
+    for (int i = 0; i < n - 1; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (strcmp(files[i], files[j]) > 0) {
+                char tmp[PATH_MAX];
+                snprintf(tmp, sizeof(tmp), "%s", files[i]);
+                snprintf(files[i], PATH_MAX, "%s", files[j]);
+                snprintf(files[j], PATH_MAX, "%s", tmp);
+            }
+        }
+    }
+    return n;
+}
+
+static int cmd_test(int argc, char** argv) {
+    const char* dir = argc >= 1 ? argv[0] : "tests";
+    if (!path_is_dir(dir)) {
+        /* single test file */
+        if (path_exists(dir)) {
+            return run_file(dir, 1);
+        }
+        fprintf(stderr, "mozhi test: no test directory '%s'\n", dir);
+        return 1;
+    }
+
+    char files[256][PATH_MAX];
+    int count = collect_test_files(dir, files, 256);
+    if (count == 0) {
+        printf("No *.test.mz files in %s\n", dir);
+        return 0;
+    }
+
+    int passed = 0, failed = 0;
+    printf("Running %d test file(s) from %s\n", count, dir);
+    for (int i = 0; i < count; i++) {
+        printf("  %-40s ", files[i]);
+        fflush(stdout);
+        /* run in-process but with a fresh interpreter each time */
+        pid_t pid = fork();
+        if (pid == 0) {
+            freopen("/dev/null", "w", stdout);   /* silence test output */
+            _exit(run_file(files[i], 1));
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            printf("PASS\n");
+            passed++;
+        } else {
+            printf("FAIL\n");
+            failed++;
+        }
+    }
+    printf("\n%d passed, %d failed\n", passed, failed);
+    return failed > 0 ? 1 : 0;
+}
+
+/* ================= mozhi fmt ================= */
+
+static int fmt_source(const char* src, char** out) {
+    size_t cap = strlen(src) * 2 + 64;
+    char* buf = malloc(cap);
+    size_t n = 0;
+    int indent = 0;
+    int i = 0;
+    int in_string = 0, in_line_comment = 0, in_block_comment = 0;
+    int at_line_start = 1;
+    int pending_indent = 0;
+
+    #define EMIT(c) do { \
+        if (n + 2 >= cap) { cap *= 2; buf = realloc(buf, cap); } \
+        buf[n++] = (char)(c); \
+    } while (0)
+
+    while (src[i]) {
+        char c = src[i];
+        if (in_line_comment) {
+            EMIT(c);
+            if (c == '\n') { in_line_comment = 0; at_line_start = 1; }
+            i++;
+            continue;
+        }
+        if (in_block_comment) {
+            EMIT(c);
+            if (c == '*' && src[i + 1] == '/') {
+                EMIT('/');
+                i += 2;
+                in_block_comment = 0;
+                continue;
+            }
+            if (c == '\n') at_line_start = 1;
+            i++;
+            continue;
+        }
+        if (in_string) {
+            EMIT(c);
+            if (c == '\\' && src[i + 1]) { EMIT(src[i + 1]); i += 2; continue; }
+            if (c == '"') in_string = 0;
+            i++;
+            continue;
+        }
+        if (c == '"') {
+            /* start of line: apply indentation first */
+            if (at_line_start) {
+                for (int t = 0; t < pending_indent; t++) { EMIT(' '); EMIT(' '); }
+                pending_indent = indent;
+                at_line_start = 0;
+            }
+            in_string = 1;
+            EMIT(c);
+            i++;
+            continue;
+        }
+        if (c == '#' || (c == '/' && src[i + 1] == '/')) {
+            if (at_line_start) {
+                for (int t = 0; t < pending_indent; t++) { EMIT(' '); EMIT(' '); }
+                pending_indent = indent;
+                at_line_start = 0;
+            }
+            in_line_comment = 1;
+            EMIT(c);
+            i++;
+            continue;
+        }
+        if (c == '/' && src[i + 1] == '*') {
+            if (at_line_start) {
+                for (int t = 0; t < pending_indent; t++) { EMIT(' '); EMIT(' '); }
+                pending_indent = indent;
+                at_line_start = 0;
+            }
+            in_block_comment = 1;
+            EMIT(c); EMIT('*');
+            i += 2;
+            continue;
+        }
+        if (c == '{') {
+            if (at_line_start) {
+                for (int t = 0; t < pending_indent; t++) { EMIT(' '); EMIT(' '); }
+                at_line_start = 0;
+            }
+            EMIT(c);
+            indent++;
+            pending_indent = indent;
+            i++;
+            continue;
+        }
+        if (c == '}') {
+            indent--;
+            if (indent < 0) indent = 0;
+            pending_indent = indent;
+            if (!at_line_start) {
+                /* trim trailing spaces on this line */
+                while (n > 0 && buf[n - 1] == ' ') n--;
+                EMIT('\n');
+                at_line_start = 1;
+            }
+            for (int t = 0; t < indent; t++) { EMIT(' '); EMIT(' '); }
+            EMIT(c);
+            i++;
+            continue;
+        }
+        if (c == '\n') {
+            /* trim trailing spaces */
+            while (n > 0 && buf[n - 1] == ' ') n--;
+            EMIT(c);
+            at_line_start = 1;
+            i++;
+            continue;
+        }
+        if (at_line_start && c == ' ') {
+            /* skip original leading whitespace */
+            i++;
+            continue;
+        }
+        if (at_line_start) {
+            for (int t = 0; t < pending_indent; t++) { EMIT(' '); EMIT(' '); }
+            pending_indent = indent;
+            at_line_start = 0;
+        }
+        EMIT(c);
+        i++;
+    }
+    /* ensure trailing newline */
+    while (n > 0 && buf[n - 1] == ' ') n--;
+    if (n > 0 && buf[n - 1] != '\n') EMIT('\n');
+    buf[n] = 0;
+    #undef EMIT
+    *out = buf;
+    return 0;
+}
+
+static int cmd_fmt(int argc, char** argv) {
+    const char* path = argc >= 1 ? argv[0] : ".";
+    char files[512][PATH_MAX];
+    int count = 0;
+
+    if (path_is_dir(path)) {
+        DIR* d = opendir(path);
+        if (!d) { fprintf(stderr, "mozhi fmt: cannot open %s\n", path); return 1; }
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL && count < 512) {
+            size_t len = strlen(e->d_name);
+            if (len > 3 && strcmp(e->d_name + len - 3, ".mz") == 0) {
+                snprintf(files[count], PATH_MAX, "%s/%s", path, e->d_name);
+                count++;
+            }
+        }
+        closedir(d);
+    } else {
+        snprintf(files[count++], PATH_MAX, "%s", path);
+    }
+
+    int changed = 0;
+    for (int i = 0; i < count; i++) {
+        long size = 0;
+        char* src = read_file_content(files[i], &size);
+        if (!src) { fprintf(stderr, "mozhi fmt: cannot read %s\n", files[i]); continue; }
+        char* formatted = NULL;
+        fmt_source(src, &formatted);
+        long flen = (long)strlen(formatted);
+        if (flen != size || memcmp(src, formatted, (size_t)size) != 0) {
+            FILE* f = fopen(files[i], "wb");
+            if (f) {
+                fwrite(formatted, 1, (size_t)flen, f);
+                fclose(f);
+                printf("formatted %s\n", files[i]);
+                changed++;
+            }
+        }
+        free(src);
+        free(formatted);
+    }
+    printf("%d file(s) formatted\n", changed);
+    return 0;
+}
+
+/* ================= mozhi lint ================= */
+
+static void lint_tokens(const char* path, const char* src, int* warnings) {
+    /* token-level checks: assignment inside if-condition */
+    Lexer* lex = lexer_new(src);
+    Token* prev_if = NULL;
+    int depth = 0;
+    Token* tok;
+    while ((tok = lexer_next_token(lex))->type != TOKEN_EOF) {
+        if (tok->type == TOKEN_IF) prev_if = tok;
+        else if (tok->type == TOKEN_LBRACE) { depth++; prev_if = NULL; }
+        else if (tok->type == TOKEN_RBRACE) depth--;
+        else if (tok->type == TOKEN_ASSIGN && prev_if) {
+            printf("%s:%d: warning: assignment '=' inside if condition (use '==' to compare)\n",
+                   path, tok->line);
+            (*warnings)++;
+            prev_if = NULL;
+        }
+    }
+    lexer_free(lex);
+}
+
+static int cmd_lint(int argc, char** argv) {
+    const char* path = argc >= 1 ? argv[0] : ".";
+    char files[512][PATH_MAX];
+    int count = 0;
+
+    if (path_is_dir(path)) {
+        DIR* d = opendir(path);
+        if (!d) { fprintf(stderr, "mozhi lint: cannot open %s\n", path); return 1; }
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL && count < 512) {
+            size_t len = strlen(e->d_name);
+            if (len > 3 && strcmp(e->d_name + len - 3, ".mz") == 0) {
+                snprintf(files[count], PATH_MAX, "%s/%s", path, e->d_name);
+                count++;
+            }
+        }
+        closedir(d);
+    } else {
+        snprintf(files[count++], PATH_MAX, "%s", path);
+    }
+
+    int problems = 0, warnings = 0;
+    for (int i = 0; i < count; i++) {
+        long size = 0;
+        char* src = read_file_content(files[i], &size);
+        if (!src) { fprintf(stderr, "mozhi lint: cannot read %s\n", files[i]); problems++; continue; }
+
+        /* parse check */
+        Lexer* lex = lexer_new(src);
+        Parser* parser = parser_new(lex);
+        Program* prog = parser_parse_program(parser);
+        if (parser->error_count > 0) {
+            for (int e = 0; e < parser->error_count; e++) {
+                printf("%s: %s\n", files[i], parser->errors[e]);
+            }
+            problems += parser->error_count;
+        } else {
+            (void)prog;
+            lint_tokens(files[i], src, &warnings);
+        }
+        parser_free(parser);
+        lexer_free(lex);
+        free(src);
+    }
+
+    printf("lint: %d file(s), %d error(s), %d warning(s)\n", count, problems, warnings);
+    return problems > 0 ? 1 : 0;
+}
+
+/* ================= mozhi build ================= */
+
+/* Extract import module names from a source file (textual scan of parsed AST) */
+typedef struct { char names[64][256]; int count; } ImportList;
+
+static void collect_imports(const char* path, ImportList* list) {
+    list->count = 0;
+    char* src = read_file_content(path, NULL);
+    if (!src) return;
+    Lexer* lex = lexer_new(src);
+    Parser* parser = parser_new(lex);
+    Program* prog = parser_parse_program(parser);
+    (void)prog;
+    /* walk tokens instead of AST (simpler): import <ident> or import <ident> from "<pkg>" */
+    Token* toks[16384];
+    int n = 0;
+    Token* t;
+    while ((t = lexer_next_token(lex))->type != TOKEN_EOF && n < 16380) {
+        toks[n++] = t;
+    }
+    for (int i = 0; i < n; i++) {
+        if (toks[i]->type == TOKEN_IMPORT && i + 1 < n && toks[i + 1]->type == TOKEN_IDENT) {
+            if (list->count < 64) {
+                snprintf(list->names[list->count], 256, "%s", toks[i + 1]->literal);
+                list->count++;
+            }
+        }
+    }
+    parser_free(parser);
+    lexer_free(lex);
+    free(src);
+}
+
+static int module_is_native(const char* name) {
+    extern int native_module_exists(const char*);
+    return native_module_exists(name);
+}
+
+static int resolve_module_file(const char* name, char* out, size_t outsize) {
+    const char* patterns[] = { "./%s.mz", "./%s/%s.mz", "./src/%s.mz", "./.mozhi/libs/%s.mz" };
+    char buf[PATH_MAX];
+    for (int i = 0; i < 4; i++) {
+        snprintf(buf, sizeof(buf), patterns[i], name, name);
+        if (path_exists(buf)) {
+            snprintf(out, outsize, "%s", buf);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int cmd_build(int argc, char** argv) {
+    (void)argc; (void)argv;
+    char errbuf[512];
+    MzConfig cfg;
+    mz_config_init(&cfg);
+    if (path_exists("mozhi.toml")) {
+        if (!mz_config_load(&cfg, "mozhi.toml", errbuf, sizeof(errbuf))) {
+            fprintf(stderr, "mozhi build: %s\n", errbuf);
+            return 1;
+        }
+    }
+    const char* entry = cfg.project_entry[0] ? cfg.project_entry : "main.mz";
+    if (!path_exists(entry)) {
+        fprintf(stderr, "mozhi build: entry '%s' not found (set [project] entry in mozhi.toml)\n", entry);
+        return 1;
+    }
+
+    /* resolve all imports recursively */
+    char queue[128][PATH_MAX];
+    char visited[128][PATH_MAX];
+    int qn = 0, vn = 0;
+    int unresolved = 0;
+
+    snprintf(queue[qn++], PATH_MAX, "%s", entry);
+    while (qn > 0) {
+        char cur[PATH_MAX];
+        snprintf(cur, sizeof(cur), "%s", queue[--qn]);
+
+        int already = 0;
+        for (int i = 0; i < vn; i++) if (strcmp(visited[i], cur) == 0) already = 1;
+        if (already) continue;
+        snprintf(visited[vn++], PATH_MAX, "%s", cur);
+
+        ImportList imports;
+        collect_imports(cur, &imports);
+        for (int i = 0; i < imports.count; i++) {
+            if (module_is_native(imports.names[i])) continue;
+            char dep[PATH_MAX];
+            if (resolve_module_file(imports.names[i], dep, sizeof(dep))) {
+                snprintf(queue[qn++], PATH_MAX, "%s", dep);
+            } else {
+                fprintf(stderr, "mozhi build: unresolved import '%s' (from %s)\n", imports.names[i], cur);
+                unresolved++;
+            }
+        }
+    }
+
+    if (unresolved > 0) return 1;
+
+    /* emit bundle: dependencies in topo-ish order (excluding entry), then entry */
+    ensure_dir("dist");
+    char outpath[PATH_MAX];
+    const char* appname = cfg.project_name[0] ? cfg.project_name : "app";
+    snprintf(outpath, sizeof(outpath), "dist/%s.mz", appname);
+
+    FILE* out = fopen(outpath, "wb");
+    if (!out) {
+        fprintf(stderr, "mozhi build: cannot write %s\n", outpath);
+        return 1;
+    }
+    fprintf(out, "# bundled by mozhi build — %s v%s\n", appname,
+            cfg.project_version[0] ? cfg.project_version : "0.0.0");
+
+    for (int i = 0; i < vn; i++) {
+        if (strcmp(visited[i], entry) == 0) continue;
+        long size = 0;
+        char* src = read_file_content(visited[i], &size);
+        if (!src) continue;
+        /* strip local import lines for bundled modules */
+        char* line = src;
+        while (line && *line) {
+            char* nl = strchr(line, '\n');
+            size_t len = nl ? (size_t)(nl - line) : strlen(line);
+            char stripped = 0;
+            for (int k = 0; k < vn; k++) {
+                if (strcmp(visited[k], entry) == 0) continue;
+                const char* base = strrchr(visited[k], '/');
+                base = base ? base + 1 : visited[k];
+                char expect[256];
+                snprintf(expect, sizeof(expect), "import %.*s", (int)strcspn(base, "."), base);
+                if (len >= strlen(expect) && strncmp(line, expect, strlen(expect)) == 0) {
+                    stripped = 1;
+                    break;
+                }
+            }
+            if (!stripped) fwrite(line, 1, len, out), fputc('\n', out);
+            line = nl ? nl + 1 : NULL;
+        }
+        fputc('\n', out);
+        free(src);
+    }
+    {
+        long size = 0;
+        char* src = read_file_content(entry, &size);
+        if (src) {
+            fwrite(src, 1, (size_t)size, out);
+            free(src);
+        }
+    }
+    fclose(out);
+
+    printf("build: verified %d file(s), wrote %s\n", vn, outpath);
+    return 0;
+}
+
+/* ================= mozhi dev / serve ================= */
+
+static long file_mtime(const char* path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return (long)st.st_mtime;
+}
+
+typedef struct {
+    char paths[256][PATH_MAX];
+    int count;
+    long mtimes[256];
+    volatile int changed;
+} WatchState;
+
+static void* watch_thread(void* raw) {
+    WatchState* w = (WatchState*)raw;
+    while (!w->changed) {
+        for (int i = 0; i < w->count; i++) {
+            long m = file_mtime(w->paths[i]);
+            if (m != w->mtimes[i]) {
+                w->changed = 1;
+                extern void mz_http_request_reload(void);
+                mz_http_request_reload();
+                return NULL;
+            }
+        }
+        struct timespec ts = { 0, 400 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+
+static void watch_scan(WatchState* w, const char* entry) {
+    w->count = 0;
+    w->changed = 0;
+    snprintf(w->paths[w->count], PATH_MAX, "%s", entry);
+    w->mtimes[w->count] = file_mtime(entry);
+    w->count++;
+    if (path_exists("mozhi.toml")) {
+        snprintf(w->paths[w->count], PATH_MAX, "mozhi.toml");
+        w->mtimes[w->count] = file_mtime("mozhi.toml");
+        w->count++;
+    }
+    /* views/*.html */
+    DIR* d = opendir("views");
+    if (d) {
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL && w->count < 255) {
+            size_t len = strlen(e->d_name);
+            if ((len > 5 && strcmp(e->d_name + len - 5, ".html") == 0)) {
+                char p[PATH_MAX];
+                snprintf(p, sizeof(p), "views/%s", e->d_name);
+                snprintf(w->paths[w->count], PATH_MAX, "%s", p);
+                w->mtimes[w->count] = file_mtime(p);
+                w->count++;
+            }
+        }
+        closedir(d);
+    }
+}
+
+static int cmd_dev_serve(int serve_only, int argc, char** argv) {
+    char errbuf[512];
+    MzConfig cfg;
+    mz_config_init(&cfg);
+    if (path_exists("mozhi.toml")) {
+        if (!mz_config_load(&cfg, "mozhi.toml", errbuf, sizeof(errbuf))) {
+            fprintf(stderr, "mozhi: %s\n", errbuf);
+            return 1;
+        }
+    }
+    const char* entry = cfg.project_entry[0] ? cfg.project_entry : "main.mz";
+    if (!path_exists(entry)) {
+        fprintf(stderr, "mozhi: entry '%s' not found\n", entry);
+        return 1;
+    }
+
+    /* CLI overrides + env for the app */
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--host") == 0 && i + 1 < argc) {
+            setenv("MOZHI_HOST", argv[++i], 1);
+        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            setenv("MOZHI_PORT", argv[++i], 1);
+        }
+    }
+    if (!getenv("MOZHI_HOST") && cfg.server_host[0]) setenv("MOZHI_HOST", cfg.server_host, 0);
+    if (!getenv("MOZHI_PORT")) {
+        char port[16];
+        snprintf(port, sizeof(port), "%d", cfg.server_port);
+        setenv("MOZHI_PORT", port, 0);
+    }
+
+    /* sandbox roots from [paths] */
+    if (cfg.paths_views[0]) setenv("MOZHI_VIEWS", cfg.paths_views, 0);
+
+    mz_config_apply(&cfg);
+
+    int reloads = 0;
+    while (1) {
+        WatchState* w = NULL;
+        pthread_t tid;
+        if (!serve_only) {
+            w = malloc(sizeof(WatchState));
+            watch_scan(w, entry);
+            pthread_create(&tid, NULL, watch_thread, w);
+        }
+
+        int rc = run_file(entry, 1);
+
+        if (!serve_only) {
+            pthread_join(tid, NULL);
+            int was_reload = w->changed;
+            free(w);
+            extern void mz_http_clear_reload(void);
+            mz_http_clear_reload();
+            if (rc != 0) {
+                fprintf(stderr, "mozhi dev: script exited with an error; waiting for changes...\n");
+                /* keep watching and retry on change */
+                WatchState* w2 = malloc(sizeof(WatchState));
+                watch_scan(w2, entry);
+                while (!w2->changed) {
+                    struct timespec ts = { 0, 300 * 1000 * 1000 };
+                    nanosleep(&ts, NULL);
+                    for (int i = 0; i < w2->count; i++) {
+                        long m = file_mtime(w2->paths[i]);
+                        if (m != w2->mtimes[i]) { w2->changed = 1; break; }
+                    }
+                }
+                free(w2);
+                continue;
+            }
+            if (!was_reload) break;   /* server stopped for another reason */
+            reloads++;
+            printf("mozhi dev: change detected — reloading (%d)\n", reloads);
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+/* ================= main dispatch ================= */
+
+static void print_usage(void) {
+    printf("Mozhi v3.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
+    printf("usage:\n");
+    printf("  mozhi                       start the REPL\n");
+    printf("  mozhi <file.mz>             run a script\n");
+    printf("  mozhi run <file.mz>         run a script\n");
+    printf("  mozhi new <name> [--template web|minimal]\n");
+    printf("                              scaffold a new project\n");
+    printf("  mozhi dev                   run the project (mozhi.toml) with auto-reload\n");
+    printf("  mozhi serve [--host H] [--port P]\n");
+    printf("                              run the project without auto-reload\n");
+    printf("  mozhi test [dir]            run *.test.mz files (default tests/)\n");
+    printf("  mozhi fmt [path]            re-indent .mz files\n");
+    printf("  mozhi lint [path]           parse checks + basic warnings\n");
+    printf("  mozhi build [--release]     verify imports, emit dist/ bundle\n");
+    printf("  mozhi version               print version\n");
+    printf("  mozhi help                  this help\n");
 }
 
 int main(int argc, char* argv[]) {
@@ -90,42 +956,50 @@ int main(int argc, char* argv[]) {
         repl();
         return 0;
     }
-    
-    char* source = read_file(argv[1]);
-    if (!source) return 1;
-    
-    Interpreter* interp = interpreter_new();
-    Object* result = interpreter_run(interp, source);
-    
-    switch (result->type) {
-        case OBJ_ERROR:
-            fprintf(stderr, "Error: %s\n", result->as.error.message);
-            break;
-        case OBJ_INT:
-            printf("%d\n", result->as.int_val);
-            break;
-        case OBJ_FLOAT:
-            printf("%g\n", result->as.float_val);
-            break;
-        case OBJ_STRING:
-            printf("%s\n", result->as.string_val);
-            break;
-        case OBJ_BOOLEAN:
-            printf("%s\n", result->as.bool_val ? "true" : "false");
-            break;
-        case OBJ_NULL:
-            break;
-        default:
-            break;
+
+    const char* cmd = argv[1];
+
+    if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
+        printf("Mozhi 3.0.0\n");
+        return 0;
     }
-    
-    /* Don't free result if it's a shared array reference (still owned by env).
-     * safe_free logic: arrays from identifier eval are raw env pointers. */
-    if (result->type != OBJ_ARRAY) {
-        object_free(result);
+    if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0) {
+        print_usage();
+        return 0;
     }
-    interpreter_free(interp);
-    free(source);
-    
-    return 0;
+    if (strcmp(cmd, "run") == 0) {
+        if (argc < 3) {
+            fprintf(stderr, "usage: mozhi run <file.mz>\n");
+            return 1;
+        }
+        return run_file(argv[2], 0);
+    }
+    if (strcmp(cmd, "new") == 0) {
+        return cmd_new(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "test") == 0) {
+        return cmd_test(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "fmt") == 0) {
+        return cmd_fmt(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "lint") == 0) {
+        return cmd_lint(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "build") == 0) {
+        return cmd_build(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "dev") == 0) {
+        return cmd_dev_serve(0, argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "serve") == 0) {
+        return cmd_dev_serve(1, argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "repl") == 0) {
+        repl();
+        return 0;
+    }
+
+    /* default: treat as a script path */
+    return run_file(argv[1], 0);
 }

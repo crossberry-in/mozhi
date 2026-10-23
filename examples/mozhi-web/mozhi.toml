@@ -1,0 +1,21 @@
+# ============================================================
+# Mozhi Web — full-stack example application
+#
+# Run:   mozhi dev      (from this directory)
+#   or:  mozhi serve
+# Test:  mozhi test
+# ============================================================
+
+[project]
+name = "mozhi-web"
+version = "1.0.0"
+entry = "main.mz"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[paths]
+public = "public"
+views = "views"
+data = "data"

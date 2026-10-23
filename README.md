@@ -2,15 +2,69 @@
 
 <div align="center">
 
-**A fast, safe, modern programming language.**
+**A full-stack programming language with a native web platform.**
 
-Written in Rust. Standard library in Mozhi.
+Interpreter in C (+ Rust bytecode VM). Standard library in Mozhi.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: 0.1.0](https://img.shields.io/badge/Version-0.1.0-green.svg)](CHANGELOG.md)
-[![Language: Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org)
+[![Version: 3.0.0](https://img.shields.io/badge/Version-3.0.0-green.svg)](CHANGELOG.md)
+[![Language: C](https://img.shields.io/badge/Runtime-C-blue.svg)]
 
 </div>
+
+---
+
+## Native Full-Stack Development (v3.0)
+
+Mozhi ships a complete server-side web platform inside the interpreter —
+no PHP, Python, Node.js, or external language bridges:
+
+```mozhi
+import web
+import json
+import math
+import db
+import fs
+
+let app = web.create()
+
+app.get("/", fn(req, res) {
+    return res.render("index.html", { title: "Mozhi", notes: app_notes() })
+})
+
+app.get("/api/health", fn(req, res) {
+    return res.json({ status: "ok", language: "Mozhi" })
+})
+
+app.post("/api/calculate", fn(req, res) {
+    let data = req.json()
+    return res.json({ result: math.pow(data.a, data.b) })
+})
+
+app.listen("127.0.0.1", 8080)
+```
+
+- **HTTP server** — routing with `:params`/wildcards, middleware, static
+  files, cookies, custom 404/500, graceful shutdown, request limits
+- **HTML templates** — auto-escaping, loops, conditions, layouts
+  (`{% extends %}`), filters, caching; safe expression language
+- **JSON** — strict parser/serializer with validation
+- **math** — 30+ functions with defined numeric error policy
+- **fs** — sandboxed filesystem (traversal + symlink protected)
+- **db** — SQLite with prepared statements, transactions, migrations
+
+See **docs/WEB_GUIDE.md** for the full guide, **examples/mozhi-web/** for a
+working app, and **docs/CLI.md** for `mozhi new / dev / serve / test / fmt /
+lint / build`.
+
+## Building the interpreter
+
+```bash
+make -C interpreter        # -> interpreter/build/mozhi
+make -C interpreter test   # unit tests + HTTP integration test
+```
+
+Requires: a C compiler, `libsqlite3-dev`, pthreads.
 
 ---
 

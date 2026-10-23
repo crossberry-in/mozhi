@@ -30,6 +30,7 @@ ASTNode* ast_node_new(NodeType type, Token* token) {
         case NODE_MATCH: size = sizeof(MatchExpression); break;
         case NODE_CASE: size = sizeof(CaseClause); break;
         case NODE_IMPORT: size = sizeof(ImportStatement); break;
+        case NODE_MAP: size = sizeof(MapLiteral); break;
         case NODE_STRUCT: size = sizeof(StructDeclaration); break;
         case NODE_ENUM: size = sizeof(EnumDeclaration); break;
         case NODE_TRAIT: size = sizeof(TraitDeclaration); break;

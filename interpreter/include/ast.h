@@ -36,6 +36,7 @@ typedef enum {
     NODE_MATCH,
     NODE_CASE,
     NODE_IMPORT,
+    NODE_MAP,        /* { key: value, ... } object/map literal */
     NODE_STRUCT,
     NODE_ENUM,
     NODE_TRAIT,
@@ -214,6 +215,13 @@ typedef struct {
     char* module_name;
     ASTNode* sub_modules;  /* for import std.io (list of sub-module names) */
 } ImportStatement;
+
+typedef struct {
+    ASTNode base;
+    ASTNode* keys;    /* linked list of key nodes (IDENT literal or STRING), count long */
+    ASTNode* values;  /* linked list of value nodes, count long */
+    int count;
+} MapLiteral;
 
 typedef struct {
     ASTNode base;

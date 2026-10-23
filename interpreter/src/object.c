@@ -4,6 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
+#include <time.h>
 #include <sys/stat.h>
 #ifdef _WIN32
     #include <direct.h>
@@ -69,7 +70,86 @@ Object* object_function_new(FunctionLiteral* def, struct Environment* env) {
 Object* object_builtin_new(const char* name) {
     Object* obj = object_new(OBJ_BUILTIN);
     obj->as.builtin.name = strdup(name);
+    obj->as.builtin.fn = NULL;
     return obj;
+}
+
+Object* object_builtin_new_fn(const char* name, BuiltinFn fn) {
+    Object* obj = object_new(OBJ_BUILTIN);
+    obj->as.builtin.name = strdup(name);
+    obj->as.builtin.fn = fn;
+    return obj;
+}
+
+Object* object_map_new(void) {
+    Object* obj = object_new(OBJ_MAP);
+    obj->as.map.keys = NULL;
+    obj->as.map.values = NULL;
+    obj->as.map.count = 0;
+    obj->as.map.capacity = 0;
+    return obj;
+}
+
+Object* object_native_new(const NativeDef* def, void* payload) {
+    Object* obj = object_new(OBJ_NATIVE);
+    obj->as.native.def = def;
+    obj->as.native.payload = payload;
+    return obj;
+}
+
+int map_set(Object* map, const char* key, Object* value) {
+    if (!map || map->type != OBJ_MAP || !key) {
+        object_free(value);
+        return 0;
+    }
+    for (int i = 0; i < map->as.map.count; i++) {
+        if (strcmp(map->as.map.keys[i], key) == 0) {
+            object_free(map->as.map.values[i]);
+            map->as.map.values[i] = value;
+            return 1;
+        }
+    }
+    if (map->as.map.count >= map->as.map.capacity) {
+        int newcap = map->as.map.capacity < 8 ? 8 : map->as.map.capacity * 2;
+        map->as.map.keys = realloc(map->as.map.keys, sizeof(char*) * newcap);
+        map->as.map.values = realloc(map->as.map.values, sizeof(Object*) * newcap);
+        map->as.map.capacity = newcap;
+    }
+    map->as.map.keys[map->as.map.count] = strdup(key);
+    map->as.map.values[map->as.map.count] = value;
+    map->as.map.count++;
+    return 1;
+}
+
+Object* map_get(Object* map, const char* key) {
+    if (!map || map->type != OBJ_MAP || !key) return NULL;
+    for (int i = 0; i < map->as.map.count; i++) {
+        if (strcmp(map->as.map.keys[i], key) == 0) {
+            return map->as.map.values[i];
+        }
+    }
+    return NULL;
+}
+
+int map_has(Object* map, const char* key) {
+    return map_get(map, key) != NULL;
+}
+
+int map_delete(Object* map, const char* key) {
+    if (!map || map->type != OBJ_MAP || !key) return 0;
+    for (int i = 0; i < map->as.map.count; i++) {
+        if (strcmp(map->as.map.keys[i], key) == 0) {
+            free(map->as.map.keys[i]);
+            object_free(map->as.map.values[i]);
+            for (int j = i; j < map->as.map.count - 1; j++) {
+                map->as.map.keys[j] = map->as.map.keys[j + 1];
+                map->as.map.values[j] = map->as.map.values[j + 1];
+            }
+            map->as.map.count--;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 Object* object_return_new(Object* value) {
@@ -129,15 +209,34 @@ Object* object_clone(Object* obj) {
             return e;
         }
         case OBJ_MODULE: {
-            /* Module objects are shared — return as-is. */
-            return obj;
+            /* Fresh shell sharing the module env (env is owned by the
+             * original and never freed through the clone). */
+            return object_module_new(obj->as.module.name, obj->as.module.env);
         }
+        case OBJ_MAP: {
+            Object* m = object_map_new();
+            for (int i = 0; i < obj->as.map.count; i++) {
+                map_set(m, obj->as.map.keys[i], object_clone(obj->as.map.values[i]));
+            }
+            return m;
+        }
+        case OBJ_NATIVE:
+            /* Fresh shell sharing the payload; native payloads are released
+             * only via explicit .close(), never by object_free. */
+            return object_native_new(obj->as.native.def, obj->as.native.payload);
         default: return obj;
     }
 }
 
 void object_free(Object* obj) {
     if (!obj) return;
+    /* Reference counting: shared objects (arrays/maps bound to several
+     * names, native shells cloned per call) are released only when the
+     * last reference drops. */
+    if (obj->ref_count > 1) {
+        obj->ref_count--;
+        return;
+    }
     switch (obj->type) {
         case OBJ_STRING:
             free(obj->as.string_val);
@@ -156,6 +255,21 @@ void object_free(Object* obj) {
             break;
         case OBJ_BUILTIN:
             free(obj->as.builtin.name);
+            break;
+        case OBJ_MAP:
+            for (int i = 0; i < obj->as.map.count; i++) {
+                free(obj->as.map.keys[i]);
+                object_free(obj->as.map.values[i]);
+            }
+            free(obj->as.map.keys);
+            free(obj->as.map.values);
+            break;
+        case OBJ_NATIVE:
+            /* Native handles (server, connection, request/response) are
+             * shared process-lifetime resources. Their payloads are owned
+             * by the native module that created them and are released only
+             * via explicit .close()/.shutdown() calls. object_free releases
+             * only the Object shell. */
             break;
         case OBJ_CLASS:
             free(obj->as.class.name);
@@ -200,8 +314,111 @@ const char* object_type_name(ObjectType type) {
         case OBJ_CLASS: return "class";
         case OBJ_INSTANCE: return "instance";
         case OBJ_MODULE: return "module";
+        case OBJ_MAP: return "map";
+        case OBJ_NATIVE: return "native";
         default: return "unknown";
     }
+}
+
+/* Recursively render an Object as a Mozhi literal string. Returns malloc'd
+ * memory. Used by echo/print, string() and the REPL. */
+static void display_append(char** buf, int* len, int* cap, const char* s) {
+    int slen = (int)strlen(s);
+    if (*len + slen + 1 > *cap) {
+        while (*len + slen + 1 > *cap) *cap = *cap < 64 ? 64 : *cap * 2;
+        *buf = realloc(*buf, *cap);
+    }
+    memcpy(*buf + *len, s, slen);
+    *len += slen;
+    (*buf)[*len] = 0;
+}
+
+static void display_object(char** buf, int* len, int* cap, Object* obj) {
+    char tmp[64];
+    if (!obj) { display_append(buf, len, cap, "null"); return; }
+    switch (obj->type) {
+        case OBJ_NULL: display_append(buf, len, cap, "null"); break;
+        case OBJ_INT:
+            snprintf(tmp, sizeof(tmp), "%d", obj->as.int_val);
+            display_append(buf, len, cap, tmp);
+            break;
+        case OBJ_FLOAT: {
+            snprintf(tmp, sizeof(tmp), "%g", obj->as.float_val);
+            display_append(buf, len, cap, tmp);
+            break;
+        }
+        case OBJ_BOOLEAN:
+            display_append(buf, len, cap, obj->as.bool_val ? "true" : "false");
+            break;
+        case OBJ_STRING:
+            display_append(buf, len, cap, obj->as.string_val);
+            break;
+        case OBJ_ARRAY: {
+            display_append(buf, len, cap, "[");
+            for (int i = 0; i < obj->as.array.count; i++) {
+                if (i > 0) display_append(buf, len, cap, ", ");
+                display_object(buf, len, cap, obj->as.array.elements[i]);
+            }
+            display_append(buf, len, cap, "]");
+            break;
+        }
+        case OBJ_MAP: {
+            display_append(buf, len, cap, "{");
+            for (int i = 0; i < obj->as.map.count; i++) {
+                if (i > 0) display_append(buf, len, cap, ", ");
+                display_append(buf, len, cap, obj->as.map.keys[i]);
+                display_append(buf, len, cap, ": ");
+                Object* v = obj->as.map.values[i];
+                if (v && v->type == OBJ_STRING) {
+                    display_append(buf, len, cap, "\"");
+                    display_append(buf, len, cap, v->as.string_val);
+                    display_append(buf, len, cap, "\"");
+                } else {
+                    display_object(buf, len, cap, v);
+                }
+            }
+            display_append(buf, len, cap, "}");
+            break;
+        }
+        case OBJ_FUNCTION:
+        case OBJ_BUILTIN:
+            display_append(buf, len, cap, "<function>");
+            break;
+        case OBJ_MODULE:
+            display_append(buf, len, cap, "<module ");
+            display_append(buf, len, cap, obj->as.module.name);
+            display_append(buf, len, cap, ">");
+            break;
+        case OBJ_NATIVE:
+            display_append(buf, len, cap, "<native ");
+            display_append(buf, len, cap,
+                           obj->as.native.def && obj->as.native.def->kind
+                               ? obj->as.native.def->kind : "object");
+            display_append(buf, len, cap, ">");
+            break;
+        case OBJ_CLASS:
+            display_append(buf, len, cap, "<class ");
+            display_append(buf, len, cap, obj->as.class.name);
+            display_append(buf, len, cap, ">");
+            break;
+        case OBJ_INSTANCE:
+            display_append(buf, len, cap, "<instance of ");
+            display_append(buf, len, cap, obj->as.instance.class_name);
+            display_append(buf, len, cap, ">");
+            break;
+        default:
+            display_append(buf, len, cap, "<object>");
+            break;
+    }
+}
+
+char* object_to_display_string(Object* obj) {
+    int cap = 64;
+    int len = 0;
+    char* buf = malloc(cap);
+    buf[0] = 0;
+    display_object(&buf, &len, &cap, obj);
+    return buf;
 }
 
 static Object* builtin_len(Object* args) {
@@ -224,16 +441,19 @@ static Object* builtin_print(Object* args) {
     for (int i = 0; i < args->as.array.count; i++) {
         if (i > 0) printf(" ");
         switch (elems[i]->type) {
-            case OBJ_INT: printf("%d", elems[i]->as.int_val); break;
-            case OBJ_FLOAT: printf("%g", elems[i]->as.float_val); break;
-            case OBJ_STRING: printf("%s", elems[i]->as.string_val); break;
-            case OBJ_BOOLEAN: printf("%s", elems[i]->as.bool_val ? "true" : "false"); break;
-            case OBJ_NULL: printf("null"); break;
-            case OBJ_ARRAY: printf("<array>"); break;
-            case OBJ_FUNCTION: printf("<function>"); break;
-            case OBJ_CLASS: printf("<class %s>", elems[i]->as.class.name); break;
-            case OBJ_INSTANCE: printf("<instance of %s>", elems[i]->as.instance.class_name); break;
-            default: printf("<object>"); break;
+            case OBJ_ARRAY:
+            case OBJ_MAP: {
+                char* s = object_to_display_string(elems[i]);
+                printf("%s", s);
+                free(s);
+                break;
+            }
+            default: {
+                char* s = object_to_display_string(elems[i]);
+                printf("%s", s);
+                free(s);
+                break;
+            }
         }
     }
     printf("\n");
@@ -295,6 +515,15 @@ static Object* builtin_to_string(Object* args) {
         return object_error_new("Expected 1 argument");
     }
     Object** elems = (Object**)args->as.array.elements;
+    switch (elems[0]->type) {
+        case OBJ_ARRAY:
+        case OBJ_MAP: {
+            char* s = object_to_display_string(elems[0]);
+            Object* out = object_string_new(s);
+            free(s);
+            return out;
+        }
+    }
     char buf[256];
     switch (elems[0]->type) {
         case OBJ_INT: snprintf(buf, sizeof(buf), "%d", elems[0]->as.int_val); break;
@@ -1186,6 +1415,182 @@ static Object* builtin_run_sh(Object* args) {
     return result;
 }
 
+/* ============================================================
+ * Utility Builtins (time, env, fail, exit)
+ * ============================================================ */
+
+/* time() → unix epoch seconds (float); time_ms() → milliseconds (int) */
+static Object* builtin_time(Object* args) {
+    (void)args;
+    return object_float_new((double)time(NULL));
+}
+
+static Object* builtin_time_ms(Object* args) {
+    (void)args;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return object_int_new((int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
+}
+
+static Object* builtin_clock_ms(Object* args) {
+    (void)args;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return object_int_new((int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
+}
+
+/* env(name) → environment variable value or null */
+static Object* builtin_env(Object* args) {
+    if (!args || args->as.array.count < 1 || args->as.array.elements[0]->type != OBJ_STRING) {
+        return object_error_new("env requires 1 argument (name)");
+    }
+    const char* val = getenv(args->as.array.elements[0]->as.string_val);
+    if (!val) return object_null_new();
+    return object_string_new(val);
+}
+
+/* fail(message) → runtime error (used by the test framework) */
+static Object* builtin_fail(Object* args) {
+    if (!args || args->as.array.count < 1) {
+        return object_error_new("fail: assertion failed");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    char* msg = object_to_display_string(elems[0]);
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "FAIL: %s", msg);
+    free(msg);
+    return object_error_new(buf);
+}
+
+/* exit([code]) → terminate the process */
+static Object* builtin_exit(Object* args) {
+    int code = 0;
+    if (args && args->as.array.count >= 1 && args->as.array.elements[0]->type == OBJ_INT) {
+        code = args->as.array.elements[0]->as.int_val;
+    }
+    fflush(stdout);
+    exit(code);
+    return object_null_new();   /* unreachable */
+}
+
+/* ============================================================
+ * Test Assertion Builtins (used by `mozhi test` and std/testing)
+ * ============================================================ */
+
+static char* describe_value(Object* v) {
+    char* base = object_to_display_string(v);
+    if (v && v->type == OBJ_STRING) {
+        char* quoted = malloc(strlen(base) + 3);
+        sprintf(quoted, "\"%s\"", base);
+        free(base);
+        return quoted;
+    }
+    return base;
+}
+
+/* assert(cond[, message]) */
+static Object* builtin_assert(Object* args) {
+    if (!args || args->as.array.count < 1) {
+        return object_error_new("FAIL: assert requires a condition");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    int truthy = 0;
+    Object* v = elems[0];
+    if (v->type == OBJ_BOOLEAN) truthy = v->as.bool_val;
+    else if (v->type == OBJ_INT) truthy = v->as.int_val != 0;
+    else if (v->type == OBJ_FLOAT) truthy = v->as.float_val != 0;
+    else if (v->type == OBJ_STRING) truthy = strlen(v->as.string_val) > 0;
+    else if (v->type == OBJ_NULL) truthy = 0;
+    else truthy = 1;
+
+    if (!truthy) {
+        char buf[1024];
+        if (args->as.array.count >= 2 && elems[1]->type == OBJ_STRING) {
+            snprintf(buf, sizeof(buf), "FAIL: %s", elems[1]->as.string_val);
+        } else {
+            snprintf(buf, sizeof(buf), "FAIL: assertion failed");
+        }
+        return object_error_new(buf);
+    }
+    return object_null_new();
+}
+
+/* assert_eq(actual, expected[, message]) */
+static Object* builtin_assert_eq(Object* args) {
+    if (!args || args->as.array.count < 2) {
+        return object_error_new("FAIL: assert_eq requires 2 arguments");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    Object* a = elems[0];
+    Object* b = elems[1];
+    int equal = 0;
+    if (a->type == b->type) {
+        switch (a->type) {
+            case OBJ_NULL: equal = 1; break;
+            case OBJ_INT: equal = a->as.int_val == b->as.int_val; break;
+            case OBJ_FLOAT: equal = a->as.float_val == b->as.float_val; break;
+            case OBJ_STRING: equal = strcmp(a->as.string_val, b->as.string_val) == 0; break;
+            case OBJ_BOOLEAN: equal = a->as.bool_val == b->as.bool_val; break;
+            default: equal = a == b; break;
+        }
+    } else if ((a->type == OBJ_INT && b->type == OBJ_FLOAT) || (a->type == OBJ_FLOAT && b->type == OBJ_INT)) {
+        double x = a->type == OBJ_INT ? (double)a->as.int_val : a->as.float_val;
+        double y = b->type == OBJ_INT ? (double)b->as.int_val : b->as.float_val;
+        equal = x == y;
+    }
+    if (!equal) {
+        char* sa = describe_value(a);
+        char* sb = describe_value(b);
+        char buf[1024];
+        if (args->as.array.count >= 3 && elems[2]->type == OBJ_STRING) {
+            snprintf(buf, sizeof(buf), "FAIL: %s (expected %s, got %s)",
+                     elems[2]->as.string_val, sb, sa);
+        } else {
+            snprintf(buf, sizeof(buf), "FAIL: assert_eq (expected %s, got %s)", sb, sa);
+        }
+        free(sa); free(sb);
+        return object_error_new(buf);
+    }
+    return object_null_new();
+}
+
+/* assert_ne(a, b[, message]) */
+static Object* builtin_assert_ne(Object* args) {
+    Object* eq = builtin_assert_eq(args);
+    if (eq->type == OBJ_ERROR) {
+        /* they were unequal — that's what we want */
+        object_free(eq);
+        return object_null_new();
+    }
+    object_free(eq);
+    char buf[1024];
+    if (args && args->as.array.count >= 3 && args->as.array.elements[2]->type == OBJ_STRING) {
+        snprintf(buf, sizeof(buf), "FAIL: %s (values are equal)", args->as.array.elements[2]->as.string_val);
+    } else {
+        snprintf(buf, sizeof(buf), "FAIL: assert_ne (values are equal)");
+    }
+    return object_error_new(buf);
+}
+
+/* assert_null(v[, message]) */
+static Object* builtin_assert_null(Object* args) {
+    if (!args || args->as.array.count < 1) {
+        return object_error_new("FAIL: assert_null requires 1 argument");
+    }
+    Object* v = args->as.array.elements[0];
+    if (!v || v->type == OBJ_NULL) return object_null_new();
+    char buf[1024];
+    char* s = describe_value(v);
+    if (args->as.array.count >= 2 && args->as.array.elements[1]->type == OBJ_STRING) {
+        snprintf(buf, sizeof(buf), "FAIL: %s (expected null, got %s)",
+                 args->as.array.elements[1]->as.string_val, s);
+    } else {
+        snprintf(buf, sizeof(buf), "FAIL: assert_null (expected null, got %s)", s);
+    }
+    free(s);
+    return object_error_new(buf);
+}
+
 Builtin builtins[] = {
     {"len", builtin_len},
     {"echo", builtin_print},
@@ -1240,6 +1645,18 @@ Builtin builtins[] = {
     {"run_cpp", builtin_run_cpp},
     {"run_py", builtin_run_py},
     {"run_sh", builtin_run_sh},
+    /* Utilities */
+    {"time", builtin_time},
+    {"time_ms", builtin_time_ms},
+    {"clock_ms", builtin_clock_ms},
+    {"env", builtin_env},
+    {"fail", builtin_fail},
+    {"exit", builtin_exit},
+    /* Test assertions */
+    {"assert", builtin_assert},
+    {"assert_eq", builtin_assert_eq},
+    {"assert_ne", builtin_assert_ne},
+    {"assert_null", builtin_assert_null},
 };
 
 int builtin_count = sizeof(builtins) / sizeof(builtins[0]);

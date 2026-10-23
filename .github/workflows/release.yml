@@ -56,16 +56,29 @@ jobs:
         run: |
           export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
           mkdir -p interpreter/build
-          for f in interpreter/src/*.c; do
-            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+          # Core sources + native modules (math/json/web/http/fs/db/template).
+          # Windows cross-builds have no libsqlite3: compile with MOZHI_NO_DB.
+          SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c)
+          EXTRA_DEFS=""
+          LINK_LIBS="-lm -lpthread -lsqlite3"
+          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
+            EXTRA_DEFS="-D MOZHI_NO_DB"
+            LINK_LIBS="-lm -lws2_32"
+          fi
+          for f in $SRCS; do
+            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
           done
           if [ ! -f interpreter/build/object.o ]; then
-            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o
+            # Fallback: minimal build without networking and without SQLite
+            for f in $SRCS; do
+              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+            done
+            LINK_LIBS="-lm"
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe -lm -lws2_32
+            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe $LINK_LIBS
           else
-            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} -lm
+            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} $LINK_LIBS
           fi
 
       - name: Upload artifact

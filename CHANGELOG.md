@@ -4,6 +4,126 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.0.0] — 2026-10-24 — Native Full-Stack Web Platform
+
+Mozhi becomes a full-stack development language: HTTP server, HTML
+templates, JSON, filesystem sandbox, and SQLite — all implemented natively
+inside the C interpreter runtime. No PHP, Python, Node.js, or external
+language bridges are required for server-side functionality.
+
+### Added — Native Modules (import binding)
+- **`import math`** — constants (`pi`, `e`, `tau`) and `sqrt`, `pow`, `abs`,
+  `floor`, `ceil`, `round(x[, precision])`, `sin/cos/tan/asin/acos/atan/atan2`,
+  `exp`, `log`, `log10`, `min/max/sum/average` (array or varargs),
+  `random`, `random_int`, `seed`, `safe_div`. Documented numeric error
+  policy: domain errors and overflow raise errors, never NaN/Inf.
+- **`import json`** — strict RFC 8259 `parse` (position-tagged errors,
+  depth limit, \uXXXX + surrogate pairs), `stringify`,
+  `stringify_pretty`, `validate`.
+- **`import web`** — native HTTP server: `web.create([config])`,
+  `app.get/post/put/patch/delete/options/head(path, handler)`,
+  route params (`:id`, `*rest`) with exact > param > wildcard precedence,
+  middleware (`app.use` + `next()` continuation), static file serving with
+  MIME map and traversal protection, `res.html/text/json/status/header/
+  cookie/render/redirect/send`, custom 404/500 handlers, request logging,
+  configurable `read_timeout`/`body_limit`, thread-per-connection workers
+  serialized behind the interpreter lock, graceful shutdown (SIGINT/SIGTERM
+  drain, `app.shutdown()`), auto-OPTIONS `Allow` responses.
+- **`import http`** — HTTP client: `get`, `post`, `request({method, url,
+  headers, body})` returning `{status, body, headers}`; chunked response
+  decoding; header-injection guards.
+- **`import fs`** — sandboxed filesystem: `read/write/append/exists/list/
+  mkdir/remove/stat/set_root/get_root`. `..` rejected, symlink escape
+  verified via realpath, non-recursive removal by default.
+- **`import db`** — SQLite via libsqlite3: `connect({driver, path})`,
+  `conn.query(sql, params)` (array of maps), `conn.exec(sql, params)`
+  (`{affected_rows, last_insert_id}`), `begin/commit/rollback`,
+  `conn.migrate([{name, sql}])` with `_mozhi_migrations` tracking,
+  `conn.close()`. All values bound through prepared statements.
+- **`import template`** — standalone template access: `render`,
+  `render_string`, `strict`.
+- Native modules take precedence over file-based lookups and are bound by
+  `import name` and `import alias from "pkg"` (pkg resolved through the
+  `mozhi-` prefix too).
+
+### Added — Maps (objects)
+- New `map` value type with insertion-ordered string keys:
+  literals `{ key: value }` (nestable), `m.key` and `m["key"]` reads
+  (missing key → null), property/index assignment and creation,
+  nested-chain assignment (`m.a.b = 1`), compound assignment (`m.n += 1`),
+  `keys/values/has/delete/set/len`, for-in over keys, reference semantics
+  with refcount-based memory management, JSON-compatible printing.
+
+### Added — Template engine
+- `{{ expr }}` auto-escaped, `{{{ expr }}}` raw, `{% if/elif/else %}`,
+  `{% for x in expr %}` with `loop.index/first/last`, `{% include %}`,
+  `{% extends %}` + `{% block %}` layouts, `{% set %}`, `{# comments #}`.
+- Filters: `upper`, `lower`, `trim`, `length`, `default(v)`, `escape`,
+  `json`, `safe`.
+- Safe expression language (literals, paths, indexing, arithmetic,
+  comparisons, logic — no function calls, no host access).
+- Missing variables render empty (`template.strict(true)` to error);
+  mtime-key parsed-template cache.
+
+### Added — CLI (interpreter)
+- `mozhi run`, `mozhi new [--template web|minimal]`, `mozhi dev`
+  (auto-reload watchdog over entry + mozhi.toml + views),
+  `mozhi serve [--host] [--port]`, `mozhi test` (per-file PASS/FAIL,
+  exit-code CI friendly), `mozhi fmt` (string/comment-aware re-indent),
+  `mozhi lint` (parse checks + if-assignment warning),
+  `mozhi build` (import resolution + dist/ bundle), `mozhi version`.
+
+### Added — Project configuration
+- `mozhi.toml` support: `[project]` (name/version/entry), `[server]`
+  (host/port/read_timeout/body_limit/log), `[paths]` (public/views/data);
+  validated with useful errors; consumed by dev/serve/build.
+
+### Added — Assertions and utilities
+- Builtins: `assert`, `assert_eq`, `assert_ne`, `assert_null` (abort with
+  detailed messages), `time`, `time_ms`, `clock_ms`, `env`, `fail`, `exit`.
+
+### Added — Examples, tests, docs
+- `examples/mozhi-web/` — full-stack demo (templates with layout, JSON API
+  with validation, SQLite notes with migrations, sandboxed fs listing,
+  security headers, custom 404s) + README.
+- `tests/` — math/json/map/fs-sandbox unit tests + `integration_test.sh`
+  (29 curl-based checks: routing, escaping, SQL-injection resistance,
+  traversal guards, 413, security headers).
+- `docs/WEB_GUIDE.md`, `docs/TESTING.md`, `docs/CLI.md`;
+  `interpreter/Makefile` (make / make debug / make test / make clean).
+
+### Fixed — pre-existing interpreter bugs
+- `let` was not a keyword in the C interpreter (only `const`) — scripts
+  using `let` silently mis-parsed; `let` now aliases `const`.
+- Multiple `let/const` declarations aborted evaluation with
+  "Undefined variable" (program loop advanced past statement tokens).
+- `x == null` and boolean equality (`flag == false`) raised
+  "Cannot perform arithmetic on non-numbers" — null/boolean equality and
+  `and`/`or` precedence fixed.
+- Map literals parsed but evaluated wrongly (keys treated as variables).
+- Assignments inside `for`/`for-in` bodies were scoped to the loop frame —
+  accumulators (`total = total + n`) never propagated out.
+- `echo`/`print`/`string()` printed `<array>`/`<object>` placeholders —
+  now render full literal form recursively.
+- Use-after-free in `eval_array` error path; `let alias = container`
+  double-free at env teardown (fixed via reference counting).
+
+### Changed
+- Arguments are reference-counted; arrays/maps pass by reference into
+  function calls (`push` mutations visible to callers), matching the
+  method-call behavior.
+- `import` for native module names binds the module object (previously
+  only file-based packages existed for these names).
+
+### Platform notes
+- Interpreter builds with gcc/clang/zig cc; requires `-lpthread` and
+  `-lsqlite3` (or `-D MOZHI_NO_DB` / `-D MOZHI_NO_NETWORK` fallbacks for
+  constrained targets; the Windows cross-build compiles without SQLite).
+- HTTP server supported on POSIX (Linux/macOS); Windows networking via
+  winsock for the client builtins.
+
+---
+
 ## [2.7.0] — 2026-08-08 — Library Support & Cloud Registry
 
 ### Added — pkgs-mz Cloud Registry Integration

@@ -20,13 +20,25 @@ static Object* eval_program(Interpreter* interp, Program* program);
 static Object* eval_statement(Interpreter* interp, ASTNode* node);
 static Object* eval_expression(Interpreter* interp, ASTNode* node);
 
+/* Currently-running interpreter (for native modules to invoke Mozhi callbacks).
+ * The interpreter is not thread-safe: native worker threads must hold the
+ * global runtime lock before touching interpreter state. */
+static Interpreter* g_current_interp = NULL;
+Interpreter* interpreter_current(void) { return g_current_interp; }
+
+/* Reference types share storage (raw env pointers circulate) and must never
+ * be freed by intermediate evaluation code. */
+static int is_ref_type(ObjectType t) {
+    return t == OBJ_ARRAY || t == OBJ_MAP || t == OBJ_NATIVE || t == OBJ_MODULE;
+}
+
 /* Safely free an object that might be a shared array reference.
  * Arrays from identifier evaluation are NOT cloned (reference semantics
  * for push/pop mutation), so they must not be freed by intermediate
  * evaluation code. Only env_free should free them. */
 static void safe_free(Object* obj) {
     if (!obj) return;
-    if (obj->type == OBJ_ARRAY) return;  /* might be shared — don't free */
+    if (is_ref_type(obj->type)) return;  /* might be shared — don't free */
     object_free(obj);
 }
 
@@ -43,6 +55,8 @@ void interpreter_free(Interpreter* interp) {
 }
 
 Object* interpreter_run(Interpreter* interp, const char* source) {
+    Interpreter* saved = g_current_interp;
+    g_current_interp = interp;
     Lexer* lexer = lexer_new(source);
     Parser* parser = parser_new(lexer);
     Program* program = parser_parse_program(parser);
@@ -52,6 +66,7 @@ Object* interpreter_run(Interpreter* interp, const char* source) {
         interp->had_error = 1;
         parser_free(parser);
         lexer_free(lexer);
+        g_current_interp = saved;
         return object_error_new("Parse errors");
     }
     
@@ -61,6 +76,7 @@ Object* interpreter_run(Interpreter* interp, const char* source) {
     parser_free(parser);
     lexer_free(lexer);
     
+    g_current_interp = saved;
     return result;
 }
 
@@ -159,6 +175,33 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                 int plen = strlen(pkg_name);
                 if (plen >= 3 && strcmp(pkg_name + plen - 3, ".mz") == 0) {
                     is_file_path = 1;
+                }
+            }
+
+            /* =========================================================
+             * Native modules (math, json, web, http, fs, db, template)
+             * take precedence over file-based modules. They are bound
+             * under the import name so `web.create()` / `json.parse()`
+             * style access works. */
+            if (!is_namespace_import) {
+                if (native_module_exists(mod_name)) {
+                    Object* mod = native_module_create(mod_name);
+                    env_set(interp->env, mod_name, mod);
+                    return object_null_new();
+                }
+            } else {
+                const char* native_name = NULL;
+                if (native_module_exists(alias)) native_name = alias;
+                else if (native_module_exists(pkg_name)) native_name = pkg_name;
+                else {
+                    const char* base = pkg_name;
+                    if (strncmp(base, "mozhi-", 6) == 0) base += 6;
+                    if (native_module_exists(base)) native_name = base;
+                }
+                if (native_name) {
+                    Object* mod = native_module_create(native_name);
+                    env_set(interp->env, alias[0] ? alias : native_name, mod);
+                    return object_null_new();
                 }
             }
 
@@ -600,6 +643,60 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         return right;
     }
     
+    /* Logical operators (and, or) — evaluated first so boolean operands
+     * don't fall into the equality/compare paths below. */
+    if (infix->base.token->type == TOKEN_AND || infix->base.token->type == TOKEN_OR) {
+        int l_truthy = 0;
+        int r_truthy = 0;
+        
+        if (left->type == OBJ_BOOLEAN) l_truthy = left->as.bool_val;
+        else if (left->type == OBJ_INT) l_truthy = left->as.int_val != 0;
+        else if (left->type == OBJ_FLOAT) l_truthy = left->as.float_val != 0;
+        else if (left->type == OBJ_STRING) l_truthy = strlen(left->as.string_val) > 0;
+        else if (left->type == OBJ_NULL) l_truthy = 0;
+        else l_truthy = 1;
+        
+        if (right->type == OBJ_BOOLEAN) r_truthy = right->as.bool_val;
+        else if (right->type == OBJ_INT) r_truthy = right->as.int_val != 0;
+        else if (right->type == OBJ_FLOAT) r_truthy = right->as.float_val != 0;
+        else if (right->type == OBJ_STRING) r_truthy = strlen(right->as.string_val) > 0;
+        else if (right->type == OBJ_NULL) r_truthy = 0;
+        else r_truthy = 1;
+        
+        Object* result;
+        if (infix->base.token->type == TOKEN_AND) {
+            result = object_boolean_new(l_truthy && r_truthy);
+        } else {
+            result = object_boolean_new(l_truthy || r_truthy);
+        }
+        safe_free(left);
+        safe_free(right);
+        return result;
+    }
+    
+    /* Null comparisons: x == null, x != null (common for safe request data) */
+    if (left->type == OBJ_NULL || right->type == OBJ_NULL) {
+        MZTokenType op = infix->base.token->type;
+        int l_null = left->type == OBJ_NULL;
+        int r_null = right->type == OBJ_NULL;
+        safe_free(left);
+        safe_free(right);
+        if (op == TOKEN_EQ) return object_boolean_new(l_null && r_null);
+        if (op == TOKEN_NEQ) return object_boolean_new(!(l_null && r_null));
+        return object_error_new("Cannot order null values");
+    }
+
+    /* Boolean equality: x == false, a != b (booleans) */
+    if (left->type == OBJ_BOOLEAN && right->type == OBJ_BOOLEAN) {
+        MZTokenType op = infix->base.token->type;
+        int eq = left->as.bool_val == right->as.bool_val;
+        safe_free(left);
+        safe_free(right);
+        if (op == TOKEN_EQ) return object_boolean_new(eq);
+        if (op == TOKEN_NEQ) return object_boolean_new(!eq);
+        return object_error_new("Cannot order boolean values");
+    }
+
     if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
         if (infix->base.token->type == TOKEN_PLUS) {
             int len = strlen(left->as.string_val) + strlen(right->as.string_val) + 1;
@@ -648,36 +745,6 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
             safe_free(right);
             return object_boolean_new(cmp);
         }
-    }
-    
-    /* Handle logical operators (and, or) with booleans and numbers */
-    if (infix->base.token->type == TOKEN_AND || infix->base.token->type == TOKEN_OR) {
-        int l_truthy = 0;
-        int r_truthy = 0;
-        
-        if (left->type == OBJ_BOOLEAN) l_truthy = left->as.bool_val;
-        else if (left->type == OBJ_INT) l_truthy = left->as.int_val != 0;
-        else if (left->type == OBJ_FLOAT) l_truthy = left->as.float_val != 0;
-        else if (left->type == OBJ_STRING) l_truthy = strlen(left->as.string_val) > 0;
-        else if (left->type == OBJ_NULL) l_truthy = 0;
-        else l_truthy = 1;
-        
-        if (right->type == OBJ_BOOLEAN) r_truthy = right->as.bool_val;
-        else if (right->type == OBJ_INT) r_truthy = right->as.int_val != 0;
-        else if (right->type == OBJ_FLOAT) r_truthy = right->as.float_val != 0;
-        else if (right->type == OBJ_STRING) r_truthy = strlen(right->as.string_val) > 0;
-        else if (right->type == OBJ_NULL) r_truthy = 0;
-        else r_truthy = 1;
-        
-        Object* result;
-        if (infix->base.token->type == TOKEN_AND) {
-            result = object_boolean_new(l_truthy && r_truthy);
-        } else {
-            result = object_boolean_new(l_truthy || r_truthy);
-        }
-        safe_free(left);
-        safe_free(right);
-        return result;
     }
     
     if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
@@ -848,7 +915,9 @@ static Object* eval_while(Interpreter* interp, WhileExpression* while_expr) {
 
 static Object* eval_for(Interpreter* interp, ForExpression* for_expr) {
     Environment* old_env = interp->env;
-    interp->env = env_new(old_env);
+    Environment* loop_env = env_new(old_env);
+    env_set_loop_frame(loop_env);
+    interp->env = loop_env;
     
     if (for_expr->initializer) {
         Object* init = eval_statement(interp, for_expr->initializer);
@@ -915,9 +984,52 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
     Object* iterable = eval_expression(interp, for_in->iterable);
     if (iterable->type == OBJ_ERROR) return iterable;
     
+    /* Iterate over map keys (JS Object.keys semantics) */
+    if (iterable->type == OBJ_MAP) {
+        int count = iterable->as.map.count;
+        char** keys_copy = malloc(sizeof(char*) * count);
+        for (int i = 0; i < count; i++) {
+            keys_copy[i] = strdup(iterable->as.map.keys[i]);
+        }
+        safe_free(iterable);
+
+        Environment* old_env = interp->env;
+        Environment* loop_env = env_new(old_env);
+        env_set_loop_frame(loop_env);
+        interp->env = loop_env;
+
+        for (int i = 0; i < count; i++) {
+            env_set(interp->env, for_in->variable, object_string_new(keys_copy[i]));
+
+            Object* result = eval_block(interp, (BlockStatement*)for_in->body);
+            if (result->type == OBJ_BREAK) {
+                safe_free(result);
+                break;
+            }
+            if (result->type == OBJ_CONTINUE) {
+                safe_free(result);
+                continue;
+            }
+            if (result->type == OBJ_ERROR || result->type == OBJ_RETURN) {
+                env_free(interp->env);
+                interp->env = old_env;
+                for (int j = i; j < count; j++) free(keys_copy[j]);
+                free(keys_copy);
+                return result;
+            }
+            safe_free(result);
+        }
+
+        env_free(interp->env);
+        interp->env = old_env;
+        for (int i = 0; i < count; i++) free(keys_copy[i]);
+        free(keys_copy);
+        return object_null_new();
+    }
+
     if (iterable->type != OBJ_ARRAY) {
         safe_free(iterable);
-        return object_error_new("For-in requires array");
+        return object_error_new("For-in requires array or map");
     }
     
     /* Clone the array to avoid use-after-free when the source variable
@@ -935,7 +1047,9 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
     safe_free(iterable);
     
     Environment* old_env = interp->env;
-    interp->env = env_new(old_env);
+    Environment* loop_env = env_new(old_env);
+    env_set_loop_frame(loop_env);
+    interp->env = loop_env;
     
     for (int i = 0; i < count; i++) {
         env_set(interp->env, for_in->variable, elems_copy[i]);
@@ -970,38 +1084,30 @@ static Object* eval_function(Interpreter* interp, FunctionLiteral* fn) {
     return object_function_new(fn, interp->env);
 }
 
-static Object* eval_call(Interpreter* interp, CallExpression* call) {
-    Object* fn_obj = eval_expression(interp, call->function);
-    if (fn_obj->type == OBJ_ERROR) return fn_obj;
-    
-    Object** args = malloc(sizeof(Object*) * call->arg_count);
-    ASTNode* arg_expr = call->arguments;
-    for (int i = 0; i < call->arg_count; i++) {
-        args[i] = eval_expression(interp, arg_expr);
-        if (args[i]->type == OBJ_ERROR) {
-            Object* err = args[i];  /* Save before freeing args array */
-            for (int j = 0; j < i; j++) safe_free(args[j]);
-            free(args);
-            safe_free(fn_obj);
-            return err;
-        }
-        arg_expr = arg_expr->next;
-    }
-    
+/*
+ * Call a function object (OBJ_FUNCTION or OBJ_BUILTIN) with already-evaluated
+ * arguments. CONSUMES the args (they are bound into the call env / freed).
+ * Returns a newly owned Object. Used by eval_call and by native modules
+ * (via interpreter_call_function) to invoke Mozhi callbacks.
+ */
+static Object* call_function_object(Interpreter* interp, Object* fn_obj,
+                                    Object** args, int arg_count) {
     Object* result;
     
     if (fn_obj->type == OBJ_BUILTIN) {
-        Object* arg_array = object_array_new(call->arg_count);
+        Object* arg_array = object_array_new(arg_count);
         Object** arr_elems = (Object**)arg_array->as.array.elements;
-        for (int i = 0; i < call->arg_count; i++) {
+        for (int i = 0; i < arg_count; i++) {
             arr_elems[i] = args[i];
         }
         
-        BuiltinFn fn = NULL;
-        for (int i = 0; i < builtin_count; i++) {
-            if (strcmp(builtins[i].name, fn_obj->as.builtin.name) == 0) {
-                fn = builtins[i].fn;
-                break;
+        BuiltinFn fn = fn_obj->as.builtin.fn;
+        if (!fn) {
+            for (int i = 0; i < builtin_count; i++) {
+                if (strcmp(builtins[i].name, fn_obj->as.builtin.name) == 0) {
+                    fn = builtins[i].fn;
+                    break;
+                }
             }
         }
         
@@ -1010,15 +1116,11 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
         } else {
             result = object_error_new("Unknown builtin function");
         }
-        /* Free arg_array: free non-array elements (clones), skip arrays (shared).
-         * Arrays from identifier evaluation are raw env pointers and must not
-         * be freed here. Array literals are owned by the arg_array and would
-         * leak, but that's a minor leak. */
+        /* Release every argument reference (ref-counted objects just
+         * decrement; scalars are freed). */
         Object** aelems = (Object**)arg_array->as.array.elements;
         for (int i = 0; i < arg_array->as.array.count; i++) {
-            if (aelems[i]->type != OBJ_ARRAY) {
-                object_free(aelems[i]);
-            }
+            object_free(aelems[i]);
         }
         free(arg_array->as.array.elements);
         free(arg_array);
@@ -1045,7 +1147,7 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
                 Environment* init_env = env_new(method->as.function.env);
                 env_set(init_env, "self", instance);
                 
-                for (int j = 0; j < init_fn->param_count && j < call->arg_count; j++) {
+                for (int j = 0; j < init_fn->param_count && j < arg_count; j++) {
                     env_set(init_env, init_fn->param_names[j], object_clone(args[j]));
                 }
                 
@@ -1065,9 +1167,40 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
         return instance;
     }
     
+    if (fn_obj->type == OBJ_NATIVE) {
+        /* Native objects with a "call" method are callable, e.g. the
+         * middleware `next` continuation: next() advances the chain. */
+        const NativeDef* ndef = fn_obj->as.native.def;
+        const NativeMethod* nm = NULL;
+        if (ndef && ndef->methods) {
+            for (int i = 0; i < ndef->method_count; i++) {
+                if (strcmp(ndef->methods[i].name, "call") == 0) { nm = &ndef->methods[i]; break; }
+            }
+        }
+        if (nm) {
+            Object* arg_array = object_array_new(arg_count + 1);
+            Object** arr_elems = (Object**)arg_array->as.array.elements;
+            arr_elems[0] = fn_obj;
+            for (int i = 0; i < arg_count; i++) arr_elems[i + 1] = args[i];
+            Object* result = nm->fn(arg_array);
+            for (int i = 0; i < arg_count; i++) {
+                if (args[i] != result) object_free(args[i]);
+            }
+            free(arg_array->as.array.elements);
+            free(arg_array);
+            free(args);
+            safe_free(fn_obj);
+            return result;
+        }
+        safe_free(fn_obj);
+        for (int i = 0; i < arg_count; i++) safe_free(args[i]);
+        free(args);
+        return object_error_new("Native object is not callable");
+    }
+    
     if (fn_obj->type != OBJ_FUNCTION) {
         safe_free(fn_obj);
-        for (int i = 0; i < call->arg_count; i++) safe_free(args[i]);
+        for (int i = 0; i < arg_count; i++) safe_free(args[i]);
         free(args);
         return object_error_new("Not a function");
     }
@@ -1076,15 +1209,16 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     Environment* fn_env = fn_obj->as.function.env;
     Environment* call_env = env_new(fn_env);
     
-    /* Clone array arguments before storing in call_env, since arrays from
-     * identifier evaluation are shared (raw env pointers). env_free(call_env)
-     * will free all values, so we need owned copies. */
+    /* Bind parameters by TRANSFERRING each argument's reference (args are
+     * +1-owned by the caller). Reference types (arrays/maps) are passed by
+     * reference so mutations like push() are visible to the caller. */
     for (int i = 0; i < fn_def->param_count; i++) {
-        if (args[i]->type == OBJ_ARRAY) {
-            env_set(call_env, fn_def->param_names[i], object_clone(args[i]));
-        } else {
-            env_set(call_env, fn_def->param_names[i], args[i]);
-        }
+        env_set(call_env, fn_def->param_names[i], args[i]);
+    }
+    int bound = fn_def->param_count;
+    /* release unbound extra args */
+    for (int i = bound; i < arg_count; i++) {
+        object_free(args[i]);
     }
     
     Environment* old_env = interp->env;
@@ -1120,6 +1254,42 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     return result;
 }
 
+/* Public API for native modules: call a Mozhi function with arguments.
+ * CONSUMES args (transfers ownership). Returns newly owned Object.
+ * The function object is cloned (shallow) first so callers may keep
+ * their stored reference valid across calls. */
+Object* interpreter_call_function(struct Interpreter* interp, Object* fn,
+                                  Object** args, int argc) {
+    if (!fn) {
+        for (int i = 0; i < argc; i++) safe_free(args[i]);
+        free(args);
+        return object_error_new("interpreter_call_function: null function");
+    }
+    Object* fn_clone = object_clone(fn);
+    return call_function_object(interp, fn_clone, args, argc);
+}
+
+static Object* eval_call(Interpreter* interp, CallExpression* call) {
+    Object* fn_obj = eval_expression(interp, call->function);
+    if (fn_obj->type == OBJ_ERROR) return fn_obj;
+    
+    Object** args = malloc(sizeof(Object*) * call->arg_count);
+    ASTNode* arg_expr = call->arguments;
+    for (int i = 0; i < call->arg_count; i++) {
+        args[i] = eval_expression(interp, arg_expr);
+        if (args[i]->type == OBJ_ERROR) {
+            Object* err = args[i];  /* Save before freeing args array */
+            for (int j = 0; j < i; j++) safe_free(args[j]);
+            free(args);
+            safe_free(fn_obj);
+            return err;
+        }
+        arg_expr = arg_expr->next;
+    }
+    
+    return call_function_object(interp, fn_obj, args, call->arg_count);
+}
+
 static Object* eval_array(Interpreter* interp, ArrayLiteral* arr) {
     int count = arr->count;
     Object* array = object_array_new(count);
@@ -1128,11 +1298,12 @@ static Object* eval_array(Interpreter* interp, ArrayLiteral* arr) {
     for (int i = 0; i < count; i++) {
         elements[i] = eval_expression(interp, elem);
         if (elements[i]->type == OBJ_ERROR) {
+            Object* err = elements[i];   /* save before freeing the array */
             for (int j = 0; j < i; j++) object_free(elements[j]);
             free(elements);
             array->as.array.elements = NULL;
             object_free(array);
-            return elements[i];
+            return err;
         }
         elem = elem->next;
     }
@@ -1170,10 +1341,26 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
         return result;
     }
     
-    /* Map indexing: map["key"] returns the value */
-    if (left->type == OBJ_ARRAY && left->as.array.count > 0) {
-        /* Check if this is a map (stored as array of key-value pairs) */
-        /* For now, we support array indexing only */
+    /* Map indexing: map["key"] returns the value (null if missing) */
+    if (left->type == OBJ_MAP) {
+        if (index->type != OBJ_STRING) {
+            safe_free(left);
+            safe_free(index);
+            return object_error_new("Map index must be a string key");
+        }
+        Object* val = map_get(left, index->as.string_val);
+        Object* result;
+        if (!val) {
+            result = object_null_new();   /* missing key -> null (safe read) */
+        } else if (val->type == OBJ_ARRAY || val->type == OBJ_MAP) {
+            val->ref_count++;             /* reference types stay shared */
+            result = val;
+        } else {
+            result = object_clone(val);
+        }
+        safe_free(left);
+        safe_free(index);
+        return result;
     }
     
     if (left->type != OBJ_ARRAY) {
@@ -1203,19 +1390,91 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
 }
 
 /*
- * Resolve the exact element slot (Object**) that an index assignment target
- * refers to, so `a[i] = v` and nested `m[i][j] = v` mutate the array in place.
+ * Resolve the exact element slot (Object**) that an assignment target refers
+ * to, so `a[i] = v`, `m["k"] = v`, `m.k = v` and nested chains mutate the
+ * container in place.
+ *
+ * Supported targets:
+ *   NODE_INDEX      -> array[i] | map["key"]   (chains supported)
+ *   NODE_METHOD_CALL with arg_count==0 -> map.key (chains supported)
  *
  * On success returns the address of the element pointer to write into and
  * leaves *err as NULL. On failure returns NULL and sets *err to an
  * OBJ_ERROR object (caller must return it, not free it).
- *
- * Handles chains recursively:
- *   a[i]      -> left is Identifier => parent = env_get("a")
- *   m[i][j]   -> left is Index     => parent = *resolve(i)  (the row array)
  */
-static Object** eval_index_slot(Interpreter* interp, ASTNode* target, Object** err) {
+static Object** resolve_value_slot(Interpreter* interp, ASTNode* target, Object** err);
+
+/* Resolve the parent container of a slot target. Returns the container
+ * object (raw, shared) or NULL with *err set. */
+static Object* resolve_slot_parent(Interpreter* interp, ASTNode* node, Object** err) {
+    if (node->type == NODE_IDENTIFIER) {
+        Identifier* ident = (Identifier*)node;
+        Object* parent = env_get(interp->env, ident->base.token->literal);
+        if (!parent) { *err = object_error_new("Undefined variable"); return NULL; }
+        return parent;
+    }
+    if (node->type == NODE_INDEX || node->type == NODE_METHOD_CALL) {
+        Object** slot = resolve_value_slot(interp, node, err);
+        if (!slot || *err) return NULL;
+        return *slot;
+    }
+    if (node->type == NODE_CALL) {
+        /* e.g. fn()[0] = x is not supported, but parse data from a call:
+         * req.json()["a"] = 1 — evaluate the call and use its result. */
+        Object* v = eval_expression(interp, node);
+        if (v->type == OBJ_ERROR) { *err = v; return NULL; }
+        if (v->type != OBJ_MAP && v->type != OBJ_ARRAY) {
+            *err = object_error_new("Assignment target is not a container");
+            return NULL;
+        }
+        /* NOTE: the returned container is owned by us; the slot lives inside
+         * it. Caller must use it before freeing. We intentionally leak-free
+         * by transferring ownership into the interpreter's env under a
+         * reserved name so it lives as long as the env. */
+        static int tmp_counter = 0;
+        char tmpname[64];
+        snprintf(tmpname, sizeof(tmpname), "@tmp%d", tmp_counter++);
+        env_set(interp->env, tmpname, v);
+        return v;
+    }
+    *err = object_error_new("Invalid assignment target");
+    return NULL;
+}
+
+static Object** resolve_value_slot(Interpreter* interp, ASTNode* target, Object** err) {
     *err = NULL;
+
+    if (target->type == NODE_METHOD_CALL) {
+        MethodCallExpression* mc = (MethodCallExpression*)target;
+        if (mc->arg_count != 0) {
+            *err = object_error_new("Invalid assignment target");
+            return NULL;
+        }
+        /* Property access: parent.method */
+        Object* parent = resolve_slot_parent(interp, mc->object, err);
+        if (!parent || *err) return NULL;
+        if (parent->type != OBJ_MAP) {
+            *err = object_error_new("Cannot assign to property of non-map value");
+            return NULL;
+        }
+        const char* key = mc->method;
+        /* Find existing key slot or create one */
+        for (int i = 0; i < parent->as.map.count; i++) {
+            if (strcmp(parent->as.map.keys[i], key) == 0) {
+                return &parent->as.map.values[i];
+            }
+        }
+        /* Create the key (JS-like: assignment creates missing keys) */
+        map_set(parent, key, object_null_new());
+        for (int i = 0; i < parent->as.map.count; i++) {
+            if (strcmp(parent->as.map.keys[i], key) == 0) {
+                return &parent->as.map.values[i];
+            }
+        }
+        *err = object_error_new("Map insert failed");
+        return NULL;
+    }
+
     if (target->type != NODE_INDEX) {
         *err = object_error_new("Invalid assignment target");
         return NULL;
@@ -1224,29 +1483,48 @@ static Object** eval_index_slot(Interpreter* interp, ASTNode* target, Object** e
 
     Object* index = eval_expression(interp, idx->index);
     if (index->type == OBJ_ERROR) { *err = index; return NULL; }
-    if (index->type != OBJ_INT) { safe_free(index); *err = object_error_new("Index must be integer"); return NULL; }
-    int i = index->as.int_val;
-    safe_free(index);
-    if (i < 0) { *err = object_error_new("Index out of bounds"); return NULL; }
 
-    Object* parent = NULL;
-    if (idx->left->type == NODE_INDEX) {
-        Object** row_slot = eval_index_slot(interp, idx->left, err);
-        if (!row_slot || *err) return NULL;
-        parent = *row_slot;
-    } else if (idx->left->type == NODE_IDENTIFIER) {
-        Identifier* ident = (Identifier*)idx->left;
-        parent = env_get(interp->env, ident->base.token->literal);
-        if (!parent) { *err = object_error_new("Undefined variable"); return NULL; }
-    } else {
-        *err = object_error_new("Invalid assignment target");
+    Object* parent = resolve_slot_parent(interp, idx->left, err);
+    if (!parent || *err) { safe_free(index); return NULL; }
+
+    if (parent->type == OBJ_MAP) {
+        if (index->type != OBJ_STRING) {
+            safe_free(index);
+            *err = object_error_new("Map index must be a string key");
+            return NULL;
+        }
+        const char* key = index->as.string_val;
+        for (int i = 0; i < parent->as.map.count; i++) {
+            if (strcmp(parent->as.map.keys[i], key) == 0) {
+                safe_free(index);
+                return &parent->as.map.values[i];
+            }
+        }
+        map_set(parent, key, object_null_new());
+        for (int i = 0; i < parent->as.map.count; i++) {
+            if (strcmp(parent->as.map.keys[i], key) == 0) {
+                safe_free(index);
+                return &parent->as.map.values[i];
+            }
+        }
+        safe_free(index);
+        *err = object_error_new("Map insert failed");
         return NULL;
     }
 
     if (parent->type != OBJ_ARRAY) {
+        safe_free(index);
         *err = object_error_new("Index target is not an array");
         return NULL;
     }
+    if (index->type != OBJ_INT) {
+        safe_free(index);
+        *err = object_error_new("Index must be integer");
+        return NULL;
+    }
+    int i = index->as.int_val;
+    safe_free(index);
+    if (i < 0) { *err = object_error_new("Index out of bounds"); return NULL; }
     if (i >= parent->as.array.count) {
         *err = object_error_new("Index out of bounds");
         return NULL;
@@ -1302,6 +1580,41 @@ static Object* eval_match(Interpreter* interp, MatchExpression* match) {
     return object_null_new();
 }
 
+static Object* eval_map(Interpreter* interp, MapLiteral* node) {
+    Object* map = object_map_new();
+    ASTNode* key_node = node->keys;
+    ASTNode* val_node = node->values;
+    for (int i = 0; i < node->count; i++) {
+        /* Keys: identifiers are used literally, strings for dynamic keys */
+        const char* key = NULL;
+        char* owned_key = NULL;
+        if (key_node->type == NODE_IDENTIFIER) {
+            key = key_node->token->literal;
+        } else if (key_node->type == NODE_STRING) {
+            key = ((StringLiteral*)key_node)->value;
+        } else {
+            Object* kv = eval_expression(interp, key_node);
+            if (kv->type == OBJ_ERROR) { object_free(map); return kv; }
+            if (kv->type == OBJ_STRING) { owned_key = strdup(kv->as.string_val); }
+            object_free(kv);
+            key = owned_key;
+        }
+        if (!key) { object_free(map); return object_error_new("Map keys must be strings"); }
+
+        Object* value = eval_expression(interp, val_node);
+        if (value->type == OBJ_ERROR) {
+            free(owned_key);
+            object_free(map);
+            return value;
+        }
+        map_set(map, key, value);   /* map_set takes ownership of value */
+        free(owned_key);
+        key_node = key_node->next;
+        val_node = val_node->next;
+    }
+    return map;
+}
+
 static Object* eval_expression(Interpreter* interp, ASTNode* node) {
     if (!node) return object_null_new();
     
@@ -1338,10 +1651,14 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             if (!val) {
                 return object_error_new("Undefined variable");
             }
-            /* Arrays are reference types (for push/pop mutation).
-             * Other types are cloned to avoid double-free. */
-            if (val->type == OBJ_ARRAY) {
-                return val;  /* return raw pointer — caller must NOT free this */
+            /* Arrays and maps are reference types (for push/pop/set mutation):
+             * return the raw object with an extra reference (ref_count++).
+             * Callers own exactly one reference and release it with
+             * object_free; the environment keeps its own. Other types are
+             * cloned. */
+            if (val->type == OBJ_ARRAY || val->type == OBJ_MAP) {
+                val->ref_count++;
+                return val;
             }
             return object_clone(val);
         }
@@ -1386,6 +1703,9 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
         case NODE_ARRAY:
             return eval_array(interp, (ArrayLiteral*)node);
         
+        case NODE_MAP:
+            return eval_map(interp, (MapLiteral*)node);
+        
         case NODE_INDEX:
             return eval_index(interp, (IndexExpression*)node);
         
@@ -1398,18 +1718,20 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             if (value->type == OBJ_ERROR) return value;
             
             if (assign->left->type != NODE_IDENTIFIER &&
-                assign->left->type != NODE_INDEX) {
+                assign->left->type != NODE_INDEX &&
+                assign->left->type != NODE_METHOD_CALL) {
                 safe_free(value);
                 return object_error_new("Invalid assignment target");
             }
 
-            if (assign->left->type == NODE_INDEX) {
-                /* Array element assignment: a[i] = v  or  m[i][j] = v */
+            if (assign->left->type != NODE_IDENTIFIER) {
+                /* Container assignment: a[i] = v, m["k"] = v, m.k = v.
+                 * The evaluated value's reference is transferred into the slot. */
                 Object* err = NULL;
-                Object** slot = eval_index_slot(interp, assign->left, &err);
+                Object** slot = resolve_value_slot(interp, assign->left, &err);
                 if (!slot) { safe_free(value); return err ? err : object_error_new("Invalid assignment target"); }
                 Object* old = *slot;
-                *slot = object_clone(value);
+                *slot = value;
                 if (old) object_free(old);
                 return object_clone(value);
             }
@@ -1425,14 +1747,15 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
         case NODE_COMPOUND_ASSIGN: {
             CompoundAssignExpression* ca = (CompoundAssignExpression*)node;
             if (ca->target->type != NODE_IDENTIFIER &&
-                ca->target->type != NODE_INDEX) {
+                ca->target->type != NODE_INDEX &&
+                ca->target->type != NODE_METHOD_CALL) {
                 return object_error_new("Invalid compound assignment target");
             }
 
-            /* Index target: a[i] += v  or  m[i][j] *= v */
-            if (ca->target->type == NODE_INDEX) {
+            /* Container target: a[i] += v, m.k *= v */
+            if (ca->target->type != NODE_IDENTIFIER) {
                 Object* err = NULL;
-                Object** slot = eval_index_slot(interp, ca->target, &err);
+                Object** slot = resolve_value_slot(interp, ca->target, &err);
                 if (!slot) return err ? err : object_error_new("Invalid compound assignment target");
                 Object* old_val = *slot;
                 Object* rhs = eval_expression(interp, ca->value);
@@ -1523,7 +1846,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 }
                 /* If the member is not a function, treat it as a constant access.
                  * If args were passed, that's an error; otherwise return the value. */
-                if (fn_obj->type != OBJ_FUNCTION) {
+                if (fn_obj->type != OBJ_FUNCTION && fn_obj->type != OBJ_BUILTIN) {
                     if (mc->arg_count > 0) {
                         char err[300];
                         snprintf(err, sizeof(err), "'%s.%s' is not a function",
@@ -1543,7 +1866,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     while (arg && i < arg_count) {
                         Object* v = eval_expression(interp, arg);
                         if (v && v->type == OBJ_ERROR) {
-                            for (int j = 0; j < i; j++) object_free(args[j]);
+                            for (int j = 0; j < i; j++) safe_free(args[j]);
                             free(args);
                             return v;
                         }
@@ -1552,26 +1875,56 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     }
                 }
 
+                Object* result = NULL;
+
+                if (fn_obj->type == OBJ_BUILTIN) {
+                    /* Native module function: dispatch through the builtin */
+                    BuiltinFn bfn = fn_obj->as.builtin.fn;
+                    if (!bfn) {
+                        for (int i = 0; i < builtin_count; i++) {
+                            if (strcmp(builtins[i].name, fn_obj->as.builtin.name) == 0) {
+                                bfn = builtins[i].fn;
+                                break;
+                            }
+                        }
+                    }
+                    if (!bfn) {
+                        result = object_error_new("Unknown native module function");
+                    } else {
+                        Object* arg_array = object_array_new(arg_count);
+                        Object** arr_elems = (Object**)arg_array->as.array.elements;
+                        for (int i = 0; i < arg_count; i++) arr_elems[i] = args[i];
+                        result = bfn(arg_array);
+                        /* Release every argument reference (ref-counted). */
+                        for (int i = 0; i < arg_count; i++) {
+                            object_free(args[i]);
+                        }
+                        free(arg_array->as.array.elements);
+                        free(arg_array);
+                    }
+                    free(args);
+                    return result;
+                }
+
                 /* Call the function with the module's env as the closure env */
                 FunctionLiteral* def = fn_obj->as.function.def;
                 Environment* fn_env = env_new(fn_obj->as.function.env);
 
-                /* Bind parameters — clone array args (shared), pass others directly. */
+                /* Bind parameters by transferring each argument reference. */
                 int n = def->param_count;
                 if (n > arg_count) n = arg_count;
                 for (int i = 0; i < n; i++) {
-                    if (args[i]->type == OBJ_ARRAY) {
-                        env_set(fn_env, def->param_names[i], object_clone(args[i]));
-                    } else {
-                        env_set(fn_env, def->param_names[i], args[i]);
-                    }
+                    env_set(fn_env, def->param_names[i], args[i]);
+                }
+                for (int i = n; i < arg_count; i++) {
+                    object_free(args[i]);
                 }
 
                 /* Save current env, switch to fn_env, evaluate body, restore */
                 Environment* saved_env = interp->env;
                 interp->env = fn_env;
 
-                Object* result = eval_block(interp, (BlockStatement*)def->body);
+                result = eval_block(interp, (BlockStatement*)def->body);
 
                 interp->env = saved_env;
                 env_free(fn_env);
@@ -1582,21 +1935,14 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     Object* val = result->as.return_val.value;
                     result->as.return_val.value = NULL;
                     object_free(result);
-                    if (val && val->type == OBJ_ARRAY) {
+                    if (val && (val->type == OBJ_ARRAY || val->type == OBJ_MAP)) {
                         result = object_clone(val);
                     } else {
                         result = val;
                     }
                 }
 
-                /* Free evaluated args. Non-array args were consumed by env_set
-                 * (and freed by env_free), so we must NOT double-free them.
-                 * Array args were cloned, so the originals still need freeing. */
-                for (int i = 0; i < arg_count; i++) {
-                    if (args[i]->type == OBJ_ARRAY) {
-                        object_free(args[i]);
-                    }
-                }
+                /* All args were transferred into fn_env — nothing to free here. */
                 free(args);
 
                 return result;
@@ -1760,6 +2106,121 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 /* Fall through to builtin method call if no string method matched */
             }
             
+            /* Native objects (server handles, request/response, db connections) */
+            if (obj->type == OBJ_NATIVE) {
+                const NativeDef* ndef = obj->as.native.def;
+                if (!ndef || !ndef->methods) {
+                    return object_error_new("Native object has no methods");
+                }
+                const NativeMethod* nm = NULL;
+                for (int i = 0; i < ndef->method_count; i++) {
+                    if (strcmp(ndef->methods[i].name, mc->method) == 0) {
+                        nm = &ndef->methods[i];
+                        break;
+                    }
+                }
+                if (!nm) {
+                    char err[300];
+                    snprintf(err, sizeof(err), "Native %s has no method '%s'",
+                             ndef->kind ? ndef->kind : "object", mc->method);
+                    return object_error_new(err);
+                }
+                Object** args = malloc(sizeof(Object*) * (mc->arg_count + 1));
+                args[0] = obj;
+                int arg_count = 1;
+                ASTNode* arg_expr = mc->arguments;
+                for (int i = 0; i < mc->arg_count; i++) {
+                    args[arg_count++] = eval_expression(interp, arg_expr);
+                    arg_expr = arg_expr->next;
+                }
+                Object* arg_array = object_array_new(arg_count);
+                Object** arr_elems = (Object**)arg_array->as.array.elements;
+                for (int i = 0; i < arg_count; i++) arr_elems[i] = args[i];
+
+                Object* result = nm->fn(arg_array);
+
+                /* Release every argument reference (ref-counted), including
+                 * the native self object's shell — unless the method returned
+                 * self itself (chainable calls like res.status(404)), in
+                 * which case self's reference becomes the result's. */
+                for (int i = 0; i < arg_count; i++) {
+                    if (args[i] != result) object_free(args[i]);
+                }
+                free(arg_array->as.array.elements);
+                free(arg_array);
+                free(args);
+                return result;
+            }
+
+            /* Map property access and methods */
+            if (obj->type == OBJ_MAP) {
+                Object* result = NULL;
+                int is_method = mc->arg_count > 0 ||
+                                strcmp(mc->method, "len") == 0 ||
+                                strcmp(mc->method, "keys") == 0 ||
+                                strcmp(mc->method, "values") == 0;
+                if (!is_method && mc->arg_count == 0) {
+                    /* Property read: missing keys yield null (safe read) */
+                    Object* val = map_get(obj, mc->method);
+                    if (!val) {
+                        result = object_null_new();
+                    } else if (val->type == OBJ_ARRAY || val->type == OBJ_MAP) {
+                        val->ref_count++;  /* reference types stay shared */
+                        result = val;
+                    } else {
+                        result = object_clone(val);
+                    }
+                    return result;
+                }
+                if (strcmp(mc->method, "keys") == 0) {
+                    result = object_array_new(obj->as.map.count);
+                    Object** elems = (Object**)result->as.array.elements;
+                    for (int i = 0; i < obj->as.map.count; i++) {
+                        elems[i] = object_string_new(obj->as.map.keys[i]);
+                    }
+                } else if (strcmp(mc->method, "values") == 0) {
+                    result = object_array_new(obj->as.map.count);
+                    Object** elems = (Object**)result->as.array.elements;
+                    for (int i = 0; i < obj->as.map.count; i++) {
+                        elems[i] = object_clone(obj->as.map.values[i]);
+                    }
+                } else if (strcmp(mc->method, "has") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* key_val = eval_expression(interp, arg);
+                    if (key_val->type == OBJ_STRING) {
+                        result = object_boolean_new(map_has(obj, key_val->as.string_val));
+                    } else {
+                        result = object_error_new("has: key must be a string");
+                    }
+                    safe_free(key_val);
+                } else if (strcmp(mc->method, "delete") == 0 && mc->arg_count >= 1) {
+                    ASTNode* arg = mc->arguments;
+                    Object* key_val = eval_expression(interp, arg);
+                    if (key_val->type == OBJ_STRING) {
+                        result = object_boolean_new(map_delete(obj, key_val->as.string_val));
+                    } else {
+                        result = object_error_new("delete: key must be a string");
+                    }
+                    safe_free(key_val);
+                } else if (strcmp(mc->method, "len") == 0) {
+                    result = object_int_new(obj->as.map.count);
+                } else if (strcmp(mc->method, "set") == 0 && mc->arg_count >= 2) {
+                    ASTNode* arg = mc->arguments;
+                    Object* key_val = eval_expression(interp, arg);
+                    Object* val_val = eval_expression(interp, arg->next);
+                    if (key_val->type == OBJ_STRING) {
+                        map_set(obj, key_val->as.string_val, object_clone(val_val));
+                        result = object_null_new();
+                    } else {
+                        result = object_error_new("set: key must be a string");
+                    }
+                    safe_free(key_val);
+                    safe_free(val_val);
+                }
+                if (result) return result;
+                return object_error_new("Unknown map method");
+            }
+
             /* Array methods */
             if (obj->type == OBJ_ARRAY) {
                 Object* result = NULL;
@@ -1837,7 +2298,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             
             Object** aelems = (Object**)arg_array->as.array.elements;
             for (int i = 0; i < arg_array->as.array.count; i++) {
-                if (aelems[i]->type != OBJ_ARRAY) {
+                if (!is_ref_type(aelems[i]->type)) {
                     object_free(aelems[i]);
                 }
             }

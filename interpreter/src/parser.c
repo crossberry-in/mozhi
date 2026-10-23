@@ -829,22 +829,25 @@ static ASTNode* parser_parse_expression_statement(Parser* parser) {
     return (ASTNode*)node;
 }
 
-/* Parse a map/object literal: { key: value, key2: value2 } */
+/* Parse a map/object literal: { key: value, key2: value2 }
+ * Keys are identifiers (used literally, not evaluated) or strings.
+ * Produces a NODE_MAP with parallel key/value lists. */
 static ASTNode* parser_parse_map_literal(Parser* parser) {
     /* cur = { when called as prefix */
     parser_next_token(parser); /* skip {, cur = first key or } */
 
-    ArrayLiteral* node = (ArrayLiteral*)ast_node_new(NODE_ARRAY, parser->cur_token);
+    MapLiteral* node = (MapLiteral*)ast_node_new(NODE_MAP, parser->cur_token);
+    node->keys = NULL;
+    node->values = NULL;
     node->count = 0;
-    node->elements = NULL;
 
     if (parser_cur_token_is(parser, TOKEN_RBRACE)) {
-        parser_next_token(parser); /* skip } */
+        /* Leave cur at } for the caller (expression context) */
         return (ASTNode*)node;
     }
 
-    /* Parse key-value pairs */
-    ASTNode* last = NULL;
+    ASTNode* last_key = NULL;
+    ASTNode* last_val = NULL;
     while (!parser_cur_token_is(parser, TOKEN_RBRACE) && !parser_cur_token_is(parser, TOKEN_EOF)) {
         /* key : value — key is an identifier or string */
         ASTNode* key;
@@ -867,32 +870,37 @@ static ASTNode* parser_parse_map_literal(Parser* parser) {
         /* Parse value */
         ASTNode* value = parser_parse_expression(parser, PREC_LOWEST);
 
-        /* Store as a 2-element pair: key node -> value node */
-        key->next = value;
-        if (!node->elements) {
-            node->elements = key;
-            last = value;
+        if (!node->keys) {
+            node->keys = key;
+            node->values = value;
         } else {
-            last->next = key;
-            last = value;
+            last_key->next = key;
+            last_val->next = value;
         }
+        last_key = key;
+        last_val = value;
         node->count++;
 
         if (parser_peek_token_is(parser, TOKEN_COMMA)) {
             parser_next_token(parser); /* cur = comma */
             parser_next_token(parser); /* skip comma to next key */
+        } else if (parser_peek_token_is(parser, TOKEN_RBRACE)) {
+            /* value was a nested container that stopped at its own '}':
+             * advance cur to THIS map's closing '}' */
+            parser_next_token(parser);
+            break;
         } else {
             break;
         }
     }
 
-    /* Expect } */
-    if (!parser_expect_peek(parser, TOKEN_RBRACE)) {
-        parser_add_error(parser, "Expected '}' in map literal");
-        return NULL;
+    /* Expect } — leave cur at } (caller advances in expression context) */
+    if (!parser_cur_token_is(parser, TOKEN_RBRACE)) {
+        if (!parser_expect_peek(parser, TOKEN_RBRACE)) {
+            parser_add_error(parser, "Expected '}' in map literal");
+            return NULL;
+        }
     }
-    /* cur = }, advance past for expression context */
-    parser_next_token(parser);
 
     return (ASTNode*)node;
 }
@@ -901,6 +909,10 @@ static ASTNode* parser_parse_map_literal(Parser* parser) {
 
 static ASTNode* parser_parse_statement(Parser* parser) {
     switch (parser->cur_token->type) {
+        case TOKEN_SEMICOLON:
+            /* Empty statement: the caller advances past the ';'.
+             * Needed because map literals end with cur on '}'. */
+            return NULL;
         case TOKEN_CONST: return parser_parse_const(parser);
         case TOKEN_FN: return parser_parse_func(parser);
         case TOKEN_IF: return parser_parse_if(parser);

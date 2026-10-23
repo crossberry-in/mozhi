@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }} — Mozhi Web</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <header>
+        <a class="brand" href="/">Mozhi Web</a>
+        <span class="tag">{{ tagline }}</span>
+    </header>
+    <main>
+        {% block content %}{% endblock %}
+    </main>
+    <footer>
+        <p>Powered by <strong>Mozhi</strong> — native server, zero external runtimes.</p>
+    </footer>
+    <script src="/app.js"></script>
+</body>
+</html>
