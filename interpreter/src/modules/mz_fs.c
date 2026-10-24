@@ -116,13 +116,19 @@ char* mz_fs_resolve(const char* user_path, char* errbuf, size_t errlen) {
         }
         return strdup(resolved);
     }
-    /* Target doesn't exist (yet) — verify the longest existing parent */
+    /*
+     * Target may not exist yet (e.g. fs.mkdir("new/a/b")). Walk upward
+     * until an existing ancestor is found and canonicalize it. Checking
+     * only the immediate parent is unsafe: if that parent does not exist,
+     * an earlier symlink in the path could escape the sandbox.
+     */
     char parent[PATH_MAX];
-    strncpy(parent, clean, sizeof(parent) - 1);
-    parent[sizeof(parent) - 1] = 0;
-    char* last_slash = strrchr(parent, '/');
-    if (last_slash && last_slash != parent) {
-        *last_slash = 0;
+    if (strlen(clean) >= sizeof(parent)) {
+        snprintf(errbuf, errlen, "fs: path is too long");
+        return NULL;
+    }
+    strcpy(parent, clean);
+    for (;;) {
         char presolved[PATH_MAX];
         if (realpath(parent, presolved)) {
             size_t pl = strlen(presolved);
@@ -132,6 +138,32 @@ char* mz_fs_resolve(const char* user_path, char* errbuf, size_t errlen) {
                 snprintf(errbuf, errlen, "fs: path escapes sandbox root: %s", user_path);
                 return NULL;
             }
+            break;
+        }
+        char* last_slash = strrchr(parent, '/');
+        if (!last_slash) {
+            snprintf(errbuf, errlen, "fs: cannot resolve parent for '%s'", user_path);
+            return NULL;
+        }
+        if (last_slash == parent) {
+            parent[1] = 0; /* reached filesystem root */
+            if (strcmp(parent, "/") == 0) {
+                char presolved_root[PATH_MAX];
+                if (!realpath(parent, presolved_root)) {
+                    snprintf(errbuf, errlen, "fs: cannot resolve parent for '%s'", user_path);
+                    return NULL;
+                }
+                size_t pl = strlen(presolved_root);
+                size_t fl = strlen(g_fs_root);
+                if (pl < fl || strncmp(presolved_root, g_fs_root, fl) != 0 ||
+                    (pl > fl && presolved_root[fl] != '/')) {
+                    snprintf(errbuf, errlen, "fs: path escapes sandbox root: %s", user_path);
+                    return NULL;
+                }
+                break;
+            }
+        } else {
+            *last_slash = 0;
         }
     }
     return strdup(clean);
@@ -237,7 +269,7 @@ static Object* fs_list(Object* args) {
         char fullpath[PATH_MAX];
         snprintf(fullpath, sizeof(fullpath), "%s/%s", abs, name);
         struct stat st;
-        int is_dir = S_ISDIR(st.st_mode);
+        int is_dir = 0;
         long long size = 0;
         if (lstat(fullpath, &st) == 0) {
             is_dir = S_ISDIR(st.st_mode);
