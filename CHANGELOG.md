@@ -4,6 +4,40 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.1.0] — 2026-10-24 — Security Hardening Pass
+
+### Fixed — Security
+- **fs sandbox**: path resolution for not-yet-existing targets now validates
+  the nearest *existing* ancestor with `realpath()`. The previous check only
+  validated the immediate parent, so a symlinked directory earlier in the
+  path could escape the sandbox when intermediate directories did not
+  exist. Time-of-check/time-of-use races from concurrent filesystem changes
+  remain out of scope (documented in docs/WEB_GUIDE.md).
+- **fs.list**: initialize entry metadata before `lstat()` and set metadata
+  only when the call succeeds (fixes undefined behavior on stat failure).
+- **HTTP server**: request headers are now bounded and time-limited —
+  64 KiB aggregate header cap, a single monotonic-clock deadline enforced
+  across the request line and all header lines, and oversized header lines
+  are rejected instead of being silently truncated and accepted.
+
+### Added — Tests & CI
+- `tests/hardening_test.sh`: regression suite for the fixes above
+  (symlink-ancestor escape, header deadline, oversized header line,
+  64 KiB aggregate cap, post-attack liveness).
+- `make -C interpreter test` repaired: the target referenced a
+  non-existent `tests/run_tests.mz`; it now runs the real unit suites
+  (math, json, map, fs_sandbox), the HTTP integration suite and the
+  hardening suite.
+- `make debug` now builds with ASan + UBSan and undefined behavior is
+  fatal (`-fno-sanitize-recover=undefined`).
+- New GitHub Actions workflow (`.github/workflows/interpreter-tests.yml`)
+  runs the release test matrix plus sanitizer unit suites on every push
+  and pull request.
+- Known limitation (pre-existing, unchanged by this release): the
+  interpreter retains part of its heap until process exit; sanitizer runs
+  should set `ASAN_OPTIONS=detect_leaks=0` and rely on UBSan for
+  undefined-behavior detection.
+
 ## [3.0.0] — 2026-10-24 — Native Full-Stack Web Platform
 
 Mozhi becomes a full-stack development language: HTTP server, HTML
