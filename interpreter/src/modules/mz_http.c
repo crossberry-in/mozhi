@@ -54,6 +54,7 @@
 #define DEFAULT_READ_TIMEOUT 15     /* seconds */
 #define DEFAULT_BODY_LIMIT (1024 * 1024)
 #define MAX_HEADERS 100
+#define MAX_HEADER_BYTES (64 * 1024)
 #define REQ_BUF_CHUNK 8192
 
 /* ================== data structures ================== */
@@ -230,9 +231,21 @@ static const char* mime_type(const char* path) {
 
 /* ================== request parsing ================== */
 
-static int recv_line(int fd, char* buf, size_t bufsize, size_t* consumed, int timeout_sec) {
+static int recv_line(int fd, char* buf, size_t bufsize, size_t* consumed,
+                     const struct timespec* deadline) {
     size_t i = 0;
+
     while (i < bufsize - 1) {
+        if (*consumed >= MAX_HEADER_BYTES) return 0;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long long left_ms = ((long long)deadline->tv_sec - (long long)now.tv_sec) * 1000LL
+                          + ((long long)deadline->tv_nsec - (long long)now.tv_nsec) / 1000000LL;
+        if (left_ms <= 0) return 0;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int ready = poll(&pfd, 1, left_ms > INT_MAX ? INT_MAX : (int)left_ms);
+        if (ready <= 0 || !(pfd.revents & (POLLIN | POLLHUP))) return 0;
+
         char ch;
         ssize_t n = recv(fd, &ch, 1, 0);
         if (n <= 0) return 0;
@@ -244,15 +257,19 @@ static int recv_line(int fd, char* buf, size_t bufsize, size_t* consumed, int ti
         }
         buf[i++] = ch;
     }
-    buf[bufsize - 1] = 0;
-    return 1;
+    /* Oversized lines are invalid; never silently accept a truncated header. */
+    buf[0] = 0;
+    return 0;
 }
 
 /* Parse "GET /path?query HTTP/1.1" */
 static int parse_request_head(int fd, HttpRequestState* req, int timeout_sec) {
     char line[8192];
     size_t consumed = 0;
-    if (!recv_line(fd, line, sizeof(line), &consumed, timeout_sec)) return 0;
+    struct timespec header_deadline;
+    clock_gettime(CLOCK_MONOTONIC, &header_deadline);
+    header_deadline.tv_sec += timeout_sec > 0 ? timeout_sec : DEFAULT_READ_TIMEOUT;
+    if (!recv_line(fd, line, sizeof(line), &consumed, &header_deadline)) return 0;
     if (!line[0]) return 0;
 
     char raw_target[4096] = {0};
@@ -276,7 +293,7 @@ static int parse_request_head(int fd, HttpRequestState* req, int timeout_sec) {
 
     /* headers */
     while (1) {
-        if (!recv_line(fd, line, sizeof(line), &consumed, timeout_sec)) return 0;
+        if (!recv_line(fd, line, sizeof(line), &consumed, &header_deadline)) return 0;
         if (!line[0]) break;
         char* colon = strchr(line, ':');
         if (!colon) continue;
