@@ -1336,6 +1336,7 @@ static void* worker_main(void* raw) {
         conn_free(&conn);
         free(warg);
         srv->active_conns--;
+        close(fd);
         return NULL;
     }
 
@@ -1354,6 +1355,7 @@ static void* worker_main(void* raw) {
         conn_free(&conn);
         free(warg);
         srv->active_conns--;
+        close(fd);
         return NULL;
     }
     if (clen_str) content_length = strtol(clen_str, NULL, 10);
@@ -1369,6 +1371,7 @@ static void* worker_main(void* raw) {
         conn_free(&conn);
         free(warg);
         srv->active_conns--;
+        close(fd);
         return NULL;
     }
     if (content_length > 0) {
@@ -1419,6 +1422,7 @@ static void* worker_main(void* raw) {
     conn_free(&conn);
     free(warg);
     srv->active_conns--;
+    close(fd);
     return NULL;
 }
 
@@ -1585,7 +1589,7 @@ static Object* web_create(Object* args) {
 
 static Object* web_version_fn(Object* args) {
     (void)args;
-    return object_string_new("3.0.0");
+    return object_string_new("3.1.0");
 }
 
 Object* mz_web_module(void) {

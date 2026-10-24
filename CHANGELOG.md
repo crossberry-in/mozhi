@@ -33,6 +33,13 @@ All notable changes to the Mozhi programming language will be documented in this
 - New GitHub Actions workflow (`.github/workflows/interpreter-tests.yml`)
   runs the release test matrix plus sanitizer unit suites on every push
   and pull request.
+- **HTTP server**: worker threads now close the connection socket when
+  the request finishes. Previously every served request leaked one file
+  descriptor and kept the socket open until the peer timed out, so native
+  `http` module calls against a local Mozhi server stalled for the full
+  read timeout (15 s by default).
+- `web.version()` now reports 3.1.0 (was still 3.0.0).
+
 - Known limitation (pre-existing, unchanged by this release): the
   interpreter retains part of its heap until process exit; sanitizer runs
   should set `ASAN_OPTIONS=detect_leaks=0` and rely on UBSan for
