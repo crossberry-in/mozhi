@@ -1,0 +1,44 @@
+name: Interpreter Tests
+
+# ============================================================
+# Runs the C interpreter test matrix on every push and PR:
+# release build -> unit + integration + hardening suites,
+# then a sanitizer (ASan + UBSan) build with the unit suites.
+#
+# Exit-time allocation retention is a known, pre-existing
+# limitation (see CHANGELOG 3.1.0), so sanitizer runs use
+# ASAN_OPTIONS=detect_leaks=0 and rely on UBSan being fatal.
+# ============================================================
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: C interpreter (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Build (release)
+        run: make -C interpreter
+
+      - name: Unit + integration + hardening tests
+        run: make -C interpreter test
+
+      - name: Sanitizer build (ASan + UBSan, UB is fatal)
+        run: make -C interpreter debug
+
+      - name: Unit suites under sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          ./interpreter/build/mozhi tests/math.test.mz
+          ./interpreter/build/mozhi tests/json.test.mz
+          ./interpreter/build/mozhi tests/map.test.mz
+          ./interpreter/build/mozhi tests/fs_sandbox.test.mz

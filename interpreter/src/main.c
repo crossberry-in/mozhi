@@ -960,7 +960,7 @@ int main(int argc, char* argv[]) {
     const char* cmd = argv[1];
 
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
-        printf("Mozhi 3.0.0\n");
+        printf("Mozhi 3.1.0\n");
         return 0;
     }
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0) {
