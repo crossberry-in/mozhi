@@ -4,6 +4,28 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.1.1] — 2026-10-25 — Identifier Shadowing Fix
+
+### Fixed
+- **Language semantics**: user variables and function parameters now shadow
+  same-named builtins. Identifier resolution consulted the builtin table
+  before the environment, so a parameter named `input` (also `len`, `str`,
+  `keys`, `push`, ...) silently resolved to the builtin *function object*
+  instead of the passed value — string methods on such parameters failed
+  with `Unknown method` and returning them corrupted concatenation.
+  The environment is now consulted first; builtins remain a fallback for
+  names the program does not define.
+- Added `tests/shadow.test.mz` regression suite (wired into `make test`
+  and CI) covering parameter shadowing, local shadowing, method calls on
+  shadowed parameters with the `or` operator, and builtin fallback.
+
+### Notes
+- First interpreter release line served through the public installer
+  (`install.sh`); the v3 language/runtime (web, fs, db, template modules)
+  ships to end users for the first time with this version.
+- Operator forms: `and` / `or` are the canonical logical operators;
+  `&&` / `||` are not part of the language.
+
 ## [3.1.0] — 2026-10-24 — Security Hardening Pass
 
 ### Fixed — Security

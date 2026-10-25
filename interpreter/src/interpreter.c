@@ -1642,13 +1642,17 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
         case NODE_IDENTIFIER: {
             Identifier* ident = (Identifier*)node;
             const char* name = ident->base.token->literal;
-            for (int i = 0; i < builtin_count; i++) {
-                if (strcmp(builtins[i].name, name) == 0) {
-                    return object_builtin_new(name);
-                }
-            }
+            /* User variables shadow builtins: resolve from the environment
+             * FIRST so parameters/locals named like builtins (input, len,
+             * str, ...) bind to the user value. Builtins are only a
+             * fallback for names not defined by the program. */
             Object* val = env_get(interp->env, name);
             if (!val) {
+                for (int i = 0; i < builtin_count; i++) {
+                    if (strcmp(builtins[i].name, name) == 0) {
+                        return object_builtin_new(name);
+                    }
+                }
                 return object_error_new("Undefined variable");
             }
             /* Arrays and maps are reference types (for push/pop/set mutation):

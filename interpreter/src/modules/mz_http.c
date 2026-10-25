@@ -1589,7 +1589,7 @@ static Object* web_create(Object* args) {
 
 static Object* web_version_fn(Object* args) {
     (void)args;
-    return object_string_new("3.1.0");
+    return object_string_new("3.1.1");
 }
 
 Object* mz_web_module(void) {

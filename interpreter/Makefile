@@ -42,7 +42,7 @@ debug: clean
 debug: $(BIN)
 
 test: $(BIN)
-	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh
+	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh
 
 clean:
 	rm -rf $(BUILD_DIR)

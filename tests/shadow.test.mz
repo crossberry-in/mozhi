@@ -1,0 +1,46 @@
+# Identifier shadowing unit tests
+#
+# User variables and function parameters must shadow same-named builtins.
+# Regression for v3.1.1: builtins were consulted before the environment,
+# so a parameter named `input` (or len, str, keys, ...) silently resolved
+# to the builtin function object instead of the passed value.
+
+# --- parameter shadows a builtin ---
+fn wrap(input) {
+    return "got: " + input
+}
+assert_eq(wrap("hello"), "got: hello", "param named after builtin works")
+
+fn is_safe(input) {
+    if input.contains("..") or input.contains("/") {
+        return false
+    }
+    return true
+}
+assert(is_safe("report.txt"), "param method call with or-operator")
+assert(is_safe("../evil") == false, "param rejects traversal")
+
+fn count_len(items) {
+    let total = 0
+    for it in items {
+        total = total + 1
+    }
+    return total
+}
+assert_eq(count_len([1, 2, 3]), 3, "loop over param array")
+
+# --- local variable shadows a builtin ---
+fn check() {
+    let str = "shadowed builtin name"
+    return str.contains("shadow")
+}
+assert(check(), "local variable shadows builtin")
+
+# --- non-shadowed builtins still resolve ---
+assert_eq([9, 8].len(), 2, "array len method still fine")
+assert_eq(string(7), "7", "builtin string still reachable")
+
+# --- shadowing is scope-local: builtin visible again after the fn ---
+assert_eq(string(1 == 1), "true", "builtin fine outside shadow scope")
+
+echo("shadow.test.mz OK")
