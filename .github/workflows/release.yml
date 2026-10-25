@@ -67,8 +67,9 @@ jobs:
           mkdir -p interpreter/build
           # Core sources + native modules (math/json/web/http/fs/db/template).
           # Windows cross-builds have no SQLite: compile with MOZHI_NO_DB.
-          # Other targets vendor the SQLite amalgamation statically so the
-          # builds are hermetic (no system libsqlite3 needed).
+          # Other targets vendor the SQLite amalgamation (hermetic builds,
+          # no system libsqlite3 needed) and compile it into build/ like
+          # any other translation unit.
           SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c)
           EXTRA_DEFS=""
           LINK_LIBS="-lm -lpthread"
@@ -76,12 +77,10 @@ jobs:
             EXTRA_DEFS="-D MOZHI_NO_DB"
             LINK_LIBS="-lm -lws2_32"
           else
-            zig cc -target ${{ matrix.zig_target }} -O2 -D_DEFAULT_SOURCE \
-              -c interpreter/vendor/sqlite3.c -o interpreter/build/sqlite3.o
-            LINK_LIBS="$LINK_LIBS interpreter/build/sqlite3.o"
+            SRCS="$SRCS interpreter/vendor/sqlite3.c"
           fi
           for f in $SRCS; do
-            zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+            zig cc -target ${{ matrix.zig_target }} -O2 -I interpreter/include -I interpreter/vendor $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
           done
           if [ ! -f interpreter/build/object.o ]; then
             # Fallback: minimal build without networking and without SQLite
