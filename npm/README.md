@@ -13,7 +13,16 @@ mz run app.mz        # short alias — same binary, identical behavior
 Both are installed by npm from the same launcher, so `mz` and `mozhi` are
 always in sync: same version, same flags, same exit codes.
 
-## What you get (v3.2.0)
+## Requirements
+
+- **Node.js ≥ 22** — any currently supported release line: 22.x (Maintenance
+  LTS), 24.x (LTS) or 26.x (Current). Node.js 14, 16, 18 and 20 have reached
+  end of life and are no longer supported; on those lines the launcher still
+  works (it only uses `child_process`, `fs` and `path`) but prints a one-time
+  end-of-life notice. The interpreter itself is a fully static native binary —
+  Node.js only runs the tiny launcher shim.
+
+## What you get (v3.2.1)
 
 - **Precise error diagnostics**: every error carries a stable code
   (`LEX001`, `PARSE002`, `NAME001`, ...), a caret span under the exact

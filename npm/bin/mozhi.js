@@ -12,9 +12,14 @@
  *   mozhi  — the canonical command
  *   mz     — the short alias (identical behavior, same binary)
  *
- * Bundled (v3.2.0, fully static musl builds with SQLite vendored):
+ * Bundled official release binaries (v3.2.0 line, fully static musl builds
+ * with SQLite vendored):
  *   bin/mozhi-linux-x86_64
  *   bin/mozhi-linux-arm64
+ *
+ * Node.js requirement (engines: ">=22"): the launcher only needs
+ * child_process, fs and path, but the supported Node.js release lines are
+ * 22.x, 24.x and 26.x — older lines are end-of-life and print a notice.
  *
  * macOS / Windows / other platforms:
  *   see https://github.com/crossberry-in/mozhi-doc#installation
@@ -36,6 +41,17 @@ if (!fs.existsSync(bin)) {
   console.error('[mozhi] For macOS, Windows and other platforms use the installer:');
   console.error('[mozhi]   curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash');
   process.exit(1);
+}
+
+// Node.js support policy (see engines in package.json): 22.x, 24.x and 26.x
+// are the release lines that still receive security updates as of 2026-10.
+// End-of-life lines still work — this launcher uses nothing newer than
+// child_process/fs/path — but users get a one-time, non-blocking notice.
+const nodeMajor = parseInt(String(process.version).slice(1), 10);
+if (nodeMajor < 22) {
+  console.error('[mozhi] Notice: Node.js ' + process.version + ' has reached end of life.');
+  console.error('[mozhi] Supported Node.js release lines: 22.x, 24.x, 26.x (https://nodejs.org).');
+  console.error('[mozhi] Continuing anyway — the launcher only needs child_process, fs and path.');
 }
 
 const child = spawn(bin, process.argv.slice(2), { stdio: 'inherit' });

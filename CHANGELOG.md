@@ -4,6 +4,25 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.2.1] — 2026-10-26 — npm packaging: Node.js support policy refresh
+
+### Changed
+- npm package: `engines.node` raised from the EOL-era `>=14` to `>=22`.
+  Node.js 14, 16, 18 and 20 have reached end of life; the release lines
+  still receiving security updates as of 2026-10-26 are 22.x (Maintenance
+  LTS, EOL 2027-04-30), 24.x (LTS, EOL 2028-04-30) and 26.x (Current,
+  upcoming LTS). The launcher still runs on end-of-life Node — it only
+  uses `child_process`, `fs` and `path` — but now prints a one-time,
+  non-blocking end-of-life notice naming the supported lines.
+
+### Fixed
+- npm launcher: the published 3.2.0 tarball carried a mangled error-message
+  prefix (`ozhi]` instead of `[mozhi]`); 3.2.1 ships the corrected launcher
+  that already existed in the repository, so the published package and the
+  repo are back in sync.
+
+---
+
 ## [3.2.0] — 2026-10-25 — Error Diagnostics, AI Diagnosis & "mz"
 
 ### Added

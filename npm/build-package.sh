@@ -40,16 +40,30 @@ done
 # integrity: verify published checksums when present
 url="https://github.com/${REPO}/releases/download/${VERSION_TAG}/checksums-sha256.txt"
 if curl -fsSL --max-time 60 -o "$STAGE/checksums-sha256.txt" "$url" 2>/dev/null; then
-    # fail hard if our binaries are listed AND mismatched
+    # fail hard if our binaries are listed AND mismatched. The release manifest
+    # lists assets under their release names (mozhi-interpreter-<plat>-<arch>);
+    # staged files are renamed to the launcher names (mozhi-<plat>-<arch>),
+    # so match either form. An entry-less binary is skipped, not fatal.
     (cd "$STAGE/bin" && for a in mozhi-linux-x86_64 mozhi-linux-arm64; do
-        want=$(grep -E " $a\$" ../checksums-sha256.txt | awk '{print $1}')
-        [ -n "$want" ] && { have=$(sha256sum "$a" | awk '{print $1}'); \
-          [ "$have" = "$want" ] || { echo "CHECKSUM MISMATCH for $a" >&2; exit 1; }; }
+        # '|| true': grep exits 1 when nothing matches, and under
+        # set -o pipefail that would abort the whole script here.
+        # a=mozhi-<plat>-<arch> -> release asset name mozhi-interpreter-<plat>-<arch>
+        rel="mozhi-interpreter-${a#mozhi-}"
+        want=$(grep -E " (${rel}|${a})\$" ../checksums-sha256.txt | awk '{print $1}' || true)
+        if [ -n "$want" ]; then
+            have=$(sha256sum "$a" | awk '{print $1}')
+            if [ "$have" != "$want" ]; then
+                echo "CHECKSUM MISMATCH for $a" >&2
+                exit 1
+            fi
+            echo "==> checksum verified: $a"
+        else
+            echo "==> no manifest entry for $a (skipping verification)"
+        fi
     done)
-    echo "==> checksums verified"
 else
     echo "==> no checksums manifest; generating one from downloaded binaries"
-    (cd "$STAGE/bin" && sha256sum mozhi-interpreter-linux-* > ../checksums-sha256.txt)
+    (cd "$STAGE/bin" && sha256sum mozhi-linux-x86_64 mozhi-linux-arm64 > ../checksums-sha256.txt)
 fi
 
 mkdir -p "$OUT"

@@ -1,6 +1,6 @@
 {
   "name": "@crossberryweb/mozhi",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Mozhi programming language interpreter — native web, JSON, fs, math, SQLite, templates. Install once, get both commands: `mozhi` and the short alias `mz` (identical behavior).",
   "license": "MIT",
   "repository": {
@@ -26,6 +26,6 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=14"
+    "node": ">=22"
   }
 }
