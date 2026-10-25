@@ -27,29 +27,29 @@ cp "$ROOT/npm/bin/mozhi.js" "$STAGE/bin/mozhi.js"
 cp "$ROOT/npm/README.md" "$STAGE/README.md"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 
-for asset in mozhi-linux-x86_64 mozhi-linux-arm64; do
+for asset in mozhi-interpreter-linux-x86_64 mozhi-interpreter-linux-arm64; do
     url="https://github.com/${REPO}/releases/download/${VERSION_TAG}/${asset}"
     echo "==> downloading $asset"
     curl -fsSL --max-time 300 -o "$STAGE/bin/$asset" "$url"
     chmod +x "$STAGE/bin/$asset"
+    # launcher naming: mozhi-<platform>-<arch>
+    short="${asset#mozhi-interpreter-}"
+    mv "$STAGE/bin/$asset" "$STAGE/bin/mozhi-$short"
 done
 
 # integrity: verify published checksums when present
 url="https://github.com/${REPO}/releases/download/${VERSION_TAG}/checksums-sha256.txt"
 if curl -fsSL --max-time 60 -o "$STAGE/checksums-sha256.txt" "$url" 2>/dev/null; then
-    (cd "$STAGE/bin" && sha256sum -c ../checksums-sha256.txt 2>/dev/null || \
-     echo "==> note: checksums file contains other release assets too; verifying ours only") | \
-     grep -E "OK|FAILED|checksums" || true
     # fail hard if our binaries are listed AND mismatched
     (cd "$STAGE/bin" && for a in mozhi-linux-x86_64 mozhi-linux-arm64; do
-        want=$(grep -E "\s$a\$" ../checksums-sha256.txt | awk '{print $1}')
+        want=$(grep -E " $a\$" ../checksums-sha256.txt | awk '{print $1}')
         [ -n "$want" ] && { have=$(sha256sum "$a" | awk '{print $1}'); \
           [ "$have" = "$want" ] || { echo "CHECKSUM MISMATCH for $a" >&2; exit 1; }; }
     done)
     echo "==> checksums verified"
 else
     echo "==> no checksums manifest; generating one from downloaded binaries"
-    (cd "$STAGE/bin" && sha256sum mozhi-linux-* > ../checksums-sha256.txt)
+    (cd "$STAGE/bin" && sha256sum mozhi-interpreter-linux-* > ../checksums-sha256.txt)
 fi
 
 mkdir -p "$OUT"
