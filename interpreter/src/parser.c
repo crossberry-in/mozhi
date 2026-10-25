@@ -3,11 +3,113 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 /* Forward declarations */
 static ASTNode* parser_parse_expression(Parser* parser, Precedence prec);
 static ASTNode* parser_parse_statement(Parser* parser);
 static ASTNode* parser_parse_block(Parser* parser);
+
+/* --- Diagnostics helpers --- */
+
+/* Human description of a token for "found X" messages.
+ * Writes into buf; returns buf. */
+static const char* token_describe(Token* tok, char* buf, size_t buflen) {
+    if (!tok) { snprintf(buf, buflen, "end of input"); return buf; }
+    switch (tok->type) {
+        case TOKEN_EOF:      snprintf(buf, buflen, "end of input"); return buf;
+        case TOKEN_ILLEGAL:  snprintf(buf, buflen, "illegal character '%s'", tok->literal); return buf;
+        case TOKEN_STRING:   snprintf(buf, buflen, "string literal"); return buf;
+        case TOKEN_INT:      snprintf(buf, buflen, "number '%s'", tok->literal); return buf;
+        case TOKEN_FLOAT:    snprintf(buf, buflen, "number '%s'", tok->literal); return buf;
+        case TOKEN_IDENT:    snprintf(buf, buflen, "identifier '%s'", tok->literal); return buf;
+        default:
+            if (tok->literal && tok->literal[0])
+                snprintf(buf, buflen, "'%s'", tok->literal);
+            else
+                snprintf(buf, buflen, "%s", token_type_name(tok->type));
+            return buf;
+    }
+}
+
+/* End column (inclusive) of a token, given its start column. */
+static int token_end_column(Token* tok) {
+    if (!tok || tok->column <= 0) return 0;
+    int len = tok->literal ? (int)strlen(tok->literal) : 1;
+    if (len < 1) len = 1;
+    return tok->column + len - 1;
+}
+
+/* Advice for characters that exist in other languages but not Mozhi. */
+static const char* illegal_char_hint(char c) {
+    switch (c) {
+        case '^': return "exponentiation is written with '**' in Mozhi, e.g. 5 ** 3";
+        case '|': return "logical OR is the keyword 'or' in Mozhi (there is no '|' operator)";
+        case '&': return "logical AND is the keyword 'and' in Mozhi (there is no '&' operator)";
+        case '~': return "logical NOT is the '!' operator in Mozhi";
+        case '\'': return "single quotes do not delimit strings; use double quotes \"...\"";
+        case '$': case '@': case '`': case '?': case ';': case ':': return NULL;
+        default: return NULL;
+    }
+}
+
+/* Report an illegal-character token as LEX001 and remember the char. */
+static void parser_report_illegal(Parser* parser, Token* tok) {
+    if (!parser->diag || !tok || tok->type != TOKEN_ILLEGAL) return;
+    char c = tok->literal ? tok->literal[0] : '?';
+    if (isprint((unsigned char)c) && (unsigned char)c < 0x80) {
+        mz_diag_emit_code(parser->diag, "LEX001", tok->line, tok->column,
+                          tok->line, token_end_column(tok),
+                          "the character '%c' is not part of the Mozhi language", c);
+        const char* hint = illegal_char_hint(c);
+        if (hint) mz_diag_set_help(parser->diag, "%s", hint);
+    } else {
+        /* non-ASCII byte (e.g. inside an identifier): name the byte */
+        mz_diag_emit_code(parser->diag, "LEX001", tok->line, tok->column,
+                          tok->line, token_end_column(tok),
+                          "byte 0x%02X is not valid here — Mozhi identifiers and "
+                          "operators use ASCII characters", (unsigned char)c);
+        mz_diag_set_help(parser->diag,
+                         "rewrite the name using ASCII letters, digits and '_'");
+    }
+}
+
+void parser_set_diagnostics(Parser* parser, MZDiagnostics* diag) {
+    if (!parser) return;
+    parser->diag = diag;
+    if (parser->lexer) lexer_set_diagnostics(parser->lexer, diag);
+}
+
+/* Maintain the open-delimiter stack while advancing tokens. */
+static void parser_track_delims(Parser* parser, Token* tok) {
+    if (!tok) return;
+    char c = 0;
+    if (tok->type == TOKEN_LPAREN) c = '(';
+    else if (tok->type == TOKEN_LBRACE) c = '{';
+    else if (tok->type == TOKEN_LBRACKET) c = '[';
+    if (c) {
+        if (parser->open_count < MZ_MAX_OPEN_DELIMS) {
+            parser->open[parser->open_count].line = tok->line;
+            parser->open[parser->open_count].col = tok->column;
+            parser->open[parser->open_count].ch = c;
+            parser->open_count++;
+        }
+        return;
+    }
+    char close = 0;
+    if (tok->type == TOKEN_RPAREN) close = '(';
+    else if (tok->type == TOKEN_RBRACE) close = '{';
+    else if (tok->type == TOKEN_RBRACKET) close = '[';
+    if (close && parser->open_count > 0) {
+        /* pop innermost matching opener (tolerate mismatched nesting) */
+        for (int i = parser->open_count - 1; i >= 0; i--) {
+            if (parser->open[i].ch == close) {
+                parser->open_count = i;
+                return;
+            }
+        }
+    }
+}
 
 /* --- Parser helpers --- */
 
@@ -17,6 +119,10 @@ static void parser_next_token(Parser* parser) {
      * (acceptable for a script interpreter that runs once and exits). */
     parser->cur_token = parser->peek_token;
     parser->peek_token = lexer_next_token(parser->lexer);
+    if (parser->cur_token) {
+        parser_track_delims(parser, parser->cur_token);
+        parser_report_illegal(parser, parser->cur_token);
+    }
 }
 
 static int parser_cur_token_is(Parser* parser, MZTokenType type) {
@@ -43,12 +149,47 @@ static int parser_expect_cur(Parser* parser, MZTokenType type) {
     return 0;
 }
 
-static void parser_add_error(Parser* parser, const char* msg) {
+static void parser_add_error_full(Parser* parser, const char* msg, const char* code) {
     parser->errors = realloc(parser->errors, sizeof(char*) * (parser->error_count + 1));
     char buf[256];
     snprintf(buf, sizeof(buf), "Line %d: %s", parser->cur_token->line, msg);
     parser->errors[parser->error_count] = strdup(buf);
     parser->error_count++;
+
+    if (parser->diag) {
+        Token* tok = parser->cur_token;
+        char found[128];
+        token_describe(tok, found, sizeof(found));
+        const char* use = code;
+        if (!use) use = (tok->type == TOKEN_EOF) ? "PARSE005" : "PARSE001";
+        mz_diag_emit_code(parser->diag, use,
+                          tok->line, tok->column, tok->line, token_end_column(tok),
+                          "%s; found %s", msg, found);
+    }
+}
+
+static void parser_add_error(Parser* parser, const char* msg) {
+    parser_add_error_full(parser, msg, NULL);
+}
+
+/* Precise unbalanced-delimiter error: names the expected closer and the
+ * position of the matching opening delimiter when one is tracked. */
+static void parser_add_delim_error(Parser* parser, const char* expected) {
+    char msg[256];
+    Token* tok = parser->cur_token;
+    if (parser->open_count > 0) {
+        MZOpenDelim* od = &parser->open[parser->open_count - 1];
+        snprintf(msg, sizeof(msg), "Expected '%s' to match '%c' opened at line %d, column %d",
+                 expected, od->ch, od->line, od->col);
+    } else {
+        snprintf(msg, sizeof(msg), "Expected '%s'", expected);
+    }
+    parser_add_error_full(parser, msg, "PARSE002");
+    if (parser->diag) {
+        char found[128];
+        token_describe(tok, found, sizeof(found));
+        mz_diag_set_help(parser->diag, "add the closing '%s' before %s", expected, found);
+    }
 }
 
 static int parser_cur_is_type_keyword(Parser* parser) {
@@ -101,7 +242,7 @@ static ASTNode* parser_parse_grouped(Parser* parser) {
     parser_next_token(parser); /* skip ( */
     ASTNode* expr = parser_parse_expression(parser, PREC_LOWEST);
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
-        parser_add_error(parser, "Expected ')'");
+        parser_add_delim_error(parser, ")");
         return NULL;
     }
     return expr;
@@ -139,7 +280,7 @@ static ASTNode* parser_parse_array(Parser* parser) {
     }
 
     if (!parser_expect_peek(parser, TOKEN_RBRACKET)) {
-        parser_add_error(parser, "Expected ']'");
+        parser_add_delim_error(parser, "]");
         return NULL;
     }
     return (ASTNode*)node;
@@ -220,7 +361,7 @@ static ASTNode* parser_parse_call(Parser* parser, ASTNode* function) {
     }
 
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
-        parser_add_error(parser, "Expected ')'");
+        parser_add_delim_error(parser, ")");
         return NULL;
     }
     return (ASTNode*)node;
@@ -260,7 +401,7 @@ static ASTNode* parser_parse_method_call(Parser* parser, ASTNode* object) {
             node->arg_count++;
         }
         if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
-            parser_add_error(parser, "Expected ')' after method arguments");
+            parser_add_delim_error(parser, ")");
             return NULL;
         }
     }
@@ -273,7 +414,7 @@ static ASTNode* parser_parse_index(Parser* parser, ASTNode* left) {
     parser_next_token(parser);
     node->index = parser_parse_expression(parser, PREC_LOWEST);
     if (!parser_expect_peek(parser, TOKEN_RBRACKET)) {
-        parser_add_error(parser, "Expected ']'");
+        parser_add_delim_error(parser, "]");
         return NULL;
     }
     return (ASTNode*)node;
@@ -317,7 +458,7 @@ static ASTNode* parser_parse_fn_expr(Parser* parser) {
     }
 
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
-        parser_add_error(parser, "Expected ')'");
+        parser_add_delim_error(parser, ")");
         return NULL;
     }
 
@@ -521,7 +662,7 @@ static ASTNode* parser_parse_func(Parser* parser) {
     }
 
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
-        parser_add_error(parser, "Expected ')'");
+        parser_add_delim_error(parser, ")");
         return NULL;
     }
 
@@ -645,6 +786,17 @@ static ASTNode* parser_parse_import(Parser* parser) {
     parser_next_token(parser); /* skip IMPORT */
 
     if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+        /* Common mistake: `import("math")` — imports are bare keyword
+         * statements in Mozhi, not function calls. */
+        if (parser->diag && parser_cur_token_is(parser, TOKEN_LPAREN)) {
+            mz_diag_emit_code(parser->diag, "IMPORT002", parser->cur_token->line,
+                              parser->cur_token->column,
+                              parser->cur_token->line, token_end_column(parser->cur_token),
+                              "import is a bare keyword statement, not a function call — "
+                              "'import (...)' is not valid syntax");
+            mz_diag_set_help(parser->diag, "write 'import math' (no parentheses, no quotes); "
+                                           "aliased form: 'import alias from \"package\"'");
+        }
         parser_add_error(parser, "Expected module name after 'import'");
         return NULL;
     }
@@ -799,7 +951,21 @@ static ASTNode* parser_parse_expression(Parser* parser, Precedence prec) {
     }
     PrefixParseFn prefix = parser->rules[parser->cur_token->type].prefix;
     if (!prefix) {
-        parser_add_error(parser, "No prefix parse function");
+        Token* tok = parser->cur_token;
+        char found[128];
+        token_describe(tok, found, sizeof(found));
+        char msg[192];
+        snprintf(msg, sizeof(msg), "No prefix parse function: cannot start an expression with %s",
+                 found);
+        parser_add_error(parser, msg);
+        if (parser->diag && tok->type != TOKEN_ILLEGAL) {
+            /* For ILLEGAL tokens the LEX001 diagnostic is the root cause;
+             * this expression-level error becomes a grouped cascade. */
+            mz_diag_emit_code(parser->diag, "PARSE004", tok->line, tok->column,
+                              tok->line, token_end_column(tok),
+                              "an expression cannot start with %s", found);
+            mz_diag_set_related(parser->diag, "LEX001");
+        }
         return NULL;
     }
     ASTNode* left = prefix(parser);

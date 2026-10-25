@@ -4,6 +4,7 @@
 #include "object.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 #include <math.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -46,7 +47,37 @@ Interpreter* interpreter_new(void) {
     Interpreter* interp = malloc(sizeof(Interpreter));
     interp->env = env_new(NULL);
     interp->had_error = 0;
+    interp->diag = NULL;
     return interp;
+}
+
+void interpreter_set_diagnostics(Interpreter* interp, MZDiagnostics* diag) {
+    if (interp) interp->diag = diag;
+}
+
+/* Create a runtime error object AND record a structured diagnostic.
+ * The returned Object carries the exact same message text as before
+ * (compatibility); the diagnostic adds code/span/help metadata.
+ * `node` may be NULL for errors without a source position. */
+static Object* rt_error(Interpreter* interp, ASTNode* node,
+                        const char* code, const char* fmt, ...) {
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (interp->diag) {
+        int line = 0, col = 0, el = 0, ec = 0;
+        if (node && node->token) {
+            line = node->token->line;
+            col = node->token->column;
+            el = line;
+            int len = node->token->literal ? (int)strlen(node->token->literal) : 0;
+            ec = len > 0 ? col + len - 1 : col;
+        }
+        mz_diag_emit_code(interp->diag, code, line, col, el, ec, "%s", msg);
+    }
+    return object_error_new(msg);
 }
 
 void interpreter_free(Interpreter* interp) {
@@ -59,10 +90,19 @@ Object* interpreter_run(Interpreter* interp, const char* source) {
     g_current_interp = interp;
     Lexer* lexer = lexer_new(source);
     Parser* parser = parser_new(lexer);
+    /* Wire the central diagnostics engine (if attached) into lexing and
+     * parsing so code/spans are recorded while the source is available. */
+    if (interp->diag) {
+        mz_diag_set_source(interp->diag, source, interp->diag->file);
+        lexer_set_diagnostics(lexer, interp->diag);
+        parser_set_diagnostics(parser, interp->diag);
+    }
     Program* program = parser_parse_program(parser);
     
     if (parser->error_count > 0) {
-        parser_errors_print(parser);
+        /* Diagnostics (codes, spans, carets) are rendered by the CLI from
+         * the engine; only print legacy strings when no engine is attached. */
+        if (!interp->diag) parser_errors_print(parser);
         interp->had_error = 1;
         parser_free(parser);
         lexer_free(lexer);
@@ -494,12 +534,33 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                                  "  Run: mozhi add %s",
                                  alias, pkg_name, alias, alias, pkg_name);
                     }
+                    if (interp->diag) {
+                        mz_diag_emit_code(interp->diag, "IMPORT001", node->token ? node->token->line : 0,
+                                          node->token ? node->token->column : 0,
+                                          node->token ? node->token->line : 0,
+                                          node->token ? node->token->column + (int)strlen("import") - 1 : 0,
+                                          "Cannot import '%s': %s not found", alias,
+                                          is_file_path ? (const char*)pkg_name : (const char*)"package");
+                        mz_diag_set_help(interp->diag,
+                                         "put '%s.mz' in ./.mozhi/libs/ or run 'mozhi add %s'",
+                                         alias, pkg_name);
+                    }
                     return object_error_new(err);
                 }
                 char err[512];
                 snprintf(err, sizeof(err),
                          "Cannot import '%s': file not found.\n  Run: mozhi add mozhi-%s",
                          mod_name, mod_name);
+                if (interp->diag) {
+                    mz_diag_emit_code(interp->diag, "IMPORT001", node->token ? node->token->line : 0,
+                                      node->token ? node->token->column : 0,
+                                      node->token ? node->token->line : 0,
+                                      node->token ? node->token->column + (int)strlen("import") - 1 : 0,
+                                      "Cannot import '%s': file not found", mod_name);
+                    mz_diag_set_help(interp->diag,
+                                     "available built-in modules: math, json, web, http, fs, db, template; "
+                                     "local libraries go in ./.mozhi/libs/");
+                }
                 return object_error_new(err);
             }
 
@@ -611,7 +672,8 @@ static Object* eval_prefix(Interpreter* interp, PrefixExpression* prefix) {
                 return object_boolean_new(1);
             }
             object_free(right);
-            return object_error_new("Cannot apply '!' to non-boolean");
+            return rt_error(interp, (ASTNode*)prefix, "RUNTIME001",
+                        "Cannot apply '!' to non-boolean");
         
         case TOKEN_MINUS:
             if (right->type == OBJ_INT) {
@@ -625,11 +687,13 @@ static Object* eval_prefix(Interpreter* interp, PrefixExpression* prefix) {
                 return result;
             }
             object_free(right);
-            return object_error_new("Cannot negate non-number");
+            return rt_error(interp, (ASTNode*)prefix, "RUNTIME001",
+                        "Cannot negate non-number");
         
         default:
             object_free(right);
-            return object_error_new("Unknown prefix operator");
+            return rt_error(interp, (ASTNode*)prefix, "RUNTIME001",
+                        "Unknown prefix operator");
     }
 }
 
@@ -683,7 +747,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         safe_free(right);
         if (op == TOKEN_EQ) return object_boolean_new(l_null && r_null);
         if (op == TOKEN_NEQ) return object_boolean_new(!(l_null && r_null));
-        return object_error_new("Cannot order null values");
+        return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                        "Cannot order null values");
     }
 
     /* Boolean equality: x == false, a != b (booleans) */
@@ -694,7 +759,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         safe_free(right);
         if (op == TOKEN_EQ) return object_boolean_new(eq);
         if (op == TOKEN_NEQ) return object_boolean_new(!eq);
-        return object_error_new("Cannot order boolean values");
+        return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                        "Cannot order boolean values");
     }
 
     if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
@@ -750,7 +816,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
     if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
         safe_free(left);
         safe_free(right);
-        return object_error_new("Cannot perform arithmetic on non-numbers");
+        return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                        "Cannot perform arithmetic on non-numbers");
     }
     
     double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
@@ -772,7 +839,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
             if (r == 0) {
                 object_free(left);
                 object_free(right);
-                return object_error_new("Division by zero");
+                return rt_error(interp, (ASTNode*)infix, "RUNTIME002",
+                                "Division by zero");
             }
             result = is_float ? object_float_new(l / r) : object_int_new((int)(l / r));
             break;
@@ -780,7 +848,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
             if (r == 0) {
                 object_free(left);
                 object_free(right);
-                return object_error_new("Division by zero");
+                return rt_error(interp, (ASTNode*)infix, "RUNTIME002",
+                                "Division by zero");
             }
             result = object_int_new((int)l % (int)r);
             break;
@@ -814,7 +883,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         default:
             safe_free(left);
             safe_free(right);
-            return object_error_new("Unknown operator");
+            return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                        "Unknown operator");
     }
     
     safe_free(left);
@@ -835,7 +905,8 @@ static Object* eval_power(Interpreter* interp, PowerExpression* power) {
     if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
         safe_free(left);
         safe_free(right);
-        return object_error_new("Cannot perform power on non-numbers");
+        return rt_error(interp, (ASTNode*)power, "RUNTIME001",
+                        "Cannot perform power on non-numbers");
     }
     
     double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
@@ -1029,7 +1100,8 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
 
     if (iterable->type != OBJ_ARRAY) {
         safe_free(iterable);
-        return object_error_new("For-in requires array or map");
+        return rt_error(interp, (ASTNode*)for_in, "RUNTIME001",
+                        "For-in requires array or map");
     }
     
     /* Clone the array to avoid use-after-free when the source variable
@@ -1090,8 +1162,34 @@ static Object* eval_function(Interpreter* interp, FunctionLiteral* fn) {
  * Returns a newly owned Object. Used by eval_call and by native modules
  * (via interpreter_call_function) to invoke Mozhi callbacks.
  */
+/* Call-depth guard: runaway recursion previously reached a C-stack
+ * SIGSEGV (~100k frames). The limit is calibrated far above normal use
+ * (the deep-recursion benchmark needs 500 frames) and turns the crash
+ * into a RUNTIME006 diagnostic. */
+#define MZ_MAX_CALL_DEPTH 8000
+static int g_call_depth = 0;
+
+static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
+                                         Object** args, int arg_count);
+
+/* Call a function object with a recursion-depth guard. */
 static Object* call_function_object(Interpreter* interp, Object* fn_obj,
                                     Object** args, int arg_count) {
+    if (g_call_depth >= MZ_MAX_CALL_DEPTH) {
+        for (int i = 0; i < arg_count; i++) safe_free(args[i]);
+        free(args);
+        return rt_error(interp, NULL, "RUNTIME006",
+                        "Stack overflow: recursion exceeded %d nested calls",
+                        MZ_MAX_CALL_DEPTH);
+    }
+    g_call_depth++;
+    Object* r = call_function_object_impl(interp, fn_obj, args, arg_count);
+    g_call_depth--;
+    return r;
+}
+
+static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
+                                         Object** args, int arg_count) {
     Object* result;
     
     if (fn_obj->type == OBJ_BUILTIN) {
@@ -1114,7 +1212,8 @@ static Object* call_function_object(Interpreter* interp, Object* fn_obj,
         if (fn) {
             result = fn(arg_array);
         } else {
-            result = object_error_new("Unknown builtin function");
+            result = rt_error(interp, NULL, "NAME002",
+                          "Unknown builtin function");
         }
         /* Release every argument reference (ref-counted objects just
          * decrement; scalars are freed). */
@@ -1195,14 +1294,16 @@ static Object* call_function_object(Interpreter* interp, Object* fn_obj,
         safe_free(fn_obj);
         for (int i = 0; i < arg_count; i++) safe_free(args[i]);
         free(args);
-        return object_error_new("Native object is not callable");
+        return rt_error(interp, NULL, "RUNTIME007",
+                        "Native object is not callable");
     }
     
     if (fn_obj->type != OBJ_FUNCTION) {
         safe_free(fn_obj);
         for (int i = 0; i < arg_count; i++) safe_free(args[i]);
         free(args);
-        return object_error_new("Not a function");
+        return rt_error(interp, NULL, "RUNTIME007",
+                        "Not a function");
     }
     
     FunctionLiteral* fn_def = fn_obj->as.function.def;
@@ -1325,14 +1426,16 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
         if (index->type != OBJ_INT) {
             safe_free(left);
             safe_free(index);
-            return object_error_new("String index must be integer");
+            return rt_error(interp, (ASTNode*)idx, "RUNTIME001",
+                        "String index must be integer");
         }
         int i = index->as.int_val;
         int len = strlen(left->as.string_val);
         if (i < 0 || i >= len) {
             safe_free(left);
             safe_free(index);
-            return object_error_new("String index out of bounds");
+            return rt_error(interp, (ASTNode*)idx, "RUNTIME003",
+                        "String index out of bounds");
         }
         char buf[2] = { left->as.string_val[i], 0 };
         Object* result = object_string_new(buf);
@@ -1346,7 +1449,8 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
         if (index->type != OBJ_STRING) {
             safe_free(left);
             safe_free(index);
-            return object_error_new("Map index must be a string key");
+            return rt_error(interp, (ASTNode*)idx, "RUNTIME001",
+                        "Map index must be a string key");
         }
         Object* val = map_get(left, index->as.string_val);
         Object* result;
@@ -1366,20 +1470,23 @@ static Object* eval_index(Interpreter* interp, IndexExpression* idx) {
     if (left->type != OBJ_ARRAY) {
         safe_free(left);
         safe_free(index);
-        return object_error_new("Index operator not supported");
+        return rt_error(interp, (ASTNode*)idx, "RUNTIME001",
+                        "Index operator not supported");
     }
     
     if (index->type != OBJ_INT) {
         safe_free(left);
         safe_free(index);
-        return object_error_new("Index must be integer");
+        return rt_error(interp, (ASTNode*)idx, "RUNTIME001",
+                        "Index must be integer");
     }
     
     int i = index->as.int_val;
     if (i < 0 || i >= left->as.array.count) {
         safe_free(left);
         safe_free(index);
-        return object_error_new("Index out of bounds");
+        return rt_error(interp, (ASTNode*)idx, "RUNTIME003",
+                        "Index out of bounds");
     }
     
     Object** elems = (Object**)left->as.array.elements;
@@ -1653,6 +1760,41 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         return object_builtin_new(name);
                     }
                 }
+                if (interp->diag) {
+                    /* Suggest the closest known name: walk visible scopes
+                     * and the builtins table with a small edit distance. */
+                    char best[128] = {0};
+                    int best_dist = 4; /* only suggestions within distance 2 */
+                    for (Environment* e = interp->env; e && best_dist > 1; e = e->outer) {
+                        for (EnvEntry* en = e->entries; en; en = en->next) {
+                            if (!en->name) continue;
+                            int d = mz_edit_distance(name, en->name);
+                            if (d < best_dist) { best_dist = d; snprintf(best, sizeof(best), "%s", en->name); }
+                        }
+                    }
+                    for (int i = 0; i < builtin_count && best_dist > 1; i++) {
+                        int d = mz_edit_distance(name, builtins[i].name);
+                        if (d < best_dist) { best_dist = d; snprintf(best, sizeof(best), "%s", builtins[i].name); }
+                    }
+                    int line = node && node->token ? node->token->line : 0;
+                    int col = node && node->token ? node->token->column : 0;
+                    if (line > 0) {
+                        mz_diag_emit_code(interp->diag, "NAME001", line, col, line,
+                                          col + (int)strlen(name) - 1,
+                                          "Undefined variable: %s", name);
+                    } else {
+                        mz_diag_emit_code(interp->diag, "NAME001", 0, 0, 0, 0,
+                                          "Undefined variable: %s", name);
+                    }
+                    if (best[0])
+                        mz_diag_set_help(interp->diag,
+                                         "a variable named '%s' does not exist in this scope — did you mean '%s'?",
+                                         name, best);
+                    else
+                        mz_diag_set_help(interp->diag,
+                                         "declare it first, e.g. 'let %s = ...', or check for typos",
+                                         name);
+                }
                 return object_error_new("Undefined variable");
             }
             /* Arrays and maps are reference types (for push/pop/set mutation):
@@ -1799,7 +1941,8 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             Object* old_val = env_get_local(interp->env, ident->base.token->literal);
             if (!old_val) old_val = env_get(interp->env, ident->base.token->literal);
             if (!old_val) {
-                return object_error_new("Undefined variable in compound assignment");
+                return rt_error(interp, (ASTNode*)ca, "NAME001",
+                        "Undefined variable in compound assignment");
             }
             Object* rhs = eval_expression(interp, ca->value);
             if (rhs->type == OBJ_ERROR) return rhs;
@@ -1846,6 +1989,12 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     char err[300];
                     snprintf(err, sizeof(err), "Module '%s' has no member '%s'",
                              obj->as.module.name, mc->method);
+                    if (interp->diag)
+                        mz_diag_emit_code(interp->diag, "NAME001", mc->base.token->line,
+                                          mc->base.token->column, mc->base.token->line,
+                                          mc->base.token->column + (int)strlen(obj->as.module.name) +
+                                          (int)strlen(mc->method) + 1,
+                                          "%s", err);
                     return object_error_new(err);
                 }
                 /* If the member is not a function, treat it as a constant access.
@@ -1855,6 +2004,12 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         char err[300];
                         snprintf(err, sizeof(err), "'%s.%s' is not a function",
                                  obj->as.module.name, mc->method);
+                        if (interp->diag)
+                            mz_diag_emit_code(interp->diag, "RUNTIME007", mc->base.token->line,
+                                              mc->base.token->column, mc->base.token->line,
+                                              mc->base.token->column + (int)strlen(obj->as.module.name) +
+                                              (int)strlen(mc->method) + 1,
+                                              "%s", err);
                         return object_error_new(err);
                     }
                     return object_clone(fn_obj);
@@ -1893,7 +2048,8 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         }
                     }
                     if (!bfn) {
-                        result = object_error_new("Unknown native module function");
+                        result = rt_error(interp, (ASTNode*)mc, "NAME002",
+                          "Unknown native module function");
                     } else {
                         Object* arg_array = object_array_new(arg_count);
                         Object** arr_elems = (Object**)arg_array->as.array.elements;
@@ -2297,7 +2453,16 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             if (fn) {
                 result = fn(arg_array);
             } else {
-                result = object_error_new("Unknown method");
+                result = rt_error(interp, (ASTNode*)mc, "RUNTIME004",
+                                  "Unknown method '%s' on %s",
+                                  mc->method, object_type_name(obj->type));
+                if (interp->diag &&
+                    (strcmp(mc->method, "bxor") == 0 || strcmp(mc->method, "band") == 0 ||
+                     strcmp(mc->method, "bor") == 0 || strcmp(mc->method, "bnot") == 0 ||
+                     strcmp(mc->method, "shl") == 0 || strcmp(mc->method, "shr") == 0))
+                    mz_diag_set_help(interp->diag,
+                                     "Mozhi has no bitwise methods or operators; "
+                                     "use arithmetic operators ('**' for exponentiation)");
             }
             
             Object** aelems = (Object**)arg_array->as.array.elements;

@@ -4,6 +4,83 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.2.0] — 2026-10-25 — Error Diagnostics, AI Diagnosis & "mz"
+
+### Added
+- **Central diagnostics engine** (`mz_diag.h`, `mz_diag.c`, `mz_diag_render.c`):
+  one shared model for lexer, parser, name resolution, runtime, imports,
+  standard library and CLI. Every diagnostic carries a stable code, severity
+  (error/warning/info/hint), category, title + reason, file span with
+  end position, a suggested fix, related-diagnostic links and the official
+  docs URL generated from the code registry.
+- **Terminal error UI**: caret spans under the exact token, source line
+  context, matched-delimiter positions ("Expected ')' to match '(' opened
+  at line 1, column 13"), ANSI colors with NO_COLOR/--no-color/--color
+  control, terminal-width-aware truncation, unicode width handling
+  (wide code points = 2 cells, tab = 1), compact/verbose modes
+  (`--verbose` shows grouped cascades), and strict output separation
+  (program output → stdout, diagnostics → stderr).
+- **Machine-readable output**: `mozhi --json` emits schema
+  `mozhi.diagnostics.v1` (code, severity, category, message, reason, help,
+  file, line, column, endLine, endColumn, documentation, related,
+  suppressed + summary). Coordinates are 1-based; a column counts Unicode
+  code points, tabs count as one.
+- **Free AI Diagnosis** (opt-in for scripts, automatic in interactive
+  terminals): anonymous, keyless HTTPS service explains the error after the
+  local diagnosis. Minimal context only (≤4 error entries + ≤1.2 KB source
+  snippet), credential scrubbing ([REDACTED]), 20 s bounded timeout,
+  256 KB response cap, response validation, advisory-only rendering with a
+  "may be wrong" disclaimer. All failure modes (offline, DNS/TLS, timeout,
+  rate limit, bad response, oversized) degrade to one
+  "AI Diagnosis unavailable" line + error-index link with the exit code
+  untouched. Controls: `--no-ai`, `--ai`, `MOZHI_NO_AI`, `MOZHI_AI`,
+  `MOZHI_AI_TIMEOUT_MS`, `MOZHI_AI_ENDPOINT`, `MOZHI_AI_MAX_CONTEXT`.
+- **`mz` short command**: the npm package installs `mozhi` and `mz` from
+  the same launcher (identical behavior guaranteed by construction) and
+  install.sh symlinks `mz → mozhi` with foreign-executable conflict
+  detection (an existing unrelated `mz` is left untouched with a warning).
+- **New error codes**: LEX001–004, PARSE001–005, NAME001–002,
+  RUNTIME001–004/006/007/009, IMPORT001–003, STDLIB001, CLI001–004 —
+  documented per code at https://crossberry-in.github.io/mozhi-doc/errors/
+  (pages generated from the interpreter's registry; consistency enforced
+  by `mozhi-doc/scripts/gen_error_docs.py --check`).
+
+### Fixed
+- **Runaway recursion crashed the process** (SIGSEGV at ~100k frames, or
+  silent exit 0 with empty output): added a call-depth guard (8000) that
+  reports RUNTIME006 "Stack overflow" and raises the stack rlimit at
+  startup. Verified: depth 5000 completes, runaway recursion exits 1 with
+  a diagnostic instead of crashing.
+- **`5.bxor(3)` reported as a confusing number-literal error**: the lexer
+  consumed the trailing dot (`5.` became a float), hiding the method call.
+  A dot is now only part of a number when followed by a digit, so
+  `5.bxor(3)` correctly reports RUNTIME004 "Unknown method 'bxor' on int"
+  with a no-bitwise-operators hint. `3.14` still lexes as a float.
+- **Unterminated strings and block comments were silent**; now LEX002 /
+  LEX004 with the opening position. Unknown escape sequences (`"\q"`) now
+  warn as LEX003 (token behavior unchanged for compatibility).
+- **`import("math")`** now explains the bare-keyword syntax (IMPORT002)
+  instead of a generic "Expected module name".
+- **Undefined variables** suggest the closest known name
+  (`did you mean 'count'?`, edit distance ≤ 2 over visible scopes +
+  builtins) as NAME001 with a span over the identifier.
+- **`mozhi frobnicate`** (unknown word, not a path) reports CLI002
+  "unknown command" instead of a misleading "Cannot open file";
+  `mozhi run` without a file reports CLI003 with the usage line.
+- **"Parse errors" wrapper no longer printed** on top of the real parse
+  diagnostics when the engine is attached.
+
+### Changed
+- Version bumped to 3.2.0; `mozhi help` documents the new global flags.
+- `make test` now also runs `tests/diagnostics_test.sh` (32 checks),
+  `tests/ai_test.sh` (19 mock-endpoint checks), `tests/mz_alias_test.sh`
+  (12 equivalence checks) and the docs-consistency check.
+- Makefile auto-detects OpenSSL (`MZ_HAVE_OPENSSL`); `MOZHI_NO_TLS=1`
+  forces a no-TLS build. TLS enables the AI Diagnosis HTTPS transport;
+  no-TLS builds report graceful unavailability.
+
+
+
 ## [3.1.1] — 2026-10-25 — Identifier Shadowing Fix
 
 ### Fixed

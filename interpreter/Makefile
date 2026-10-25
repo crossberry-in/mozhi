@@ -7,10 +7,21 @@
 #   make clean      remove build artifacts
 #
 # Requirements: gcc or clang, libsqlite3-dev, pthreads (built-in on glibc)
+# Optional:     libssl-dev (enables HTTPS: AI Diagnosis + https in http client)
 
 CC      ?= gcc
 CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
 LDLIBS  ?= -lm -lpthread -lsqlite3
+
+# Auto-detect OpenSSL: enables MZ_HAVE_OPENSSL (AI Diagnosis HTTPS).
+# Build with MOZHI_NO_TLS=1 to force a no-TLS binary.
+OPENSSL_LIBS := $(shell pkg-config --libs openssl 2>/dev/null)
+ifeq ($(strip $(OPENSSL_LIBS)),)
+  OPENSSL_CFLAGS :=
+else ifneq ($(MOZHI_NO_TLS),1)
+  CFLAGS  += -DMZ_HAVE_OPENSSL $(shell pkg-config --cflags openssl 2>/dev/null)
+  LDLIBS  += $(OPENSSL_LIBS)
+endif
 
 SRC_DIR     := src
 MOD_DIR     := src/modules
@@ -42,7 +53,7 @@ debug: clean
 debug: $(BIN)
 
 test: $(BIN)
-	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh
+	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
 
 clean:
 	rm -rf $(BUILD_DIR)

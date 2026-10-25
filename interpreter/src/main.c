@@ -25,6 +25,8 @@
 #include "lexer.h"
 #include "token.h"
 #include "mz_config.h"
+#include "mz_diag.h"
+#include "mz_diag_ai.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,9 +40,98 @@
 #include <limits.h>
 #include <time.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 #define MAX_LINE 4096
+
+/* ================= diagnostics output options ================= */
+
+/* Parsed once in main() from global flags (before the subcommand):
+ *   --json / --no-color / --color / --verbose | -v / --no-ai / --ai
+ * Used by every code path that reports diagnostics. */
+static struct {
+    int json_mode;
+    int color_mode;      /* -1 auto, 0 off, 1 on  */
+    int verbose;
+    int flag_no_ai;
+    int flag_ai;
+} g_diag_opts = { 0, -1, 0, 0, 0 };
+
+/* Returns the new argv offset after consuming global flags, or -1 on
+ * unknown flag. */
+static int parse_global_flags(int argc, char** argv) {
+    int i = 1;
+    while (i < argc) {
+        if (strcmp(argv[i], "--json") == 0) g_diag_opts.json_mode = 1;
+        else if (strcmp(argv[i], "--no-color") == 0) g_diag_opts.color_mode = 0;
+        else if (strcmp(argv[i], "--color") == 0) g_diag_opts.color_mode = 1;
+        else if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0)
+            g_diag_opts.verbose = 1;
+        else if (strcmp(argv[i], "--no-ai") == 0) g_diag_opts.flag_no_ai = 1;
+        else if (strcmp(argv[i], "--ai") == 0) g_diag_opts.flag_ai = 1;
+        else break;
+        i++;
+    }
+    return i;
+}
+
+/* Prepare an engine with the resolved output options. */
+static void diag_setup(MZDiagnostics* d, const char* source, const char* file) {
+    mz_diag_init(d);
+    mz_diag_set_source(d, source, file);
+    mz_diag_set_output_mode(d, g_diag_opts.json_mode, g_diag_opts.color_mode,
+                            g_diag_opts.verbose);
+}
+
+/* Report diagnostics + optional AI Diagnosis for a finished run.
+ * `result` may be NULL. Returns the process exit code (0/1). */
+static int diag_report(MZDiagnostics* d, Object* result, const char* source) {
+    (void)source;
+    if (result && result->type == OBJ_ERROR && result->as.error.message) {
+        /* "Parse errors" is the generic wrapper the run loop returns when
+         * the parser already produced detailed diagnostics — don't let the
+         * classifier add a duplicate entry for it. */
+        if (strcmp(result->as.error.message, "Parse errors") != 0) {
+            mz_diag_classify_message(d, result->as.error.message);
+        }
+    }
+    mz_diag_finalize(d);
+    mz_diag_render(d, stderr);
+
+    int has_errors = mz_diag_error_count(d) > 0;
+    if (has_errors) {
+        MZAiConfig ai;
+        mz_ai_config_init(&ai, g_diag_opts.flag_no_ai, g_diag_opts.flag_ai);
+        int interactive = isatty(fileno(stderr));
+        int want_ai = ai.enabled && (interactive || g_diag_opts.flag_ai);
+        if (want_ai && g_diag_opts.json_mode) {
+            /* machine-readable mode: include an optional advisory object */
+            char* ctx = mz_ai_build_context(&ai, d);
+            char errbuf[256] = { 0 };
+            char* suggestion = NULL;
+            MZAiStatus st = mz_ai_diagnose(&ai, ctx, &suggestion, errbuf, sizeof(errbuf));
+            free(ctx);
+            char* esc = suggestion ? mz_diag_json_escape(suggestion) : NULL;
+            fprintf(stderr, "{\"ai\": {\"status\": \"%s\", \"suggestion\": %s%s%s}}\n",
+                    mz_ai_status_reason(st),
+                    esc ? "\"" : "null", esc ? esc : "", esc ? "\"" : "");
+            free(esc);
+            free(suggestion);
+        } else if (want_ai) {
+            char* ctx = mz_ai_build_context(&ai, d);
+            char errbuf[256] = { 0 };
+            char* suggestion = NULL;
+            fprintf(stderr, "\nrequesting AI Diagnosis...\n");
+            fflush(stderr);
+            MZAiStatus st = mz_ai_diagnose(&ai, ctx, &suggestion, errbuf, sizeof(errbuf));
+            free(ctx);
+            mz_ai_render_block(stderr, &ai, st, suggestion, errbuf, d->color);
+            free(suggestion);
+        }
+    }
+    return has_errors ? 1 : 0;
+}
 
 /* ================= helpers ================= */
 
@@ -86,17 +177,21 @@ static void ensure_dir(const char* path) {
 static int run_file(const char* path, int quiet_result) {
     char* source = read_file_content(path, NULL);
     if (!source) {
-        fprintf(stderr, "Cannot open file: %s\n", path);
+        MZDiagnostics d;
+        diag_setup(&d, NULL, path);
+        mz_diag_emit_code(&d, "CLI001", 0, 0, 0, 0, "cannot open file '%s'", path);
+        mz_diag_finalize(&d);
+        mz_diag_render(&d, stderr);
         return 1;
     }
+    MZDiagnostics d;
+    diag_setup(&d, source, path);
     Interpreter* interp = interpreter_new();
+    interpreter_set_diagnostics(interp, &d);
     Object* result = interpreter_run(interp, source);
-    int had_error = 0;
+    int had_error = diag_report(&d, result, source);
 
-    if (result->type == OBJ_ERROR) {
-        fprintf(stderr, "Error: %s\n", result->as.error.message);
-        had_error = 1;
-    } else if (!quiet_result) {
+    if (!had_error && !quiet_result) {
         switch (result->type) {
             case OBJ_INT: printf("%d\n", result->as.int_val); break;
             case OBJ_FLOAT: printf("%g\n", result->as.float_val); break;
@@ -111,6 +206,7 @@ static int run_file(const char* path, int quiet_result) {
         object_free(result);
     }
     interpreter_free(interp);
+    mz_diag_free(&d);
     free(source);
     return had_error;
 }
@@ -141,7 +237,15 @@ static void repl(void) {
             if (result->type == OBJ_STRING) {
                 printf("\"%s\"\n", result->as.string_val);
             } else if (result->type == OBJ_ERROR) {
-                fprintf(stderr, "Error: %s\n", result->as.error.message);
+                /* structured diagnostics for the REPL line */
+                MZDiagnostics d;
+                diag_setup(&d, line, "<repl>");
+                interpreter_set_diagnostics(interp, &d);
+                /* re-run would double-execute; classify the message instead */
+                mz_diag_classify_message(&d, result->as.error.message);
+                mz_diag_finalize(&d);
+                mz_diag_render(&d, stderr);
+                mz_diag_free(&d);
             } else {
                 printf("%s\n", s);
             }
@@ -610,19 +714,22 @@ static int cmd_lint(int argc, char** argv) {
         char* src = read_file_content(files[i], &size);
         if (!src) { fprintf(stderr, "mozhi lint: cannot read %s\n", files[i]); problems++; continue; }
 
-        /* parse check */
+        /* parse check with the central diagnostics engine */
+        MZDiagnostics d;
+        diag_setup(&d, src, files[i]);
         Lexer* lex = lexer_new(src);
         Parser* parser = parser_new(lex);
+        parser_set_diagnostics(parser, &d);
         Program* prog = parser_parse_program(parser);
-        if (parser->error_count > 0) {
-            for (int e = 0; e < parser->error_count; e++) {
-                printf("%s: %s\n", files[i], parser->errors[e]);
-            }
-            problems += parser->error_count;
+        (void)prog;
+        if (mz_diag_error_count(&d) > 0) {
+            mz_diag_finalize(&d);
+            mz_diag_render(&d, stderr);
+            problems += mz_diag_error_count(&d);
         } else {
-            (void)prog;
             lint_tokens(files[i], src, &warnings);
         }
+        mz_diag_free(&d);
         parser_free(parser);
         lexer_free(lex);
         free(src);
@@ -933,7 +1040,7 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
 /* ================= main dispatch ================= */
 
 static void print_usage(void) {
-    printf("Mozhi v3.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
+    printf("Mozhi v3.2.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
     printf("  mozhi                       start the REPL\n");
     printf("  mozhi <file.mz>             run a script\n");
@@ -949,18 +1056,48 @@ static void print_usage(void) {
     printf("  mozhi build [--release]     verify imports, emit dist/ bundle\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
+    printf("\nglobal options (before any command; the short alias 'mz' behaves identically):\n");
+    printf("  --json                      emit machine-readable diagnostics (JSON) to stderr\n");
+    printf("  --no-color | --color        force plain-text or ANSI-colored diagnostics\n");
+    printf("  --verbose | -v              also show grouped/cascade diagnostics\n");
+    printf("  --no-ai                     disable the free AI Diagnosis\n");
+    printf("  --ai                        force-enable AI Diagnosis (default: interactive runs)\n");
+    printf("\ndiagnostics help: every error carries a stable code and a docs URL, e.g.\n");
+    printf("  https://crossberry-in.github.io/mozhi-doc/errors/LEX001\n");
 }
 
 int main(int argc, char* argv[]) {
+    /* Best-effort: raise the stack limit so deep (legitimate) recursion
+     * has headroom. The call-depth guard in the interpreter still bounds
+     * runaway recursion with a proper diagnostic instead of a crash. */
+#ifdef __linux__
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+            rl.rlim_cur = rl.rlim_max;
+            setrlimit(RLIMIT_STACK, &rl);
+        }
+    }
+#endif
+
     if (argc < 2) {
         repl();
         return 0;
     }
 
+    int consumed = parse_global_flags(argc, argv); /* count includes argv[0] */
+    if (consumed >= argc) {
+        /* only global flags were given: start the REPL */
+        repl();
+        return 0;
+    }
+    argv += consumed - 1; /* keep argv[0] = program name */
+    argc -= consumed - 1;
+
     const char* cmd = argv[1];
 
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
-        printf("Mozhi 3.1.1\n");
+        printf("Mozhi 3.2.0\n");
         return 0;
     }
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0) {
@@ -969,7 +1106,13 @@ int main(int argc, char* argv[]) {
     }
     if (strcmp(cmd, "run") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "usage: mozhi run <file.mz>\n");
+            MZDiagnostics d;
+            diag_setup(&d, NULL, "<cli>");
+            mz_diag_emit_code(&d, "CLI003", 0, 0, 0, 0,
+                              "'mozhi run' needs a script file argument");
+            mz_diag_set_help(&d, "usage: mozhi run <file.mz>");
+            mz_diag_finalize(&d);
+            mz_diag_render(&d, stderr);
             return 1;
         }
         return run_file(argv[2], 0);
@@ -998,6 +1141,20 @@ int main(int argc, char* argv[]) {
     if (strcmp(cmd, "repl") == 0) {
         repl();
         return 0;
+    }
+
+    /* Unknown word that is not an existing file: report it as an unknown
+     * command instead of a confusing "cannot open file". Legacy behavior
+     * is preserved for anything that names an existing path or *.mz file. */
+    if (!path_exists(cmd) && !strchr(cmd, '/') && strcmp(strrchr(cmd, '.') ? strrchr(cmd, '.') : "", ".mz") != 0) {
+        MZDiagnostics d;
+        diag_setup(&d, NULL, "<cli>");
+        mz_diag_emit_code(&d, "CLI002", 0, 0, 0, 0,
+                          "unknown command '%s'", cmd);
+        mz_diag_set_help(&d, "run 'mozhi help' to list commands, or pass a .mz script path");
+        mz_diag_finalize(&d);
+        mz_diag_render(&d, stderr);
+        return 1;
     }
 
     /* default: treat as a script path */

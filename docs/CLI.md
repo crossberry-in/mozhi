@@ -1,4 +1,4 @@
-# Mozhi CLI Reference (v3.0)
+# Mozhi CLI Reference (v3.2)
 
 The CLI binary is built from `interpreter/` (`make -C interpreter` produces
 `interpreter/build/mozhi`).
@@ -9,7 +9,16 @@ The CLI binary is built from `interpreter/` (`make -C interpreter` produces
 Starts the interactive REPL with all native modules available.
 
 ### mozhi run <file.mz>  |  mozhi <file.mz>
-Executes a script. Runtime errors print `Error: …` and exit 1.
+Executes a script. Errors are reported as structured diagnostics on
+stderr (codes, caret spans, suggested fixes, docs links — see
+"Diagnostics" below) and the process exits 1. Program output goes to
+stdout, diagnostics to stderr, so both can be piped independently.
+
+### mz — short alias
+The npm package and install.sh install a second command, `mz`, with
+identical behavior (`mz run app.mz` == `mozhi run app.mz`, same binary,
+same flags, same exit codes). If an unrelated executable named `mz`
+already exists, install.sh leaves it untouched and says so.
 
 ### mozhi new <name> [--template web|minimal]
 Scaffolds a project. The `web` template (default) creates main.mz with
@@ -49,9 +58,98 @@ modules are stripped; native imports stay). Fails on unresolved imports.
 
 ### mozhi version / mozhi help
 
+## Global options
+
+Placed before any command (both `mozhi` and `mz`):
+
+| Flag | Effect |
+|------|--------|
+| `--json` | machine-readable diagnostics (JSON) on stderr |
+| `--no-color` / `--color` | force plain text / ANSI colors (default: auto) |
+| `--verbose` / `-v` | also show grouped cascade diagnostics |
+| `--no-ai` | disable AI Diagnosis |
+| `--ai` | force-enable AI Diagnosis (default: interactive terminals only) |
+
+`NO_COLOR` and `MOZHI_NO_COLOR` disable colors; `MOZHI_DIAG_WIDTH`
+bounds the output width (default 100, terminal width if smaller).
+
+## Diagnostics
+
+Every error carries a stable code (`LEX001`, `PARSE002`, `NAME001`,
+`RUNTIME004`, ...), the file/line/column span with a caret, a reason, a
+suggested fix where available, and the official documentation URL
+`https://crossberry-in.github.io/mozhi-doc/errors/<CODE>`:
+
+```text
+error[LEX001]: illegal character in source
+  --> app.mz:1:16
+ 1 | echo(string(5 ^ 3))
+   |                ^
+   |
+reason: the character '^' is not part of the Mozhi language
+help:   exponentiation is written with '**' in Mozhi, e.g. 5 ** 3
+docs:   https://crossberry-in.github.io/mozhi-doc/errors/LEX001
+```
+
+Independent errors are each reported; consequences of one root cause are
+grouped under it (shown with `--verbose`, counted as "suppressed"
+otherwise). Identical duplicates collapse.
+
+### JSON output (`--json`)
+
+Diagnostics are printed to stderr as JSON, schema
+`mozhi.diagnostics.v1`:
+
+```json
+{
+  "schema": "mozhi.diagnostics.v1",
+  "file": "app.mz",
+  "diagnostics": [
+    {
+      "code": "LEX001",
+      "severity": "error",
+      "category": "lexer",
+      "message": "illegal character in source",
+      "reason": "the character '^' is not part of the Mozhi language",
+      "help": "exponentiation is written with '**' in Mozhi, e.g. 5 ** 3",
+      "file": "app.mz",
+      "line": 1,
+      "column": 16,
+      "endLine": 1,
+      "endColumn": 16,
+      "documentation": "https://crossberry-in.github.io/mozhi-doc/errors/LEX001",
+      "suppressed": false,
+      "related": []
+    }
+  ],
+  "summary": {"errors": 1, "warnings": 0, "info": 0, "hints": 0, "suppressed": 6}
+}
+```
+
+Coordinate conventions: lines and columns are 1-based; a column counts
+Unicode code points (a tab counts as one); `endColumn` is inclusive.
+With `--ai` an extra top-level `{"ai": {"status", "suggestion"}}` object
+is appended.
+
+## AI Diagnosis
+
+Interactive runs attach a free AI explanation under the local
+diagnostics when errors occurred: no API key, account, or payment. The
+context sent is minimal (≤4 error entries + ≤1.2 KB of source around
+the first error) and scrubbed of anything resembling a credential.
+Suggestions are advisory and clearly marked as possibly wrong; they are
+never executed and never modify files. Any failure prints one line
+(`AI Diagnosis unavailable: …`) plus the error-index link and leaves
+the exit code untouched.
+
+Environment: `MOZHI_NO_AI=1` (strongest off switch), `--no-ai`,
+`--ai` / `MOZHI_AI=1` (force, also in scripts), `MOZHI_AI_TIMEOUT_MS`
+(default 20000), `MOZHI_AI_ENDPOINT` (replace the service),
+`MOZHI_AI_MAX_CONTEXT` (default 1200 bytes).
+
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | success |
-| 1 | runtime error, test failure, unresolved import, or bad usage |
+| 1 | runtime error, parse error, test failure, unresolved import, or bad usage |

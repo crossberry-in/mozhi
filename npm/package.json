@@ -1,0 +1,31 @@
+{
+  "name": "@crossberryweb/mozhi",
+  "version": "3.2.0",
+  "description": "Mozhi programming language interpreter — native web, JSON, fs, math, SQLite, templates. Install once, get both commands: `mozhi` and the short alias `mz` (identical behavior).",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crossberry-in/mozhi.git"
+  },
+  "homepage": "https://crossberry-in.github.io/mozhi-doc/",
+  "keywords": [
+    "mozhi",
+    "language",
+    "interpreter",
+    "web",
+    "fullstack"
+  ],
+  "bin": {
+    "mozhi": "bin/mozhi.js",
+    "mz": "bin/mozhi.js"
+  },
+  "files": [
+    "bin/",
+    "checksums-sha256.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=14"
+  }
+}

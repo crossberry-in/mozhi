@@ -8,10 +8,14 @@ static void lexer_read_char(Lexer* lexer);
 static char lexer_peek(Lexer* lexer);
 static void lexer_skip_whitespace(Lexer* lexer);
 static void lexer_skip_line_comment(Lexer* lexer);
-static void lexer_skip_block_comment(Lexer* lexer);
+static void lexer_skip_block_comment(Lexer* lexer, int start_line, int start_col);
 static Token* lexer_read_string(Lexer* lexer);
 static Token* lexer_read_number(Lexer* lexer);
 static Token* lexer_read_identifier(Lexer* lexer);
+
+void lexer_set_diagnostics(Lexer* lexer, MZDiagnostics* diag) {
+    if (lexer) lexer->diag = diag;
+}
 
 Lexer* lexer_new(const char* source) {
     Lexer* lexer = malloc(sizeof(Lexer));
@@ -64,8 +68,10 @@ static void lexer_skip_line_comment(Lexer* lexer) {
     }
 }
 
-/* Skip multi-line comments: /* ... *\/ (with nested support) */
-static void lexer_skip_block_comment(Lexer* lexer) {
+/* Skip multi-line comments (C-style, with nesting support).
+ * When a diagnostics sink is attached, an unterminated block comment
+ * (end of input reached at depth > 0) is reported as LEX004. */
+static void lexer_skip_block_comment(Lexer* lexer, int start_line, int start_col) {
     int depth = 1;
     lexer_read_char(lexer); /* skip the '*' */
     while (lexer->ch != 0 && depth > 0) {
@@ -80,6 +86,15 @@ static void lexer_skip_block_comment(Lexer* lexer) {
         } else {
             lexer_read_char(lexer);
         }
+    }
+    if (depth > 0 && lexer->ch == 0 && lexer->diag) {
+        mz_diag_emit_code(lexer->diag, "LEX004", start_line, start_col,
+                          lexer->line, lexer->column,
+                          "the block comment opened at line %d, column %d is never closed "
+                          "with '*/' before the end of the input",
+                          start_line, start_col);
+        mz_diag_set_help(lexer->diag,
+                         "add the closing '*/' for the comment that starts here");
     }
 }
 
@@ -143,6 +158,8 @@ static Token* lexer_read_string(Lexer* lexer) {
             /* Escape sequence */
             char next = lexer->source[lexer->position + 1];
             char escape_char;
+            int esc_line = lexer->line;
+            int esc_col = lexer->column;
             switch (next) {
                 case 'n': escape_char = '\n'; break;
                 case 't': escape_char = '\t'; break;
@@ -150,7 +167,18 @@ static Token* lexer_read_string(Lexer* lexer) {
                 case '"': escape_char = '"'; break;
                 case '\\': escape_char = '\\'; break;
                 case '0': escape_char = '\0'; break;
-                default: escape_char = next; break;
+                default:
+                    escape_char = next;
+                    if (lexer->diag) {
+                        mz_diag_emit_code(lexer->diag, "LEX003", esc_line, esc_col + 1,
+                                          esc_line, esc_col + 2,
+                                          "'\\%c' is not a recognized escape sequence "
+                                          "(supported: \\n, \\t, \\r, \\\", \\\\ or \\0)", next);
+                        mz_diag_set_help(lexer->diag,
+                                         "the sequence is kept literally; if a backslash was "
+                                         "intended literally, escape it as \\\\ ");
+                    }
+                    break;
             }
             if (buf_len + 1 >= buf_cap) {
                 buf_cap *= 2;
@@ -169,6 +197,17 @@ static Token* lexer_read_string(Lexer* lexer) {
         }
     }
     buf[buf_len] = 0;
+
+    if (lexer->ch == 0 && lexer->diag) {
+        /* Reached end of input without a closing quote: the token is still
+         * produced (legacy behavior) but the problem is reported. */
+        mz_diag_emit_code(lexer->diag, "LEX002", line, col,
+                          lexer->line, lexer->column,
+                          "the string literal starting at line %d, column %d has no "
+                          "closing double quote before the end of the input",
+                          line, col);
+        mz_diag_set_help(lexer->diag, "add the missing closing quote '\"'");
+    }
     
     Token* tok = token_create(TOKEN_STRING, buf, line, col);
     free(buf);
@@ -181,7 +220,16 @@ static Token* lexer_read_number(Lexer* lexer) {
     int start = lexer->position;
     int is_float = 0;
     while (is_digit(lexer->ch) || lexer->ch == '.') {
-        if (lexer->ch == '.') is_float = 1;
+        /* A dot only belongs to the number when followed by a digit
+         * (e.g. 3.14). A trailing dot like `5.bxor` is a method call
+         * on the number — emitting it as DOT keeps method chains on
+         * integer literals parseable and gives precise errors. */
+        if (lexer->ch == '.') {
+            char nxt = (lexer->read_position < lexer->length)
+                       ? lexer->source[lexer->read_position] : 0;
+            if (!is_digit(nxt)) break;
+            is_float = 1;
+        }
         lexer_read_char(lexer);
     }
     int len = lexer->position - start;
@@ -225,8 +273,10 @@ Token* lexer_next_token(Lexer* lexer) {
             continue;
         }
         if (lexer->ch == '/' && lexer_peek(lexer) == '*') {
+            int bc_line = lexer->line;
+            int bc_col = lexer->column;
             lexer_read_char(lexer); /* skip '/' */
-            lexer_skip_block_comment(lexer);
+            lexer_skip_block_comment(lexer, bc_line, bc_col);
             continue;
         }
         break;
