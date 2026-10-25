@@ -23,6 +23,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>   /* strncasecmp */
 #include <ctype.h>
 #include <errno.h>
 #include <unistd.h>

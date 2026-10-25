@@ -52,18 +52,33 @@ jobs:
           cd /tmp && tar xf zig.tar.xz
           echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
 
+      - name: Vendor SQLite amalgamation (hermetic builds)
+        if: matrix.target != 'windows-x86_64'
+        run: |
+          mkdir -p interpreter/vendor
+          curl -fsSL https://sqlite.org/2024/sqlite-amalgamation-3460100.zip -o /tmp/sqlite.zip
+          cd /tmp && unzip -o -q sqlite.zip
+          cp sqlite-amalgamation-3460100/sqlite3.c sqlite-amalgamation-3460100/sqlite3.h \
+             "$GITHUB_WORKSPACE/interpreter/vendor/"
+
       - name: Compile
         run: |
           export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
           mkdir -p interpreter/build
           # Core sources + native modules (math/json/web/http/fs/db/template).
-          # Windows cross-builds have no libsqlite3: compile with MOZHI_NO_DB.
+          # Windows cross-builds have no SQLite: compile with MOZHI_NO_DB.
+          # Other targets vendor the SQLite amalgamation statically so the
+          # builds are hermetic (no system libsqlite3 needed).
           SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c)
           EXTRA_DEFS=""
-          LINK_LIBS="-lm -lpthread -lsqlite3"
+          LINK_LIBS="-lm -lpthread"
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             EXTRA_DEFS="-D MOZHI_NO_DB"
             LINK_LIBS="-lm -lws2_32"
+          else
+            zig cc -target ${{ matrix.zig_target }} -O2 -D_DEFAULT_SOURCE \
+              -c interpreter/vendor/sqlite3.c -o interpreter/build/sqlite3.o
+            LINK_LIBS="$LINK_LIBS interpreter/build/sqlite3.o"
           fi
           for f in $SRCS; do
             zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
