@@ -926,6 +926,7 @@ static Object* builtin_log10_fn(Object* args) {
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netdb.h>      /* gethostbyname (musl: not pulled in transitively) */
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>

@@ -71,7 +71,7 @@ jobs:
           # no system libsqlite3 needed) and compile it into build/ like
           # any other translation unit.
           SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c)
-          EXTRA_DEFS=""
+          EXTRA_DEFS="-D _GNU_SOURCE"
           LINK_LIBS="-lm -lpthread"
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             EXTRA_DEFS="-D MOZHI_NO_DB"

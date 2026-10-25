@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/time.h>  /* struct timeval (musl does not pull it in transitively) */
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
