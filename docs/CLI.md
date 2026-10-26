@@ -145,6 +145,7 @@ the exit code untouched.
 Environment: `MOZHI_NO_AI=1` (strongest off switch), `--no-ai`,
 `--ai` / `MOZHI_AI=1` (force, also in scripts), `MOZHI_AI_TIMEOUT_MS`
 (default 20000), `MOZHI_AI_ENDPOINT` (replace the service),
+`MOZHI_AI_MODEL` (override the model id sent to the service),
 `MOZHI_AI_MAX_CONTEXT` (default 1200 bytes).
 
 ## Exit codes

@@ -20,6 +20,7 @@
 #define _DEFAULT_SOURCE
 #endif
 #include "mz_diag_ai.h"
+#include "mz_version.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -46,9 +47,16 @@
 
 const char* mz_ai_default_endpoint(void) {
     /* Verified anonymously reachable (no key, no account, no payment),
-     * OpenAI-compatible chat schema. Kept in one place so the CLI can
-     * document and tests can override it. */
-    return "https://text.pollinations.ai/openai";
+     * OpenAI-compatible chat schema (re-verified 2026-10-26: system+user
+     * messages, non-streaming JSON, HTTP 400 on unknown model). Kept in
+     * one place so the CLI can document and tests can override it. */
+    return "https://blockrun.ai/api/v1/chat/completions";
+}
+
+const char* mz_ai_default_model(void) {
+    /* Model id sent in the request body of the default endpoint.
+     * Overridable via MOZHI_AI_MODEL (maintenance/self-hosting). */
+    return "nvidia/gpt-oss-20b";
 }
 
 void mz_ai_config_init(MZAiConfig* cfg, int flag_no_ai, int flag_ai) {
@@ -57,11 +65,17 @@ void mz_ai_config_init(MZAiConfig* cfg, int flag_no_ai, int flag_ai) {
     cfg->max_response = MZ_AI_DEFAULT_MAX_RESPONSE;
     cfg->max_context = MZ_AI_DEFAULT_MAX_CONTEXT;
     snprintf(cfg->endpoint, sizeof(cfg->endpoint), "%s", mz_ai_default_endpoint());
+    snprintf(cfg->model, sizeof(cfg->model), "%s", mz_ai_default_model());
 
     const char* ep = getenv("MOZHI_AI_ENDPOINT");
     if (ep && ep[0]) {
         snprintf(cfg->endpoint, sizeof(cfg->endpoint), "%s", ep);
         cfg->endpoint_from_env = 1;
+    }
+    const char* mdl = getenv("MOZHI_AI_MODEL");
+    if (mdl && mdl[0]) {
+        snprintf(cfg->model, sizeof(cfg->model), "%s", mdl);
+        cfg->model_from_env = 1;
     }
     const char* t = getenv("MOZHI_AI_TIMEOUT_MS");
     if (t && atoi(t) >= 500) cfg->timeout_ms = atoi(t) > 60000 ? 60000 : atoi(t);
@@ -87,7 +101,7 @@ const char* mz_ai_status_reason(MZAiStatus st) {
         case MZ_AI_NO_TLS:       return "this build has no TLS support, so the service cannot be reached securely";
         case MZ_AI_NETWORK:      return "the diagnosis service could not be reached (network/DNS/TLS)";
         case MZ_AI_TIMEOUT:      return "the diagnosis service did not respond in time";
-        case MZ_AI_RATE_LIMITED: return "the free diagnosis service allows one request every ~30 seconds per IP; retry shortly, or re-run with --no-ai to skip it";
+        case MZ_AI_RATE_LIMITED: return "the free diagnosis service is rate-limited right now; retry in a moment, or re-run with --no-ai to skip it";
         case MZ_AI_BAD_RESPONSE: return "the diagnosis service returned an unusable response";
         case MZ_AI_TOO_LARGE:    return "the diagnosis response exceeded the safety size limit";
     }
@@ -145,7 +159,7 @@ char* mz_ai_build_context(const MZAiConfig* cfg, const MZDiagnostics* d) {
     size_t o = 0;
 
     o += (size_t)snprintf(buf + o, cap - o,
-        "{\"language\":\"Mozhi\",\"version\":\"3.2.0\",\"errors\":[");
+        "{\"language\":\"Mozhi\",\"version\":\"" MOZHI_VERSION "\",\"errors\":[");
     int first = 1;
     int included = 0;
     for (int i = 0; i < d->count && included < 4; i++) {
@@ -411,7 +425,7 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
     int rn = snprintf(req, 2048 + blen,
         "POST %s HTTP/1.1\r\n"
         "Host: %s\r\n"
-        "User-Agent: Mozhi/3.2.0\r\n"
+        "User-Agent: Mozhi/" MOZHI_VERSION "\r\n"
         "Accept: application/json\r\n"
         "Content-Type: application/json\r\n"
         "Content-Length: %zu\r\n"
@@ -456,8 +470,8 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
                 res.status_code, len, (int)(len > 300 ? 300 : len), raw);
     }
     if (res.status_code == 429 || res.status_code == 402) {
-        /* 402 on this service means the anonymous free-tier window
-         * (1 request per ~30s per IP) is exhausted — see Retry-After. */
+        /* 429 (and 402, used by some free tiers) mean the anonymous
+         * request quota is exhausted for now — see Retry-After. */
         free(raw);
         res.status_code = 429;
         return res;
@@ -522,13 +536,16 @@ MZAiStatus mz_ai_diagnose(const MZAiConfig* cfg, const char* context_json,
 
     /* request payload: system prompt + minimal context */
     char* ctx = mz_ai_scrub_secrets(context_json);
-    size_t cap = strlen(ctx) + 1024;
+    char* model_esc = mz_diag_json_escape(cfg->model);
+    size_t cap = strlen(ctx) + strlen(model_esc) + 1024;
     char* payload = malloc(cap);
     snprintf(payload, cap,
-        "{\"model\":\"openai\",\"seed\":42,"
+        "{\"model\":\"%s\","
         "\"messages\":["
         "{\"role\":\"system\",\"content\":\"You are the AI Diagnosis assistant for the Mozhi programming language (C-style syntax: fn, {}, echo(), bare keyword imports like 'import math', '**' for exponentiation). Given error diagnostics and a source snippet, reply with 1-3 short sentences: what the error means and exactly how to fix it. Plain text only. Never invent language features.\"},"
-        "{\"role\":\"user\",\"content\":\"");
+        "{\"role\":\"user\",\"content\":\"",
+        model_esc);
+    free(model_esc);
     char* esc_ctx = mz_diag_json_escape(ctx);
     free(ctx);
     if (strlen(payload) + strlen(esc_ctx) + 64 >= cap) {

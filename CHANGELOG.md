@@ -4,6 +4,33 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.4.0] — 2026-10-26 — AI Diagnosis: new default diagnosis service
+
+### Changed
+- AI Diagnosis now uses `https://blockrun.ai/api/v1/chat/completions`
+  (model `nvidia/gpt-oss-20b`) as its default anonymous, keyless
+  service. Verified live on 2026-10-26: OpenAI-compatible request/response
+  shape, system+user messages, non-streaming JSON, ~1-3 s latency for
+  diagnostic-sized prompts, and graceful HTTP 400 handling for unknown
+  models. The previous default (text.pollinations.ai) had a ~1 request
+  per 30 s per-IP anonymous window; the new default showed no rate limit
+  under repeated back-to-back requests.
+- The pollinations-specific `seed` field is no longer sent, and the
+  rate-limit notice no longer claims a 30-second window (services differ).
+- The request now carries the model id from the new `MOZHI_AI_MODEL`
+  environment variable (default `nvidia/gpt-oss-20b`), so self-hosted or
+  alternative endpoints can pin any model without rebuilding
+  (mirrors `MOZHI_AI_ENDPOINT`).
+
+### Fixed
+- Version strings: the AI Diagnosis User-Agent and AI context payload
+  still reported `3.2.0` after the 3.3.0 release. All user-visible
+  version strings now derive from a single `MOZHI_VERSION` macro
+  (`include/mz_version.h`), so release bumps cannot leave stale copies
+  behind.
+- `tests/pkg_test.sh`: the launcher-passthrough check hard-coded the
+  `Mozhi 3.3.0` version string; it now accepts any semver output.
+
 ## [3.3.0] — 2026-10-26 — Package manager (`mz install`) & package-aware imports
 
 - npm launcher: built-in package manager — `mz install <name|@user/repo|file.mz.pkg.zip|dir>`

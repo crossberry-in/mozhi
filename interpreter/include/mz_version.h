@@ -1,0 +1,15 @@
+/*
+ * mz_version.h — single source of truth for the interpreter version.
+ *
+ * Every user-visible version string (CLI banner, --version output,
+ * AI Diagnosis User-Agent and AI context payload) derives from the
+ * MOZHI_VERSION macro so release bumps can never leave stale copies
+ * behind (3.2.0-era strings were found lingering in mz_diag_ai.c
+ * after the 3.3.0 release for exactly this reason).
+ */
+#ifndef MZ_VERSION_H
+#define MZ_VERSION_H
+
+#define MOZHI_VERSION "3.4.0"
+
+#endif /* MZ_VERSION_H */

@@ -28,6 +28,7 @@
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
 #include "mz_pkg.h"
+#include "mz_version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1056,7 +1057,7 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
 /* ================= main dispatch ================= */
 
 static void print_usage(void) {
-    printf("Mozhi v3.3.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
+    printf("Mozhi v" MOZHI_VERSION " — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
     printf("  mozhi                       start the REPL\n");
     printf("  mozhi <file.mz>             run a script\n");
@@ -1113,7 +1114,7 @@ int main(int argc, char* argv[]) {
     const char* cmd = argv[1];
 
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
-        printf("Mozhi 3.3.0\n");
+        printf("Mozhi " MOZHI_VERSION "\n");
         return 0;
     }
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0) {

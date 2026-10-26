@@ -20,6 +20,7 @@
  *   MOZHI_AI=1            force-enable (even in JSON mode / non-TTY)
  *   MOZHI_AI_TIMEOUT_MS   request timeout (default 20000)
  *   MOZHI_AI_ENDPOINT     override endpoint (maintenance/testing)
+ *   MOZHI_AI_MODEL        override model id (default nvidia/gpt-oss-20b)
  *   MOZHI_AI_MAX_CONTEXT  max source-context bytes sent (default 1200)
  */
 #ifndef MZ_DIAG_AI_H
@@ -36,6 +37,8 @@ typedef struct {
     size_t max_context;      /* source context bytes (def 1200)  */
     char endpoint[512];
     char endpoint_from_env;  /* 1 when user-provided             */
+    char model[128];
+    char model_from_env;     /* 1 when user-provided             */
 } MZAiConfig;
 
 typedef enum {
@@ -54,6 +57,8 @@ typedef enum {
 void mz_ai_config_init(MZAiConfig* cfg, int flag_no_ai, int flag_ai);
 
 const char* mz_ai_default_endpoint(void);
+
+const char* mz_ai_default_model(void);
 
 /* Short human explanation for a failure status (errbuf sized >= 128). */
 const char* mz_ai_status_reason(MZAiStatus st);

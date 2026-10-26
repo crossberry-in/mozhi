@@ -3,8 +3,8 @@
 # ai_test.sh — AI Diagnosis behavior with a local mock endpoint.
 # The mock (python http.server) runs on loopback; plain HTTP is
 # only accepted there by design. The REAL anonymous endpoint is
-# verified separately (scripts/verify_ai_endpoint.sh), never in
-# CI, because the free tier is rate-limited (~1 req / 30s / IP).
+# verified separately at release time, never in CI, because it is
+# an external live service.
 # ============================================================
 set -u
 cd "$(dirname "$0")"
@@ -120,11 +120,33 @@ print('ok')
 " >/dev/null 2>&1
 check "request minimal + secrets scrubbed" "$?"
 
+# --- 2b. model id: default + MOZHI_AI_MODEL override ---
+run_mock ok
+MOZHI_AI_ENDPOINT="http://127.0.0.1:$PORT" "$BIN" --no-color --ai run "$TMP/err.mz" >/dev/null 2>&1
+stop_mock
+python3 -c "
+import json
+d = json.loads(open('$CAPTURE','rb').read().decode())
+assert d['model'] == 'nvidia/gpt-oss-20b', d.get('model')
+" >/dev/null 2>&1
+check "default model id sent (nvidia/gpt-oss-20b)" "$?"
+
+run_mock ok
+MOZHI_AI_ENDPOINT="http://127.0.0.1:$PORT" MOZHI_AI_MODEL="custom/test-model" "$BIN" --no-color --ai run "$TMP/err.mz" >/dev/null 2>&1
+stop_mock
+python3 -c "
+import json
+d = json.loads(open('$CAPTURE','rb').read().decode())
+assert d['model'] == 'custom/test-model', d.get('model')
+assert 'seed' not in d, 'legacy pollinations seed field must not be sent'
+" >/dev/null 2>&1
+check "MOZHI_AI_MODEL override honored; no seed field" "$?"
+
 # --- 3. rate limited ---
 run_mock rate
 OUT="$(MOZHI_AI_ENDPOINT="http://127.0.0.1:$PORT" "$BIN" --no-color --ai run "$TMP/err.mz" 2>&1 >/dev/null)"
 stop_mock
-check "rate limit notice" "$(echo "$OUT" | grep -q '30 seconds'; echo $?)"
+check "rate limit notice" "$(echo "$OUT" | grep -q 'rate-limited'; echo $?)"
 check "failure keeps local diagnosis intact" "$(echo "$OUT" | grep -q 'LEX001'; echo $?)"
 
 # --- 4. bad JSON ---
