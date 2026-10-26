@@ -36,6 +36,27 @@ void env_free(Environment* env) {
     env_release(env);
 }
 
+/* Remove and return the entry bound to value `v` in the CURRENT frame
+ * (identity comparison), transferring ownership of v to the caller.
+ * Returns NULL when v is not a direct binding of this frame. Used by the
+ * return path so that `return <local map/array>` hands over the object
+ * itself (reference semantics) instead of a deep clone. */
+Object* env_take_local(Environment* env, Object* v) {
+    if (!env || !v) return NULL;
+    EnvEntry** link = &env->entries;
+    while (*link) {
+        EnvEntry* e = *link;
+        if (e->value == v) {
+            *link = e->next;
+            free(e->name);
+            free(e);
+            return v;
+        }
+        link = &e->next;
+    }
+    return NULL;
+}
+
 void env_set_loop_frame(Environment* env) {
     if (env) env->loop_frame = 1;
 }

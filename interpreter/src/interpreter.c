@@ -1396,10 +1396,13 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
     
     interp->env = old_env;
 
-    /* Capture and deep-clone the returned value BEFORE env_free(call_env),
-     * because env_free frees every local variable (including returned arrays
-     * and strings). Cloning first gives the caller an independent, owned copy
-     * and prevents use-after-free / double-free. */
+    /* Capture the returned value BEFORE env_free(call_env). When the
+     * returned object is a DIRECT binding of the call frame (the builder
+     * pattern: `m = {}; ...; return m`), ownership is transferred by
+     * unbinding it from the frame — the caller receives THAT object and
+     * mutations stay visible through references stored during the call.
+     * Anything else (literals, nested reads) is deep-cloned so env_free
+     * cannot free data the caller still holds. */
     Object* retval = NULL;
     int is_return = (result->type == OBJ_RETURN);
     if (is_return) {
@@ -1407,8 +1410,16 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
         result->as.return_val.value = NULL;  /* prevent wrapper from freeing it */
         object_free(result);                 /* frees only the OBJ_RETURN wrapper */
         if (retval) {
-            Object* owned = object_clone(retval);
-            retval = owned;
+            if (retval->type == OBJ_MAP || retval->type == OBJ_ARRAY) {
+                Object* moved = env_take_local(call_env, retval);
+                if (!moved) {
+                    Object* owned = object_clone(retval);
+                    retval = owned;
+                }
+            } else {
+                Object* owned = object_clone(retval);
+                retval = owned;
+            }
         }
     }
 

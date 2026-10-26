@@ -1,0 +1,50 @@
+# return reference-semantics regression tests
+# (functions now transfer frame-local maps/arrays on return instead of
+#  deep-cloning them — the builder/aliasing pattern packages rely on)
+
+# factory-returned map is THE object, not a copy
+fn make_box() {
+    b = { n: 1 }
+    return b
+}
+box = make_box()
+box.n = 42
+assert_eq(box.n, 42, "mutate returned map")
+
+# aliasing: storing during the call, mutating after, both views agree
+fn install_and_return(o) {
+    c = { v: 5 }
+    o["inner"] = c
+    return c
+}
+outer = { inner: null }
+got = install_and_return(outer)
+got.v = 99
+assert_eq(outer["inner"].v, 99, "mutation visible through stored ref")
+assert_eq(got.v, 99, "returned ref same object")
+
+# arrays transfer too
+fn make_arr() {
+    a = [1, 2]
+    return a
+}
+arr = make_arr()
+push(arr, 3)
+assert_eq(arr.len(), 3, "mutate returned array")
+
+# nested values still come back as independent copies (documented)
+fn nested() {
+    m = { inner: { x: 1 } }
+    return m.inner
+}
+nm = nested()
+nm.x = 7
+assert_eq(nm.x, 7, "nested value usable")
+
+# primitive returns unchanged
+fn five() { return 5 }
+assert_eq(five(), 5, "int return")
+fn s() { return "str" }
+assert_eq(s(), "str", "string return")
+
+echo("tests/retref: all assertions passed")

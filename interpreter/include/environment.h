@@ -33,5 +33,8 @@ int env_update(Environment* env, const char* name, Object* value);
 int env_assign(Environment* env, const char* name, Object* value);
 /* Look up a variable in the current frame only (no scope walk). */
 Object* env_get_local(Environment* env, const char* name);
+/* Unbind and return the entry holding value v (identity) from the current
+ * frame, transferring ownership to the caller. NULL when not a binding. */
+Object* env_take_local(Environment* env, Object* v);
 
 #endif
