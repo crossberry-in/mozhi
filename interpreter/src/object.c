@@ -664,6 +664,53 @@ static Object* builtin_string_index(Object* args) {
     return object_int_new((int)(p - haystack));
 }
 
+/* char(n) — single-character string from a byte value 0..127.
+ * Byte-oriented by design: packages use it for control characters
+ * (ANSI escapes), base64 alphabets and hex tables. Values above 127
+ * are rejected so callers cannot accidentally produce invalid UTF-8. */
+static Object* builtin_char(Object* args) {
+    if (!args || args->as.array.count < 1) {
+        return object_error_new("char requires 1 argument (code 0..127)");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    long code = -1;
+    if (elems[0]->type == OBJ_INT) code = elems[0]->as.int_val;
+    else if (elems[0]->type == OBJ_FLOAT) code = (long)elems[0]->as.float_val;
+    else return object_error_new("char: argument must be an int code 0..127");
+    if (code < 0 || code > 127) {
+        char emsg[96];
+        snprintf(emsg, sizeof(emsg),
+                 "char: code must be in range 0..127 (byte-oriented; got %ld)", code);
+        return object_error_new(emsg);
+    }
+    char buf[2] = { (char)code, 0 };
+    return object_string_new(buf);
+}
+
+/* ord(s[, i]) — byte value (0..255) of the character at index i (default 0).
+ * Pairs with char() for encoding/decoding work. */
+static Object* builtin_ord(Object* args) {
+    if (!args || args->as.array.count < 1) {
+        return object_error_new("ord requires at least 1 argument (string [, index])");
+    }
+    Object** elems = (Object**)args->as.array.elements;
+    if (elems[0]->type != OBJ_STRING) {
+        return object_error_new("ord: first argument must be a string");
+    }
+    const char* s = elems[0]->as.string_val;
+    int slen = strlen(s);
+    long idx = 0;
+    if (args->as.array.count >= 2) {
+        if (elems[1]->type == OBJ_INT) idx = elems[1]->as.int_val;
+        else if (elems[1]->type == OBJ_FLOAT) idx = (long)elems[1]->as.float_val;
+        else return object_error_new("ord: index must be an int");
+    }
+    if (idx < 0 || idx >= slen) {
+        return object_error_new("ord: index out of range");
+    }
+    return object_int_new((int)(unsigned char)s[idx]);
+}
+
 static Object* builtin_sqrt(Object* args) {
     if (!args || args->as.array.count == 0) {
         return object_error_new("Expected 1 argument");
@@ -1594,6 +1641,8 @@ static Object* builtin_assert_null(Object* args) {
 
 Builtin builtins[] = {
     {"len", builtin_len},
+    {"char", builtin_char},
+    {"ord", builtin_ord},
     {"echo", builtin_print},
     {"print", builtin_print},
     {"input", builtin_input},

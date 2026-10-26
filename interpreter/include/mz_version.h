@@ -10,6 +10,6 @@
 #ifndef MZ_VERSION_H
 #define MZ_VERSION_H
 
-#define MOZHI_VERSION "3.4.0"
+#define MOZHI_VERSION "3.5.0"
 
 #endif /* MZ_VERSION_H */

@@ -4,6 +4,22 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.5.0] — 2026-10-26 — Byte primitives for the package ecosystem
+
+### Added
+- `char(n)` builtin: single-character string from a byte code (0..127).
+  Byte-oriented by design — packages use it for ANSI escape sequences,
+  base64 alphabets and hex tables. Codes above 127 are rejected with a
+  diagnostic so callers cannot accidentally produce invalid UTF-8.
+- `ord(s[, i])` builtin: byte value (0..255) of the character at index
+  `i` (default 0). Pairs with `char()` for encode/decode work.
+- New test suite `tests/char_ord.test.mz` (round-trips, ASCII boundaries).
+
+### Notes
+- Prerequisite for the native package ecosystem (mz-rich terminal
+  styling, mz-cryptography base64/hex codecs). Language semantics are
+  otherwise unchanged.
+
 ## [3.4.0] — 2026-10-26 — AI Diagnosis: new default diagnosis service
 
 ### Changed

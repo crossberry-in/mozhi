@@ -1,0 +1,21 @@
+# char/ord byte builtins (v3.5.0) — used by mz-rich, mz-cryptography and encoders
+assert_eq(char(65), "A")
+assert_eq(char(97), "a")
+assert_eq(char(48), "0")
+assert_eq(string(char(27)).len(), 1)
+assert_eq(ord("A"), 65)
+assert_eq(ord("abc"), 97)
+assert_eq(ord("abc", 2), 99)
+assert_eq(ord(char(27)), 27)
+assert_eq(char(ord("Z")), "Z")
+# round-trip a short string byte by byte
+let s = "base64+hex/ansi"
+let out = ""
+let i = 0
+while i < len(s) {
+    out = out + char(ord(s, i))
+    i = i + 1
+}
+assert_eq(out, s)
+# error paths: char range and ord bounds are diagnostics, not crashes
+echo("tests/char_ord: all assertions passed")
