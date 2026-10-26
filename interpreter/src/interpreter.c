@@ -2144,45 +2144,15 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     return result;
                 }
 
-                /* Call the function with the module's env as the closure env */
-                FunctionLiteral* def = fn_obj->as.function.def;
-                Environment* fn_env = env_new(fn_obj->as.function.env);
-
-                /* Bind parameters by transferring each argument reference. */
-                int n = def->param_count;
-                if (n > arg_count) n = arg_count;
-                for (int i = 0; i < n; i++) {
-                    env_set(fn_env, def->param_names[i], args[i]);
-                }
-                for (int i = n; i < arg_count; i++) {
-                    object_free(args[i]);
-                }
-
-                /* Save current env, switch to fn_env, evaluate body, restore */
-                Environment* saved_env = interp->env;
-                interp->env = fn_env;
-
-                result = eval_block(interp, (BlockStatement*)def->body);
-
-                interp->env = saved_env;
-                env_free(fn_env);
-
-                /* Unwrap OBJ_RETURN. If the returned value is an array, clone it
-                 * because env_free(fn_env) will free the original. */
-                if (result && result->type == OBJ_RETURN) {
-                    Object* val = result->as.return_val.value;
-                    result->as.return_val.value = NULL;
-                    object_free(result);
-                    if (val && (val->type == OBJ_ARRAY || val->type == OBJ_MAP)) {
-                        result = object_clone(val);
-                    } else {
-                        result = val;
-                    }
-                }
-
-                /* All args were transferred into fn_env — nothing to free here. */
-                free(args);
-
+                /* Call through the shared call path so module functions get
+                 * the same semantics as every other call: reference-counted
+                 * capture environments (closures returned from module fns
+                 * stay valid) and frame-local maps/arrays transferred by
+                 * reference on return (builder APIs work). call_function_object
+                 * consumes args (+1 each) and fn_obj is cloned internally. */
+                Object* fn_clone = object_clone(fn_obj);  /* call path consumes it */
+                result = call_function_object(interp, fn_clone, args, arg_count);
+                /* call_function_object freed args and its elements */
                 return result;
             }
 
