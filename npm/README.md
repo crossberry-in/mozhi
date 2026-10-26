@@ -22,7 +22,40 @@ always in sync: same version, same flags, same exit codes.
   end-of-life notice. The interpreter itself is a fully static native binary —
   Node.js only runs the tiny launcher shim.
 
-## What you get (v3.2.1)
+## Package manager (v3.3.0)
+
+The launcher now includes a package manager — no interpreter required:
+
+```bash
+mz install strings                  # from the Mozhi registry (version-controlled JSON)
+mz install datetime@v1.0.0          # a specific release tag
+mz install @user/repo               # from any Git repo's tagged releases
+mz install @user/repo@v0.2.0        # ... pinned to a tag
+mz install ./tool.mz.pkg.zip        # manual/offline install from a package zip
+mz install ./mytool                 # from a local package directory
+mz list                             # installed packages + origins
+mz search web                       # search the registry
+mz uninstall strings
+```
+
+Packages are verified before every install (`package.toml` manifest + entry
+module, traversal-safe extraction) and resolve automatically at `import`:
+
+```mozhi
+import strings
+echo(strings.reverse("Mozhi"))
+```
+
+Create your own package — complete with a GitHub Actions workflow that
+attaches `<name>.mz.pkg.zip` to the release whenever you push a `v*` tag:
+
+```bash
+mz pkg new mytool
+```
+
+Full guide: https://crossberry-in.github.io/mozhi-doc/packages.html
+
+## What you get (v3.3.0)
 
 - **Precise error diagnostics**: every error carries a stable code
   (`LEX001`, `PARSE002`, `NAME001`, ...), a caret span under the exact

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Build the npm package tarball for @crossberryweb/mozhi.
 #
-# Usage: bash npm/build-package.sh <version-tag>   (default v3.2.0)
+# Usage: bash npm/build-package.sh <version-tag>   (default v3.3.0)
 #
 # Assembles:
 #   bin/mozhi.js            launcher (installed as both `mozhi` and `mz`)
+#   lib/*.js                package manager modules (install/list/search/...)
+#   registry.json           bundled registry snapshot (offline fallback)
 #   bin/mozhi-linux-*       official prebuilt binaries from the public release
 #   checksums-sha256.txt    integrity manifest (verified after download)
 #   package.json, README.md, LICENSE
@@ -12,7 +14,7 @@
 # Output: dist/@crossberryweb-mozhi-<version>.tgz ready for `npm publish`.
 set -euo pipefail
 
-VERSION_TAG="${1:-v3.2.0}"
+VERSION_TAG="${1:-v3.3.0}"
 PKG_VERSION="${VERSION_TAG#v}"
 REPO="crossberry-in/mozhi-doc"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +26,9 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin"
 cp "$ROOT/npm/package.json" "$STAGE/package.json"
 cp "$ROOT/npm/bin/mozhi.js" "$STAGE/bin/mozhi.js"
+mkdir -p "$STAGE/lib"
+cp "$ROOT"/npm/lib/*.js "$STAGE/lib/"
+cp "$ROOT/npm/registry.json" "$STAGE/registry.json"
 cp "$ROOT/npm/README.md" "$STAGE/README.md"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 

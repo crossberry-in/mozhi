@@ -27,6 +27,7 @@
 #include "mz_config.h"
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
+#include "mz_pkg.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -188,7 +189,22 @@ static int run_file(const char* path, int quiet_result) {
     diag_setup(&d, source, path);
     Interpreter* interp = interpreter_new();
     interpreter_set_diagnostics(interp, &d);
+
+    /* Relative imports ("../src/mod.mz", "src/x.mz") resolve against the
+     * script's directory, so scripts behave the same from any CWD. The
+     * previous context (if any) is restored after the run. */
+    const char* saved_import_ctx = mz_pkg_current_dir();
+    char script_dir[PATH_MAX];
+    snprintf(script_dir, sizeof(script_dir), "%s", path);
+    {
+        char* slash = strrchr(script_dir, '/');
+        if (slash) *slash = 0; else snprintf(script_dir, sizeof(script_dir), ".");
+    }
+    mz_pkg_set_current_dir(script_dir);
+
     Object* result = interpreter_run(interp, source);
+
+    mz_pkg_set_current_dir(saved_import_ctx);
     int had_error = diag_report(&d, result, source);
 
     if (!had_error && !quiet_result) {
@@ -1040,7 +1056,7 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
 /* ================= main dispatch ================= */
 
 static void print_usage(void) {
-    printf("Mozhi v3.2.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
+    printf("Mozhi v3.3.0 — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
     printf("  mozhi                       start the REPL\n");
     printf("  mozhi <file.mz>             run a script\n");
@@ -1097,7 +1113,7 @@ int main(int argc, char* argv[]) {
     const char* cmd = argv[1];
 
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
-        printf("Mozhi 3.2.0\n");
+        printf("Mozhi 3.3.0\n");
         return 0;
     }
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0) {

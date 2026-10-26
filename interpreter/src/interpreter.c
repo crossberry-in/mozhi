@@ -2,6 +2,7 @@
 #include "interpreter.h"
 #include "parser.h"
 #include "object.h"
+#include "mz_pkg.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -277,8 +278,49 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                 if (tf) { fclose(tf); strncpy(filepath, path, sizeof(filepath)-1); found = 1; } \
             } while(0)
 
+            /* =========================================================
+             * Installed packages (`mz install <name>` / `mz install
+             * @user/repo` / `mz install ./pkg.mz.pkg.zip`).
+             * Package dirs contain package.toml and live in:
+             *   ./.mozhi/pkg/<name>/   (project-local)
+             *   $MZ_LIB/pkg/<name>/    (MZ_LIB override)
+             *   ~/.mozhi/pkg/<name>/   (global)
+             * Installed packages take priority over network downloads
+             * and load with module (namespace) semantics, so
+             * `strings.reverse()` style access works for both
+             * `import strings` and `import s from "strings"`. */
+            int is_package = 0;
+            MzPkgInfo pkg_info;
+            memset(&pkg_info, 0, sizeof(pkg_info));
+            if (!is_file_path) {
+                const char* want = is_namespace_import ? pkg_name : mod_name;
+                if (want[0] && !mz_pkg_resolve(want, &pkg_info)) {
+                    /* namespace imports also accept the derived basename
+                     * (e.g. "mozhi-http" → "http") */
+                    if (is_namespace_import && pkg_base[0]) {
+                        mz_pkg_resolve(pkg_base, &pkg_info);
+                    }
+                }
+                if (pkg_info.root) {
+                    snprintf(filepath, sizeof(filepath), "%s/%s",
+                             pkg_info.root, pkg_info.entry);
+                    found = 1;
+                    is_package = 1;
+                }
+            }
+
+            if (!found) { /* installed packages take priority over flat libs + network */
             if (is_file_path) {
-                /* import alias from "file.mz" — direct file path */
+                /* import alias from "file.mz" — direct file path.
+                 * Inside an installed package, resolve relative to the
+                 * package root first so multi-file packages work from
+                 * any working directory. */
+                const char* pkg_ctx = mz_pkg_current_dir();
+                if (pkg_ctx && pkg_name[0] && pkg_name[0] != '/') {
+                    char p[1024];
+                    snprintf(p, sizeof(p), "%s/%s", pkg_ctx, pkg_name);
+                    TRY_PATH(p);
+                }
                 TRY_PATH(pkg_name);
                 if (!found) { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s", pkg_name); TRY_PATH(p); }
                 if (!found) { char p[600]; snprintf(p, sizeof(p), "./%s", pkg_name); TRY_PATH(p); }
@@ -516,50 +558,56 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                     }
                 }
             }
+            } /* end !found: installed packages take priority */
 
             #undef TRY_PATH
 
             if (!found) {
-                if (is_namespace_import) {
+                if (is_file_path) {
+                    /* direct file-path import that could not be opened */
                     char err[512];
-                    if (is_file_path) {
-                        snprintf(err, sizeof(err),
-                                 "Cannot import '%s': file '%s' not found",
-                                 alias, pkg_name);
-                    } else {
-                        snprintf(err, sizeof(err),
-                                 "Cannot import '%s': package '%s' not found.\n"
-                                 "  Tried: ./.mozhi/libs/%s.mz\n"
-                                 "  Tried: ~/.mozhi/libs/%s.mz\n"
-                                 "  Run: mozhi add %s",
-                                 alias, pkg_name, alias, alias, pkg_name);
-                    }
+                    snprintf(err, sizeof(err),
+                             "Cannot import '%s': file '%s' not found",
+                             alias, pkg_name);
                     if (interp->diag) {
                         mz_diag_emit_code(interp->diag, "IMPORT001", node->token ? node->token->line : 0,
                                           node->token ? node->token->column : 0,
                                           node->token ? node->token->line : 0,
                                           node->token ? node->token->column + (int)strlen("import") - 1 : 0,
-                                          "Cannot import '%s': %s not found", alias,
-                                          is_file_path ? (const char*)pkg_name : (const char*)"package");
+                                          "Cannot import '%s': file '%s' not found", alias, pkg_name);
                         mz_diag_set_help(interp->diag,
-                                         "put '%s.mz' in ./.mozhi/libs/ or run 'mozhi add %s'",
-                                         alias, pkg_name);
+                                         "put '%s' next to your script or in ./.mozhi/libs/",
+                                         pkg_name);
                     }
                     return object_error_new(err);
                 }
+
+                /* Package / module name that nothing resolved to. Point
+                 * the user at the package manager. */
+                const char* want = NULL;
+                const char* shown = NULL;
+                if (is_namespace_import) {
+                    shown = alias;
+                    want = (pkg_name[0] ? pkg_name : alias);
+                } else {
+                    shown = mod_name;
+                    want = mod_name;
+                }
                 char err[512];
                 snprintf(err, sizeof(err),
-                         "Cannot import '%s': file not found.\n  Run: mozhi add mozhi-%s",
-                         mod_name, mod_name);
+                         "Cannot import '%s': package '%s' is not installed",
+                         shown, want);
                 if (interp->diag) {
                     mz_diag_emit_code(interp->diag, "IMPORT001", node->token ? node->token->line : 0,
                                       node->token ? node->token->column : 0,
                                       node->token ? node->token->line : 0,
                                       node->token ? node->token->column + (int)strlen("import") - 1 : 0,
-                                      "Cannot import '%s': file not found", mod_name);
+                                      "package '%s' is not installed", want);
                     mz_diag_set_help(interp->diag,
-                                     "available built-in modules: math, json, web, http, fs, db, template; "
-                                     "local libraries go in ./.mozhi/libs/");
+                                     "install it with: mz install %s\n"
+                                     "  or from any Git repo: mz install @username/pkg_repo\n"
+                                     "  built-in modules (no install needed): math, json, web, http, fs, db, template",
+                                     want);
                 }
                 return object_error_new(err);
             }
@@ -590,9 +638,22 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                 snprintf(err, sizeof(err), "Import '%s': parse error in %s", mod_name, filepath);
                 result = object_error_new(err);
             } else {
-                if (is_namespace_import) {
+                if (is_namespace_import || is_package) {
+                    /* Packages and namespace imports load in a child
+                     * environment and bind an OBJ_MODULE, so member access
+                     * (`strings.reverse(...)`) works for bare `import x`
+                     * just like it does for `import a from "x"`. */
+                    const char* bind_name = (alias[0] ? alias : mod_name);
+
                     /* Create a child environment for the module */
                     Environment* module_env = env_new(interp->env);
+
+                    /* Publish the package root so file-path imports inside
+                     * the package resolve relative to it, then restore. */
+                    const char* saved_pkg_dir = mz_pkg_current_dir();
+                    char pkg_dir_save[1024] = {0};
+                    if (saved_pkg_dir) snprintf(pkg_dir_save, sizeof(pkg_dir_save), "%s", saved_pkg_dir);
+                    if (is_package && pkg_info.root) mz_pkg_set_current_dir(pkg_info.root);
 
                     /* Save the current env, switch to the module env */
                     Environment* saved_env = interp->env;
@@ -610,13 +671,14 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                         stmt = stmt->next;
                     }
 
-                    /* Restore the outer env */
+                    /* Restore the outer env + package context */
                     interp->env = saved_env;
+                    mz_pkg_set_current_dir(pkg_dir_save);
 
                     if (!result) {
-                        /* Wrap the module env in an OBJ_MODULE and bind to alias */
-                        Object* mod_obj = object_module_new(alias, module_env);
-                        env_set(interp->env, alias, mod_obj);
+                        /* Wrap the module env in an OBJ_MODULE and bind it */
+                        Object* mod_obj = object_module_new(bind_name, module_env);
+                        env_set(interp->env, bind_name, mod_obj);
                     } else {
                         env_free(module_env);
                     }
@@ -638,6 +700,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             parser_free(parser);
             lexer_free(lex);
             free(source);
+            mz_pkg_info_free(&pkg_info);
 
             return result ? result : object_null_new();
         }

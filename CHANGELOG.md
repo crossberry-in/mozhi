@@ -4,6 +4,32 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.3.0] — 2026-10-26 — Package manager (`mz install`) & package-aware imports
+
+- npm launcher: built-in package manager — `mz install <name|@user/repo|file.mz.pkg.zip|dir>`
+  (with `<name>@<tag>` pinning), `mz uninstall`, `mz list`, `mz search`, and the
+  author-side `mz pkg new|check|zip` scaffolding.
+- Package structure verification on every install: `package.toml` manifest with a
+  resolvable entry module, traversal-safe zip extraction (zip-slip, zip-bomb, CRC checks).
+- Registry: version-controlled `mozhi-registry.json` (public mozhi-doc repo), fetched
+  live with offline fallbacks (cached copy, bundled snapshot). Env overrides:
+  `MOZHI_REGISTRY_URL`, `MOZHI_GH_API`, `MOZHI_LIBS_URL`.
+- New seed packages published from tagged releases: `strings`
+  (crossberry-in/mozhi-strings) and `datetime` (crossberry-in/mozhi-datetime) —
+  `mz install strings` downloads `strings.mz.pkg.zip` from the release.
+- Interpreter: installed packages resolve from `~/.mozhi/pkg/`, `./.mozhi/pkg/` and
+  `$MZ_LIB/pkg/` and bind with module (namespace) semantics, so bare
+  `import strings` + `strings.reverse(...)` works like native modules.
+- Diagnostics: unresolved imports now report `package 'x' is not installed` with
+  `mz install` help text (IMPORT001); stale `mozhi add` references removed.
+- Imports relative to the script's directory now resolve against the script dir
+  (not the CWD): `import mod from "../src/mod.mz"` works from any directory.
+- `mz pkg new` templates ship a release.yml GitHub Actions workflow: pushing a
+  `v*` tag builds the package zip via `git archive` (with `.github export-ignore`)
+  and attaches `<name>.mz.pkg.zip` to the auto-created release.
+- Tests: tests/pkg_test.sh — 40 offline end-to-end checks (mock registry + GitHub
+  API, sandboxed HOME), wired into `make test`.
+
 ## [3.2.1] — 2026-10-26 — npm packaging: Node.js support policy refresh
 
 ### Changed

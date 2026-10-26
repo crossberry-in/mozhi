@@ -12,21 +12,26 @@
  *   mozhi  — the canonical command
  *   mz     — the short alias (identical behavior, same binary)
  *
- * Bundled official release binaries (v3.2.0 line, fully static musl builds
- * with SQLite vendored):
+ * Package manager: `mz install|uninstall|list|search|pkg ...` is handled
+ * natively by this launcher (lib/) without starting the interpreter —
+ * see `mz help pkg`.
+ *
+ * Bundled official release binaries (v3.3.0 line, static builds with
+ * SQLite vendored):
  *   bin/mozhi-linux-x86_64
  *   bin/mozhi-linux-arm64
  *
  * Node.js requirement (engines: ">=22"): the launcher only needs
- * child_process, fs and path, but the supported Node.js release lines are
- * 22.x, 24.x and 26.x — older lines are end-of-life and print a notice.
+ * child_process, fs, path, zlib and fetch, but the supported Node.js
+ * release lines are 22.x, 24.x and 26.x — older lines are end-of-life
+ * and print a notice.
  *
  * macOS / Windows / other platforms:
  *   see https://github.com/crossberry-in/mozhi-doc#installation
  */
 'use strict';
 
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -34,38 +39,61 @@ const path = require('path');
 const arch = process.arch === 'x64' ? 'x86_64' : process.arch;
 const bin = path.join(__dirname, 'mozhi-' + process.platform + '-' + arch);
 
-if (!fs.existsSync(bin)) {
-  console.error('[mozhi] No bundled interpreter for ' + process.platform + '-' + process.arch + '.');
-  console.error('[mozhi] This package ships official v3.2.0 binaries for:');
-  console.error('[mozhi]   linux-x86_64, linux-arm64 (fully static — works on glibc, Alpine, Termux)');
-  console.error('[mozhi] For macOS, Windows and other platforms use the installer:');
-  console.error('[mozhi]   curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash');
-  process.exit(1);
-}
-
 // Node.js support policy (see engines in package.json): 22.x, 24.x and 26.x
 // are the release lines that still receive security updates as of 2026-10.
 // End-of-life lines still work — this launcher uses nothing newer than
-// child_process/fs/path — but users get a one-time, non-blocking notice.
+// child_process/fs/path/zlib/fetch — but users get a one-time notice.
 const nodeMajor = parseInt(String(process.version).slice(1), 10);
 if (nodeMajor < 22) {
   console.error('[mozhi] Notice: Node.js ' + process.version + ' has reached end of life.');
   console.error('[mozhi] Supported Node.js release lines: 22.x, 24.x, 26.x (https://nodejs.org).');
-  console.error('[mozhi] Continuing anyway — the launcher only needs child_process, fs and path.');
+  console.error('[mozhi] Continuing anyway — the launcher needs nothing newer.');
 }
 
-const child = spawn(bin, process.argv.slice(2), { stdio: 'inherit' });
+/* ---------------- package manager commands (no interpreter) --------- */
 
-child.on('error', (err) => {
-  console.error('[mozhi] Failed to start interpreter: ' + err.message);
-  process.exit(1);
-});
+const PKG_COMMANDS = new Set(['install', 'add', 'uninstall', 'remove', 'list', 'ls', 'search', 'pkg', 'package']);
 
-child.on('exit', (code, signal) => {
-  if (signal) {
-    // propagate fatal signals (SIGINT/SIGTERM...) with the correct exit status
-    process.kill(process.pid, signal);
-  } else {
-    process.exit(code === null ? 0 : code);
+const argv = process.argv.slice(2);
+
+if (argv.length && PKG_COMMANDS.has(argv[0])) {
+  const cli = require('../lib/cli.js');
+  cli.run(argv).then((code) => process.exit(code === undefined ? 0 : code));
+} else if (argv.length && (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h')) {
+  // Interpreter usage + package manager section appended.
+  if (fs.existsSync(bin)) {
+    const r = spawnSync(bin, ['--help'], { stdio: ['inherit', 'pipe', 'inherit'] });
+    if (r.status === 0 && r.stdout) process.stdout.write(r.stdout);
   }
-});
+  const cli = require('../lib/cli.js');
+  console.log('\npackage manager (handled by this launcher):');
+  cli.usage();
+  process.exit(0);
+} else {
+  /* ---------------- interpreter passthrough ------------------------- */
+
+  if (!fs.existsSync(bin)) {
+    console.error('[mozhi] No bundled interpreter for ' + process.platform + '-' + process.arch + '.');
+    console.error('[mozhi] This package ships official v3.3.0 binaries for:');
+    console.error('[mozhi]   linux-x86_64, linux-arm64 (fully static — works on glibc, Alpine, Termux)');
+    console.error('[mozhi] For macOS, Windows and other platforms use the installer:');
+    console.error('[mozhi]   curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash');
+    process.exit(1);
+  }
+
+  const child = spawn(bin, argv, { stdio: 'inherit' });
+
+  child.on('error', (err) => {
+    console.error('[mozhi] Failed to start interpreter: ' + err.message);
+    process.exit(1);
+  });
+
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      // propagate fatal signals (SIGINT/SIGTERM...) with the correct exit status
+      process.kill(process.pid, signal);
+    } else {
+      process.exit(code === null ? 0 : code);
+    }
+  });
+}

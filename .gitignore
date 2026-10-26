@@ -27,3 +27,7 @@ app.db*
 interpreter/build/
 *.mzb
 npm/dist/
+
+# release build artifacts (vendor dir is fetched by CI)
+interpreter/vendor/
+release-assets/

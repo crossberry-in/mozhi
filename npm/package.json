@@ -1,7 +1,7 @@
 {
   "name": "@crossberryweb/mozhi",
-  "version": "3.2.1",
-  "description": "Mozhi programming language interpreter — native web, JSON, fs, math, SQLite, templates. Install once, get both commands: `mozhi` and the short alias `mz` (identical behavior).",
+  "version": "3.3.0",
+  "description": "Mozhi programming language interpreter \u2014 native web, JSON, fs, math, SQLite, templates \u2014 with the built-in package manager (`mz install`). Install once, get both commands: `mozhi` and the short alias `mz` (identical behavior).",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,7 +13,9 @@
     "language",
     "interpreter",
     "web",
-    "fullstack"
+    "fullstack",
+    "package-manager",
+    "mz"
   ],
   "bin": {
     "mozhi": "bin/mozhi.js",
@@ -21,6 +23,8 @@
   },
   "files": [
     "bin/",
+    "lib/",
+    "registry.json",
     "checksums-sha256.txt",
     "README.md",
     "LICENSE"

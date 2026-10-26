@@ -1,0 +1,247 @@
+/*
+ * mz_pkg.c — installed-package resolution for `import` (see mz_pkg.h).
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "mz_pkg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* ------------------------------------------------------------------ */
+/* small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+static char* xstrdup(const char* s) {
+    size_t n = strlen(s) + 1;
+    char* p = malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+static int is_regular_file(const char* path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return S_ISREG(st.st_mode);
+}
+
+static int is_dir(const char* path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return S_ISDIR(st.st_mode);
+}
+
+void mz_pkg_info_free(MzPkgInfo* info) {
+    if (!info) return;
+    free(info->name);
+    free(info->version);
+    free(info->root);
+    free(info->entry);
+    memset(info, 0, sizeof(*info));
+}
+
+/* ------------------------------------------------------------------ */
+/* lenient package.toml scanning                                       */
+/* ------------------------------------------------------------------ */
+
+/* Find `key = "value"` (or 'value') anywhere in the manifest text.
+ * Sections are ignored on purpose — malformed section headers must not
+ * hide the keys below them. First occurrence wins. Returns a malloc'd
+ * value or NULL. */
+static char* manifest_get(const char* text, const char* key) {
+    size_t klen = strlen(key);
+    const char* p = text;
+    while ((p = strstr(p, key)) != NULL) {
+        /* must be at line start (allowing indent) to avoid matching
+         * e.g. "license" inside "license_file" values or comments */
+        const char* line_start = p;
+        while (line_start > text && *(line_start - 1) != '\n') line_start--;
+        const char* q = line_start;
+        while (*q == ' ' || *q == '\t') q++;
+        if (q == p || (*q == '#')) { p += klen; continue; }
+        if (strncmp(q, key, klen) != 0) { p += klen; continue; }
+        const char* eq = q + klen;
+        while (*eq == ' ' || *eq == '\t') eq++;
+        if (*eq != '=' || *(eq + 1) == '=') { p += klen; continue; }
+        eq++;
+        while (*eq == ' ' || *eq == '\t') eq++;
+        if (*eq != '"' && *eq != '\'') { p += klen; continue; }
+        char quote = *eq;
+        const char* end = strchr(eq + 1, quote);
+        if (!end) { p += klen; continue; }
+        size_t vlen = (size_t)(end - (eq + 1));
+        if (vlen > 512) return NULL;
+        char* val = malloc(vlen + 1);
+        if (!val) return NULL;
+        memcpy(val, eq + 1, vlen);
+        val[vlen] = 0;
+        return val;
+    }
+    return NULL;
+}
+
+/* Read a small text file. malloc'd NUL-terminated buffer or NULL. */
+static char* read_text_file(const char* path, size_t max_bytes) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0 || (size_t)sz > max_bytes) { fclose(f); return NULL; }
+    fseek(f, 0, SEEK_SET);
+    char* buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = 0;
+    return buf;
+}
+
+/* Validate a manifest entry path: must be relative, stay inside the
+ * package, and point at a plain source file. Returns 1 when OK. */
+static int entry_path_ok(const char* entry) {
+    if (!entry || !entry[0]) return 0;
+    if (strlen(entry) > 256) return 0;
+    if (entry[0] == '/' || entry[0] == '~') return 0;
+    if (strstr(entry, "..")) return 0;
+    for (const char* p = entry; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c == '\\') return 0;
+    }
+    /* only allow plausible source extensions */
+    static const char* exts[] = { ".mz", ".mozhi", NULL };
+    int ok = 0;
+    for (int i = 0; exts[i]; i++) {
+        size_t elen = strlen(exts[i]);
+        size_t n = strlen(entry);
+        if (n > elen && strcmp(entry + n - elen, exts[i]) == 0) { ok = 1; break; }
+    }
+    return ok;
+}
+
+/* Fill a MzPkgInfo for the package directory `pkg_dir`. Returns 1 when a
+ * usable manifest + entry file exist. */
+static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
+    char manifest_path[1024];
+    snprintf(manifest_path, sizeof(manifest_path), "%s/package.toml", pkg_dir);
+
+    char* text = read_text_file(manifest_path, 64 * 1024);
+    if (!text) return 0;
+
+    memset(out, 0, sizeof(*out));
+    out->name = manifest_get(text, "name");
+    out->version = manifest_get(text, "version");
+    char* entry = manifest_get(text, "entry");
+
+    const char* name_for_probe = (out->name && out->name[0]) ? out->name : "mod";
+    char cand[256];
+    int have_entry = 0;
+
+    if (entry && entry_path_ok(entry)) {
+        snprintf(cand, sizeof(cand), "%s", entry);
+        have_entry = 1;
+    }
+    if (!have_entry) {
+        static const char* defaults[] = {
+            "src/mod.mz", NULL, /* src/<name>.mz filled below */
+            "mod.mz", "main.mz", "index.mz", NULL
+        };
+        char named[128];
+        snprintf(named, sizeof(named), "src/%s.mz", name_for_probe);
+        const char* probes[8];
+        int n = 0;
+        probes[n++] = "src/mod.mz";
+        probes[n++] = named;
+        for (int i = 0; defaults[i] && n < 8; i++) probes[n++] = defaults[i];
+        probes[n] = NULL;
+        for (int i = 0; probes[i]; i++) {
+            if (!entry_path_ok(probes[i])) continue;
+            char p[1024];
+            snprintf(p, sizeof(p), "%s/%s", pkg_dir, probes[i]);
+            if (is_regular_file(p)) {
+                snprintf(cand, sizeof(cand), "%s", probes[i]);
+                have_entry = 1;
+                break;
+            }
+        }
+    }
+    free(entry);
+    free(text);
+
+    if (!have_entry) {
+        mz_pkg_info_free(out);
+        return 0;
+    }
+
+    /* entry must exist inside this package */
+    char full[1024];
+    snprintf(full, sizeof(full), "%s/%s", pkg_dir, cand);
+    if (!is_regular_file(full)) {
+        mz_pkg_info_free(out);
+        return 0;
+    }
+
+    out->root = xstrdup(pkg_dir);
+    out->entry = xstrdup(cand);
+    if (!out->root || !out->entry) {
+        mz_pkg_info_free(out);
+        return 0;
+    }
+    return 1;
+}
+
+int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
+    if (!pkg_name || !pkg_name[0] || strlen(pkg_name) > 128) return 0;
+    /* only plain package names — not file paths, scopes or URLs */
+    if (strchr(pkg_name, '/') || strchr(pkg_name, '\\') ||
+        strchr(pkg_name, ':') || pkg_name[0] == '.') return 0;
+
+    /* candidate spellings: exact, hyphens→underscores */
+    char alt[256];
+    int have_alt = 0;
+    if (strchr(pkg_name, '-')) {
+        snprintf(alt, sizeof(alt), "%s", pkg_name);
+        for (char* p = alt; *p; p++) if (*p == '-') *p = '_';
+        have_alt = 1;
+    }
+
+    const char* home = getenv("HOME");
+    const char* mzlib = getenv("MZ_LIB");
+
+    char roots[3][1024];
+    int nroots = 0;
+    snprintf(roots[nroots++], sizeof(roots[0]), "./.mozhi/pkg");
+    if (mzlib && mzlib[0] && strlen(mzlib) < 900)
+        snprintf(roots[nroots++], sizeof(roots[0]), "%s/pkg", mzlib);
+    if (home && home[0] && strlen(home) < 900)
+        snprintf(roots[nroots++], sizeof(roots[0]), "%s/.mozhi/pkg", home);
+
+    for (int i = 0; i < nroots; i++) {
+        char dir[1024];
+        snprintf(dir, sizeof(dir), "%s/%s", roots[i], pkg_name);
+        if (is_dir(dir) && pkg_load_info(dir, out)) return 1;
+        if (have_alt) {
+            snprintf(dir, sizeof(dir), "%s/%s", roots[i], alt);
+            if (is_dir(dir) && pkg_load_info(dir, out)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* import-time package context                                         */
+/* ------------------------------------------------------------------ */
+
+static char g_pkg_current_dir[1024] = {0};
+
+const char* mz_pkg_current_dir(void) {
+    return g_pkg_current_dir[0] ? g_pkg_current_dir : NULL;
+}
+
+void mz_pkg_set_current_dir(const char* dir) {
+    if (!dir || strlen(dir) >= sizeof(g_pkg_current_dir)) {
+        g_pkg_current_dir[0] = 0;
+        return;
+    }
+    snprintf(g_pkg_current_dir, sizeof(g_pkg_current_dir), "%s", dir);
+}
