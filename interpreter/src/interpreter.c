@@ -881,10 +881,41 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
     }
     
     if (left->type != OBJ_INT && left->type != OBJ_FLOAT) {
+        /* Equality across different types is false, not an error (Python
+         * semantics) — package code compares untyped CLI/JSON values
+         * against bool/string sentinels constantly. Ordering across types
+         * stays an error. */
+        if (infix->base.token->type == TOKEN_EQ) {
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(0);
+        }
+        if (infix->base.token->type == TOKEN_NEQ) {
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(1);
+        }
         safe_free(left);
         safe_free(right);
         return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
                         "Cannot perform arithmetic on non-numbers");
+    }
+    if (right->type != OBJ_INT && right->type != OBJ_FLOAT) {
+        /* number compared against bool/string/null/etc. */
+        if (infix->base.token->type == TOKEN_EQ) {
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(0);
+        }
+        if (infix->base.token->type == TOKEN_NEQ) {
+            safe_free(left);
+            safe_free(right);
+            return object_boolean_new(1);
+        }
+        safe_free(left);
+        safe_free(right);
+        return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                        "Cannot compare numbers with non-numbers");
     }
     
     double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;

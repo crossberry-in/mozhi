@@ -40,3 +40,9 @@ assert_eq(null and 1, false, "null is falsy")
 assert_eq(1 and "s", true, "both truthy")
 
 echo("tests/shortcircuit: all assertions passed")
+
+# mixed-type equality is false (not an error); ordering stays an error
+assert_eq(1 == "1", false, "int vs string eq")
+assert_eq("a" == true, false, "string vs bool eq")
+assert_eq(1 != "1", true, "int vs string neq")
+assert_eq(true == 1, false, "bool vs int eq")
