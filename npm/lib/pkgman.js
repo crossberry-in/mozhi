@@ -499,9 +499,15 @@ function uninstall(name, opts = {}) {
 }
 
 function readManifestDir(dir) {
-  const mp = path.join(dir, MANIFEST);
-  if (!fs.existsSync(mp)) return null;
-  return parseManifest(fs.readFileSync(mp, 'utf8'));
+  /* Try every supported manifest name — legacy packages ship
+   * package.toml, current scaffolds write mozhi.toml. Without the
+   * fallback, `mz list` silently hid legacy packages after the
+   * mozhi.toml migration. */
+  for (const m of MANIFESTS) {
+    const mp = path.join(dir, m);
+    if (fs.existsSync(mp)) return parseManifest(fs.readFileSync(mp, 'utf8'));
+  }
+  return null;
 }
 
 function listInstalled() {
