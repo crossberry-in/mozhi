@@ -763,42 +763,46 @@ static Object* eval_prefix(Interpreter* interp, PrefixExpression* prefix) {
 static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
     Object* left = eval_expression(interp, infix->left);
     if (left->type == OBJ_ERROR) return left;
-    
-    Object* right = eval_expression(interp, infix->right);
-    if (right->type == OBJ_ERROR) {
-        safe_free(left);
-        return right;
-    }
-    
-    /* Logical operators (and, or) — evaluated first so boolean operands
-     * don't fall into the equality/compare paths below. */
+
+    /* Short-circuit logic: 'and' skips the right side when the left is
+     * falsy, 'or' skips it when the left is truthy. Idiomatic guards like
+     * `i > 0 and arr[i - 1]` rely on the right side NOT being evaluated. */
     if (infix->base.token->type == TOKEN_AND || infix->base.token->type == TOKEN_OR) {
         int l_truthy = 0;
-        int r_truthy = 0;
-        
         if (left->type == OBJ_BOOLEAN) l_truthy = left->as.bool_val;
         else if (left->type == OBJ_INT) l_truthy = left->as.int_val != 0;
         else if (left->type == OBJ_FLOAT) l_truthy = left->as.float_val != 0;
         else if (left->type == OBJ_STRING) l_truthy = strlen(left->as.string_val) > 0;
         else if (left->type == OBJ_NULL) l_truthy = 0;
         else l_truthy = 1;
-        
+
+        if (infix->base.token->type == TOKEN_AND && !l_truthy) {
+            safe_free(left);
+            return object_boolean_new(0);
+        }
+        if (infix->base.token->type == TOKEN_OR && l_truthy) {
+            safe_free(left);
+            return object_boolean_new(1);
+        }
+        safe_free(left);
+
+        Object* right = eval_expression(interp, infix->right);
+        if (right->type == OBJ_ERROR) return right;
+        int r_truthy = 0;
         if (right->type == OBJ_BOOLEAN) r_truthy = right->as.bool_val;
         else if (right->type == OBJ_INT) r_truthy = right->as.int_val != 0;
         else if (right->type == OBJ_FLOAT) r_truthy = right->as.float_val != 0;
         else if (right->type == OBJ_STRING) r_truthy = strlen(right->as.string_val) > 0;
         else if (right->type == OBJ_NULL) r_truthy = 0;
         else r_truthy = 1;
-        
-        Object* result;
-        if (infix->base.token->type == TOKEN_AND) {
-            result = object_boolean_new(l_truthy && r_truthy);
-        } else {
-            result = object_boolean_new(l_truthy || r_truthy);
-        }
-        safe_free(left);
         safe_free(right);
-        return result;
+        return object_boolean_new(r_truthy);
+    }
+
+    Object* right = eval_expression(interp, infix->right);
+    if (right->type == OBJ_ERROR) {
+        safe_free(left);
+        return right;
     }
     
     /* Null comparisons: x == null, x != null (common for safe request data) */

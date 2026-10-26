@@ -1,0 +1,42 @@
+# and/or short-circuit regression tests
+# (eval_infix used to evaluate BOTH sides eagerly, so idiomatic guards
+#  like `i > 0 and arr[i - 1]` crashed with index-out-of-range)
+
+a = [10, 20, 30]
+
+# guard pattern: right side must not be evaluated when left is false
+i = 0
+assert_eq(i > 0 and a[i - 1] > 0, false, "and short-circuits false left")
+
+i = 2
+assert_eq(i > 0 and a[i - 1] > 5, true, "and evaluates right when left true")
+
+# or short-circuits true left
+assert_eq(true or a[999] == 1, true, "or short-circuits true left")
+assert_eq(0 == 1 or a[1] == 20, true, "or evaluates right when left false")
+
+# insert-sort idiom that requires short-circuiting
+arr = [3, 1, 2]
+k = 1
+while k < arr.len() {
+    j = k
+    while j > 0 and arr[j - 1] > arr[j] {
+        tmp = arr[j]
+        arr[j] = arr[j - 1]
+        arr[j - 1] = tmp
+        j = j - 1
+    }
+    k = k + 1
+}
+assert_eq(arr[0], 1, "sorted[0]")
+assert_eq(arr[1], 2, "sorted[1]")
+assert_eq(arr[2], 3, "sorted[2]")
+
+# truthiness rules preserved
+assert_eq(0 and 1, false, "0 is falsy")
+assert_eq("" or false, false, "empty string is falsy")
+assert_eq("x" and true, true, "non-empty string is truthy")
+assert_eq(null and 1, false, "null is falsy")
+assert_eq(1 and "s", true, "both truthy")
+
+echo("tests/shortcircuit: all assertions passed")
