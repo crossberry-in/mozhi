@@ -210,13 +210,14 @@ Object* mz_template_module(void);
 Object* mz_web_module(void);
 Object* mz_http_module(void);
 Object* mz_db_module(void);
+Object* mz_hash_module(void);
 
 int native_module_exists(const char* name) {
     if (!name) return 0;
     return strcmp(name, "math") == 0 || strcmp(name, "json") == 0 ||
            strcmp(name, "fs") == 0 || strcmp(name, "web") == 0 ||
            strcmp(name, "http") == 0 || strcmp(name, "db") == 0 ||
-           strcmp(name, "template") == 0;
+           strcmp(name, "template") == 0 || strcmp(name, "hash") == 0;
 }
 
 Object* native_module_create(const char* name) {
@@ -227,5 +228,6 @@ Object* native_module_create(const char* name) {
     if (strcmp(name, "web") == 0)      return mz_web_module();
     if (strcmp(name, "http") == 0)     return mz_http_module();
     if (strcmp(name, "db") == 0)       return mz_db_module();
+    if (strcmp(name, "hash") == 0)     return mz_hash_module();
     return mz_errorf("Unknown native module '%s'", name);
 }

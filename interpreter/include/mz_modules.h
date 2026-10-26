@@ -83,6 +83,11 @@ void mz_template_set_strict(int strict);
 /* Create the `db` native module object. */
 Object* mz_db_module(void);
 
+/* ---------- hash (modules/mz_hash.c) ----------
+ * Digests/HMAC/HKDF over the vendored RFC 6234 reference implementation
+ * (vendor/sha-rfc6234). No crypto is implemented in-tree. */
+Object* mz_hash_module(void);
+
 /* ---------- web server (modules/mz_http.c) ---------- */
 Object* mz_web_module(void);      /* `web` module: create() etc. */
 Object* mz_http_module(void);     /* `http` client module: get/post/request */

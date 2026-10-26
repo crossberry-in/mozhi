@@ -29,5 +29,7 @@ interpreter/build/
 npm/dist/
 
 # release build artifacts (vendor dir is fetched by CI)
-interpreter/vendor/
+interpreter/vendor/*
+# RFC 6234 reference code is committed (small, hermetic, license-clean)
+!interpreter/vendor/sha-rfc6234
 release-assets/

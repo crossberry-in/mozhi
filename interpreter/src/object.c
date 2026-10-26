@@ -1602,6 +1602,28 @@ static Object* builtin_assert_eq(Object* args) {
     return object_null_new();
 }
 
+/* ---------- script arguments ----------
+ * main.c stores the argv words that follow the script path here, so
+ * scripts and CLI-facing packages (mz-click, mz-typer) can read them.
+ * args() returns them as an array of strings; empty when unset (tests,
+ * REPL, dev server). */
+static char** g_script_args = NULL;
+static int g_script_args_count = 0;
+
+void object_set_script_args(int argc, char** argv) {
+    g_script_args = argv;
+    g_script_args_count = argc;
+}
+
+static Object* builtin_args(Object* args) {
+    (void)args;
+    Object* arr = object_array_new(g_script_args_count);
+    for (int i = 0; i < g_script_args_count; i++) {
+        arr->as.array.elements[i] = object_string_new(g_script_args[i]);
+    }
+    return arr;
+}
+
 /* assert_ne(a, b[, message]) */
 static Object* builtin_assert_ne(Object* args) {
     Object* eq = builtin_assert_eq(args);
@@ -1641,6 +1663,7 @@ static Object* builtin_assert_null(Object* args) {
 
 Builtin builtins[] = {
     {"len", builtin_len},
+    {"args", builtin_args},
     {"char", builtin_char},
     {"ord", builtin_ord},
     {"echo", builtin_print},

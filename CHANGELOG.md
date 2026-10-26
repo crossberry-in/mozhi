@@ -4,6 +4,32 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.6.0] — 2026-10-26 — Ecosystem runtime prerequisites
+
+### Added
+- `args` builtin: the argv words that follow the script path, as an array
+  of strings. Works for both `mozhi run script.mz a b` and
+  `mozhi script.mz a b`. CLI-facing packages (mz-click, mz-typer) are
+  built on it; unset (empty array) for `mozhi test`, the REPL and the
+  dev server.
+- `hash` native module: `sha256`/`sha1` (+`*_bytes` variants returning
+  byte arrays), `hmac_sha256`/`hmac_sha1` (+`*_bytes`), `hkdf_sha256`
+  and `random_bytes` (OS CSPRNG via /dev/urandom, fails loudly rather
+  than degrading). Verified against official vectors: RFC 6234 SHA
+  vectors, RFC 4231 HMAC-SHA256 cases 1-2, RFC 2202 HMAC-SHA1 case 2,
+  RFC 5869 HKDF-SHA256 test case 1.
+
+### Notes
+- No cryptographic primitive is implemented in-tree: digests, HMAC and
+  HKDF come from the vendored IETF reference implementation of RFC 6234
+  (`interpreter/vendor/sha-rfc6234`, committed for hermetic builds, see
+  its NOTICE.md). This satisfies the project rule of never rolling our
+  own crypto and unlocks mz-jwt (HS256), mz-cryptography and the
+  websocket handshake (SHA-1) in the package ecosystem.
+- New test suites: tests/hash.test.mz (in-language vectors) and
+  tests/hash_test.sh (rejection paths + args behavior), both wired into
+  `make test`. ASan/UBSan clean on the new code paths.
+
 ## [3.5.0] — 2026-10-26 — Byte primitives for the package ecosystem
 
 ### Added

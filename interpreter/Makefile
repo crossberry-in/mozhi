@@ -27,14 +27,16 @@ SRC_DIR     := src
 MOD_DIR     := src/modules
 INC_DIR     := include
 BUILD_DIR   := build
+SHA_VENDOR  := vendor/sha-rfc6234
 
-SRCS := $(wildcard $(SRC_DIR)/*.c) $(wildcard $(MOD_DIR)/*.c)
+SRCS := $(wildcard $(SRC_DIR)/*.c) $(wildcard $(MOD_DIR)/*.c) \
+	$(wildcard $(SHA_VENDOR)/*.c)
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
 BIN := $(BUILD_DIR)/mozhi
 
-CPPFLAGS += -I$(INC_DIR)
+CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
 CFLAGS   += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 
 .PHONY: all debug test clean
@@ -53,7 +55,7 @@ debug: clean
 debug: $(BIN)
 
 test: $(BIN)
-	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
+	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && $(BIN) ../tests/hash.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && bash ../tests/hash_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
 
 clean:
 	rm -rf $(BUILD_DIR)

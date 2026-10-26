@@ -104,6 +104,8 @@ Object* object_array_new(int count);
 Object* object_function_new(FunctionLiteral* def, struct Environment* env);
 Object* object_builtin_new(const char* name);
 Object* object_builtin_new_fn(const char* name, BuiltinFn fn);
+/* Store the script's own argv words (after the script path) for args(). */
+void object_set_script_args(int argc, char** argv);
 Object* object_return_new(Object* value);
 Object* object_error_new(const char* message);
 Object* object_module_new(const char* name, struct Environment* env);

@@ -1132,6 +1132,7 @@ int main(int argc, char* argv[]) {
             mz_diag_render(&d, stderr);
             return 1;
         }
+        object_set_script_args(argc - 3, argv + 3);
         return run_file(argv[2], 0);
     }
     if (strcmp(cmd, "new") == 0) {
@@ -1175,5 +1176,6 @@ int main(int argc, char* argv[]) {
     }
 
     /* default: treat as a script path */
+    object_set_script_args(argc - 2, argv + 2);
     return run_file(argv[1], 0);
 }

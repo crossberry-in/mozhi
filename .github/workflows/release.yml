@@ -70,7 +70,7 @@ jobs:
           # Other targets vendor the SQLite amalgamation (hermetic builds,
           # no system libsqlite3 needed) and compile it into build/ like
           # any other translation unit.
-          SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c)
+          SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c interpreter/vendor/sha-rfc6234/*.c)
           EXTRA_DEFS="-D _GNU_SOURCE"
           LINK_LIBS="-lm -lpthread"
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
@@ -80,12 +80,12 @@ jobs:
             SRCS="$SRCS interpreter/vendor/sqlite3.c"
           fi
           for f in $SRCS; do
-            zig cc -target ${{ matrix.zig_target }} -O2 -I interpreter/include -I interpreter/vendor $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+            zig cc -target ${{ matrix.zig_target }} -O2 -I interpreter/include -I interpreter/vendor -I interpreter/vendor/sha-rfc6234 $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
           done
           if [ ! -f interpreter/build/object.o ]; then
             # Fallback: minimal build without networking and without SQLite
             for f in $SRCS; do
-              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234 -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
             done
             LINK_LIBS="-lm"
           fi
