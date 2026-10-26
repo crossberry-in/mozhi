@@ -14,10 +14,16 @@ typedef struct Environment {
     EnvEntry* entries;
     struct Environment* outer;
     int loop_frame;   /* loop bodies assign through to enclosing scopes */
+    int refs;         /* reference count: closures retain their captured env */
 } Environment;
 
 Environment* env_new(Environment* outer);
 void env_free(Environment* env);
+/* Closure capture support: a captured environment is kept alive until the
+ * last holder (function object) releases it. env_free is an alias of
+ * env_release so existing call sites stay valid. */
+void env_retain(Environment* env);
+void env_release(Environment* env);
 void env_set_loop_frame(Environment* env);
 int env_set(Environment* env, const char* name, Object* value);
 Object* env_get(Environment* env, const char* name);

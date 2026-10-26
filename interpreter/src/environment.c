@@ -7,14 +7,18 @@ Environment* env_new(Environment* outer) {
     env->entries = NULL;
     env->outer = outer;
     env->loop_frame = 0;
+    env->refs = 1;
+    if (outer) env_retain(outer);   /* child holds a reference to its parent */
     return env;
 }
 
-void env_set_loop_frame(Environment* env) {
-    if (env) env->loop_frame = 1;
+void env_retain(Environment* env) {
+    if (env) env->refs++;
 }
 
-void env_free(Environment* env) {
+void env_release(Environment* env) {
+    if (!env) return;
+    if (--env->refs > 0) return;
     EnvEntry* entry = env->entries;
     while (entry) {
         EnvEntry* next = entry->next;
@@ -23,7 +27,17 @@ void env_free(Environment* env) {
         free(entry);
         entry = next;
     }
+    Environment* outer = env->outer;
     free(env);
+    env_release(outer);
+}
+
+void env_free(Environment* env) {
+    env_release(env);
+}
+
+void env_set_loop_frame(Environment* env) {
+    if (env) env->loop_frame = 1;
 }
 
 int env_set(Environment* env, const char* name, Object* value) {

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "object.h"
+#include "environment.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -64,6 +65,10 @@ Object* object_function_new(FunctionLiteral* def, struct Environment* env) {
     Object* obj = object_new(OBJ_FUNCTION);
     obj->as.function.def = def;
     obj->as.function.env = env;
+    /* The function object owns a reference to its captured environment so
+     * closures that outlive their defining call (returned functions,
+     * callbacks stored in maps/arrays) keep a valid scope chain. */
+    env_retain(env);
     return obj;
 }
 
@@ -187,10 +192,12 @@ Object* object_clone(Object* obj) {
             return arr;
         }
         case OBJ_FUNCTION: {
-            /* Shallow copy: def and env are shared (not freed by object_free). */
+            /* Shallow copy: def is shared; the captured environment is
+             * retained per copy and released by object_free. */
             Object* fn = object_new(OBJ_FUNCTION);
             fn->as.function.def = obj->as.function.def;
             fn->as.function.env = obj->as.function.env;
+            env_retain(obj->as.function.env);
             return fn;
         }
         case OBJ_BUILTIN: {
@@ -290,6 +297,12 @@ void object_free(Object* obj) {
         case OBJ_MODULE:
             /* Module env is shared — do not free here. */
             free(obj->as.module.name);
+            break;
+        case OBJ_FUNCTION:
+            /* Release the captured environment reference (env lifetime is
+             * reference-counted; the scope chain dies with the last
+             * closure that captured it). */
+            env_release(obj->as.function.env);
             break;
         default:
             break;

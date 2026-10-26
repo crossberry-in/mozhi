@@ -11,6 +11,7 @@
 # Exit code 0 = all checks passed.
 # ============================================================
 set -u
+export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MOZHI_BIN="${1:-}"

@@ -1,0 +1,63 @@
+# closures and first-class functions — regression tests
+# (env capture used to segfault when a returned closure outlived its
+#  defining call; see CHANGELOG 3.6.0)
+
+# 1. function extracted from a map, then called
+m = { inc: fn(x) { return x + 1 } }
+f = m["inc"]
+assert_eq(f(1), 2, "map-stored fn via variable")
+
+# 2. function extracted from an array, then called
+arr = [fn(x) { return x * 2 }]
+g = arr[0]
+assert_eq(g(4), 8, "array-stored fn via variable")
+
+# 3. function passed as an argument and invoked through the parameter
+fn runner(f, v) { return f(v) }
+assert_eq(runner(fn(x) { return x + 10 }, 5), 15, "fn as argument")
+
+# 4. closure returned from a factory capturing the parameter (segfaulted before)
+fn adder(n) {
+    return fn(x) { return x + n }
+}
+add3 = adder(3)
+assert_eq(add3(4), 7, "returned closure sees captured param")
+add10 = adder(10)
+assert_eq(add10(4), 14, "second closure keeps its own capture")
+assert_eq(add3(4), 7, "closures are independent")
+
+# 5. closure created inside a loop body survives the iteration
+makers = []
+i = 0
+while i < 3 {
+    fn make(k) {
+        return fn() { return k * 100 }
+    }
+    push(makers, make(i))
+    i = i + 1
+}
+assert_eq(makers.len(), 3, "loop closures stored")
+assert_eq(makers[0](), 0, "loop closure 0")
+assert_eq(makers[1](), 100, "loop closure 1")
+assert_eq(makers[2](), 200, "loop closure 2")
+
+# 6. closure stored in a map by an inner function, called later (escape via mutation)
+box = {}
+fn install() {
+    box.get = fn() { return 99 }
+}
+install()
+assert_eq(box["get"](), 99, "closure escapes via outer map")
+
+# 7. closures still see live global state
+counter = { n: 0 }
+fn bind(c) {
+    return fn() { c.n = c.n + 1; return c.n }
+}
+tick = bind(counter)
+tick()
+tick()
+assert_eq(counter.n, 2, "closure mutates through captured map reference")
+assert_eq(tick(), 3, "tick reflects shared state")
+
+echo("tests/closure: all assertions passed")
