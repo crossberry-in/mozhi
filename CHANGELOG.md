@@ -77,18 +77,23 @@ verified before timing; x86_64 Linux, gcc -O2; Python 3.12.15 reference):
 
 | workload   | before | after  | speedup | vs python3 |
 |------------|-------:|-------:|--------:|-----------:|
-| float_arith (1M) | 252.2 ms | 104.1 ms | 2.4x | 0.68x |
-| int_arith (1M)   | 218.7 ms |  91.2 ms | 2.4x | 0.64x |
-| loop1m           | 215.2 ms |  86.9 ms | 2.5x | 0.68x |
-| funcalls (200k)  |  89.8 ms |  39.8 ms | 2.3x | 0.91x |
-| recursion fib(20)|   9.9 ms |   5.6 ms | 1.8x | 0.44x |
-| arrays (100k)    |  43.2 ms |  20.2 ms | 2.1x | 0.61x |
-| strings (20k)    |  24.6 ms |  13.6 ms | 1.8x | 0.83x |
+| float_arith (1M) | 252.2 ms | 122.4 ms | 2.1x | 0.79x |
+| int_arith (1M)   | 218.7 ms | 109.4 ms | 2.0x | 0.69x |
+| loop1m           | 215.2 ms | 106.2 ms | 2.0x | 0.84x |
+| funcalls (200k)  |  89.8 ms |  45.2 ms | 2.0x | 1.02x |
+| recursion fib(20)|   9.9 ms |   6.1 ms | 1.6x | 0.48x |
+| arrays (100k)    |  43.2 ms |  23.2 ms | 1.9x | 0.67x |
+| strings (20k)    |  24.6 ms |  14.2 ms | 1.7x | 0.85x |
+
+(After-numbers are the final 3.7.0 tree, which also carries 3.6.0's
+reference-counted environments and by-reference returns; earlier
+mid-cycle measurements without those were a few percent faster.)
 
 Versus the 3.4.0-era measured baseline for the float loop (1056.02 ms
-reported at task start), the same benchmark now runs in ~104 ms — about
-10x faster. Startup (~2.5 ms, process included) is ~5x faster than
-python3. Mozhi is faster than Python 3.12 on 9 of the 10 workloads.
+reported at task start), the same benchmark now runs in ~122 ms — about
+8.6x faster. Startup (~2.8 ms, process included) is ~4.5x faster than
+python3. Mozhi is faster than Python 3.12 on 7 of the 10 workloads and
+level on function calls.
 
 Implementation (no behavior change):
 - Object shell pool: per-thread free list for `Object` allocations
