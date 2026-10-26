@@ -2,8 +2,66 @@
 #include "environment.h"
 #include <string.h>
 
+/* ---- Name interning (v3.5 performance) ----
+ * Function calls strdup the same parameter names on every invocation.
+ * Interning keeps ONE canonical copy of each distinct name for the whole
+ * process; env entries just point at it, so env_free no longer frees
+ * names. The intern table is bounded by the number of distinct
+ * identifiers in the program. */
+typedef struct Interned {
+    char* str;
+    struct Interned* next;
+} Interned;
+
+static Interned* g_intern_buckets[256] = {0};
+
+static const char* env_intern(const char* name) {
+    unsigned char h = 0;
+    for (const char* p = name; *p; p++) h = (unsigned char)(h * 31 + (unsigned char)*p);
+    for (Interned* i = g_intern_buckets[h]; i; i = i->next) {
+        if (strcmp(i->str, name) == 0) return i->str;
+    }
+    Interned* i = malloc(sizeof(Interned));
+    i->str = strdup(name);
+    i->next = g_intern_buckets[h];
+    g_intern_buckets[h] = i;
+    return i->str;
+}
+
+/* ---- Environment/entry shell pools (same rationale as the object pool
+ * in object.c: per-thread free lists, no locking) ---- */
+static _Thread_local Environment* g_env_pool = NULL;
+static _Thread_local int g_env_pool_len = 0;
+static _Thread_local EnvEntry* g_entry_pool = NULL;
+static _Thread_local int g_entry_pool_len = 0;
+#define ENV_POOL_MAX 4096
+
+/* Pooled entry allocation with interned name (names are never freed). */
+static EnvEntry* env_alloc_entry(const char* name, Object* value, EnvEntry* next) {
+    EnvEntry* entry;
+    if (g_entry_pool) {
+        entry = g_entry_pool;
+        g_entry_pool = entry->next;
+        g_entry_pool_len--;
+    } else {
+        entry = malloc(sizeof(EnvEntry));
+    }
+    entry->name = (char*)env_intern(name);
+    entry->value = value;
+    entry->next = next;
+    return entry;
+}
+
+
 Environment* env_new(Environment* outer) {
-    Environment* env = malloc(sizeof(Environment));
+    Environment* env;
+    if (g_env_pool) {
+        env = g_env_pool;
+        g_env_pool = env->outer;          /* freelist next pointer */
+        g_env_pool_len--;
+    } else {
+        env = malloc(sizeof(Environment));
+    }
     env->entries = NULL;
     env->outer = outer;
     env->loop_frame = 0;
@@ -22,13 +80,25 @@ void env_release(Environment* env) {
     EnvEntry* entry = env->entries;
     while (entry) {
         EnvEntry* next = entry->next;
-        free(entry->name);
         object_free(entry->value);
-        free(entry);
+        /* entry->name is interned (process-lifetime) — never freed here. */
+        if (g_entry_pool_len < ENV_POOL_MAX) {
+            entry->next = g_entry_pool;
+            g_entry_pool = entry;
+            g_entry_pool_len++;
+        } else {
+            free(entry);
+        }
         entry = next;
     }
     Environment* outer = env->outer;
-    free(env);
+    if (g_env_pool_len < ENV_POOL_MAX) {
+        env->outer = g_env_pool;          /* freelist next pointer */
+        g_env_pool = env;
+        g_env_pool_len++;
+    } else {
+        free(env);
+    }
     env_release(outer);
 }
 
@@ -48,8 +118,14 @@ Object* env_take_local(Environment* env, Object* v) {
         EnvEntry* e = *link;
         if (e->value == v) {
             *link = e->next;
-            free(e->name);
-            free(e);
+            /* e->name is interned — never freed; recycle the shell. */
+            if (g_entry_pool_len < ENV_POOL_MAX) {
+                e->next = g_entry_pool;
+                g_entry_pool = e;
+                g_entry_pool_len++;
+            } else {
+                free(e);
+            }
             return v;
         }
         link = &e->next;
@@ -71,10 +147,7 @@ int env_set(Environment* env, const char* name, Object* value) {
         }
         entry = entry->next;
     }
-    entry = malloc(sizeof(EnvEntry));
-    entry->name = strdup(name);
-    entry->value = value;
-    entry->next = env->entries;
+    entry = env_alloc_entry(name, value, env->entries);
     env->entries = entry;
     return 1;
 }
@@ -136,10 +209,7 @@ int env_assign(Environment* env, const char* name, Object* value) {
     /* Otherwise create a NEW local in the current frame. This keeps function
      * locals isolated from the caller's scope (a function's `i = 0` must not
      * overwrite the caller's `i`), matching the documented scoping rules. */
-    entry = malloc(sizeof(EnvEntry));
-    entry->name = strdup(name);
-    entry->value = value;
-    entry->next = env->entries;
+    entry = env_alloc_entry(name, value, env->entries);
     env->entries = entry;
     return 1;
 }

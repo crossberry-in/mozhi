@@ -418,8 +418,37 @@ Token* lexer_next_token(Lexer* lexer) {
             lexer_read_char(lexer);
             break;
         case '.':
-            tok = token_create(TOKEN_DOT, ".", line, col);
-            lexer_read_char(lexer);
+            if (lexer_peek(lexer) == '.') {
+                /* "..." (rest parameter). A bare ".." is not a Mozhi token. */
+                lexer_read_char(lexer); /* ch = second dot */
+                if (lexer_peek(lexer) == '.') {
+                    lexer_read_char(lexer); /* ch = third dot */
+                    lexer_read_char(lexer);
+                    tok = token_create(TOKEN_ELLIPSIS, "...", line, col);
+                } else {
+                    lexer_read_char(lexer);
+                    tok = token_create(TOKEN_ILLEGAL, "..", line, col);
+                }
+            } else {
+                tok = token_create(TOKEN_DOT, ".", line, col);
+                lexer_read_char(lexer);
+            }
+            break;
+        case '?':
+            /* "?." (safe property access) and "??" (null coalescing).
+             * A lone '?' is reserved — reported as illegal with a hint. */
+            if (lexer_peek(lexer) == '.') {
+                lexer_read_char(lexer);
+                lexer_read_char(lexer);
+                tok = token_create(TOKEN_QUERY_DOT, "?.", line, col);
+            } else if (lexer_peek(lexer) == '?') {
+                lexer_read_char(lexer);
+                lexer_read_char(lexer);
+                tok = token_create(TOKEN_QUERY_QUERY, "??", line, col);
+            } else {
+                lexer_read_char(lexer);
+                tok = token_create(TOKEN_ILLEGAL, "?", line, col);
+            }
             break;
         case '"':
             tok = lexer_read_string(lexer);

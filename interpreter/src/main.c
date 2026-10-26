@@ -25,6 +25,7 @@
 #include "lexer.h"
 #include "token.h"
 #include "mz_config.h"
+#include <math.h>
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
 #include "mz_pkg.h"
@@ -210,8 +211,13 @@ static int run_file(const char* path, int quiet_result) {
 
     if (!had_error && !quiet_result) {
         switch (result->type) {
-            case OBJ_INT: printf("%d\n", result->as.int_val); break;
-            case OBJ_FLOAT: printf("%g\n", result->as.float_val); break;
+            case OBJ_INT: printf("%lld\n", result->as.int_val); break;
+            case OBJ_FLOAT: {
+                double fv = result->as.float_val;
+                if (fv == floor(fv) && fabs(fv) < 1e15) printf("%.1f\n", fv);
+                else printf("%g\n", fv);
+                break;
+            }
             case OBJ_STRING: printf("%s\n", result->as.string_val); break;
             case OBJ_BOOLEAN: printf("%s\n", result->as.bool_val ? "true" : "false"); break;
             default: break;

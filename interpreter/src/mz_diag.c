@@ -47,6 +47,7 @@ static const MZCodeInfo MZ_CODE_REGISTRY[] = {
     { "RUNTIME006", MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "stack overflow"                         },
     { "RUNTIME007", MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "value is not callable"                  },
     { "RUNTIME009", MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "runtime error"                          },
+    { "RUNTIME010", MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "wrong number of arguments"              },
     /* --- imports ------------------------------------------------------ */
     { "IMPORT001",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "module not found"                       },
     { "IMPORT002",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "invalid import syntax"                  },
@@ -406,6 +407,7 @@ void mz_diag_classify_message(MZDiagnostics* d, const char* msg) {
     if (strstr(msg, "not callable")) snprintf(code, sizeof(code), "RUNTIME007");
     else if (strstr(msg, "is not a function")) snprintf(code, sizeof(code), "RUNTIME007");
     else if (strstr(msg, "not a function")) snprintf(code, sizeof(code), "RUNTIME007");
+    else if (strstr(msg, "expects") && strstr(msg, "argument")) snprintf(code, sizeof(code), "RUNTIME010");
     else if (strstr(msg, "has no member")) snprintf(code, sizeof(code), "NAME001");
     else if (strstr(msg, "index")) snprintf(code, sizeof(code), "RUNTIME003");
     mz_diag_emit_code(d, code, 0, 0, 0, 0, "%s", msg);

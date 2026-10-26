@@ -42,6 +42,7 @@ const char* token_type_name(MZTokenType type) {
         case TOKEN_SLASH: return "/";
         case TOKEN_MODULO: return "%";
         case TOKEN_POWER: return "**";
+        case TOKEN_ELLIPSIS: return "...";
         case TOKEN_LT: return "<";
         case TOKEN_GT: return ">";
         case TOKEN_LTE: return "<=";
@@ -55,6 +56,8 @@ const char* token_type_name(MZTokenType type) {
         case TOKEN_COLON: return ":";
         case TOKEN_COLON_COLON: return "::";
         case TOKEN_DOT: return ".";
+        case TOKEN_QUERY_DOT: return "?.";
+        case TOKEN_QUERY_QUERY: return "??";
         case TOKEN_ARROW: return "->";
         case TOKEN_FATARROW: return "=>";
         case TOKEN_LPAREN: return "(";

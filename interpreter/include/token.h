@@ -28,6 +28,7 @@ typedef enum {
     TOKEN_SLASH,        // /
     TOKEN_MODULO,       // %
     TOKEN_POWER,        // **
+    TOKEN_ELLIPSIS,     // ...
 
     // Comparison operators
     TOKEN_LT,           // <
@@ -47,6 +48,8 @@ typedef enum {
     TOKEN_COLON,        // :
     TOKEN_COLON_COLON,  // ::
     TOKEN_DOT,          // .
+    TOKEN_QUERY_DOT,    // ?.
+    TOKEN_QUERY_QUERY,  // ??
     TOKEN_ARROW,        // ->
     TOKEN_FATARROW,     // =>
 

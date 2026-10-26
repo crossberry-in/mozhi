@@ -1,0 +1,9 @@
+import fs
+if fs.exists("bench_io.txt") { fs.remove("bench_io.txt") }
+i = 0
+while i < 2000 {
+    fs.append("bench_io.txt", "abcdefghij")
+    i = i + 1
+}
+data = fs.read("bench_io.txt")
+print(data.len())

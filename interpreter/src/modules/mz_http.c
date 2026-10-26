@@ -11,9 +11,12 @@
  * app.listen("127.0.0.1", 8080)                        # blocks; Ctrl-C stops
  *
  * import http
- * http.get("http://example.com") -> { status, body, headers }
- * http.post(url, body[, headers]) -> { status, body, headers }
- * http.request({ method, url, headers, body }) -> { status, body, headers }
+ * http.get("http://example.com") -> { ok, status, error, body, headers }
+ * http.post(url, body[, headers]) -> { ok, status, error, body, headers }
+ * http.request({ url, method, headers, body, timeout, connect_timeout })
+ *     -> { ok, status, error, body, headers }
+ * Transport failures are recoverable: { ok: false, status: 0, error: "..." }
+ * (the program keeps running); non-2xx statuses are ordinary responses.
  *
  * Implementation notes:
  *  - Pure POSIX sockets + pthreads. No external web libraries.
@@ -32,6 +35,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include "mz_modules.h"
+#include "mz_version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1601,6 +1605,36 @@ Object* mz_web_module(void) {
 
 /* ================== http client ================== */
 
+/* Recoverable result schema (documented on the docs site):
+ *
+ *   { ok: bool, status: int, error: string, body: string, headers: map }
+ *
+ * Transport failures — DNS failure, refused connection, timeout, TLS
+ * handshake/certificate failure, unreachable host — return
+ *
+ *   { ok: false, status: 0, error: "<reason>", body: "", headers: {} }
+ *
+ * so a failed request never aborts the program and subsequent independent
+ * requests still run. Valid HTTP error statuses (404, 500, ...) are
+ * responses, not transport failures: status/body/headers are filled and
+ * `ok` is (200 <= status < 300). Programming errors (malformed spec, wrong
+ * argument types) still raise ordinary language errors.
+ *
+ * HTTPS is native TLS via OpenSSL when built with MZ_HAVE_OPENSSL
+ * (certificate chain + hostname verification ON, OS trusted store, SNI).
+ * Without a TLS-enabled build, https:// URLs return a recoverable error.
+ * Timeouts: connect_timeout (default 10s) for TCP connect, timeout
+ * (default 15s) for the total request, both configurable per call. */
+
+#ifdef MZ_HAVE_OPENSSL
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#endif
+#include <fcntl.h>
+
+#define DEFAULT_CONNECT_TIMEOUT 10  /* seconds */
+#define CLIENT_MAX_RESPONSE (64 * 1024 * 1024)  /* 64 MB response cap */
+
 typedef struct {
     int status;
     char* body;
@@ -1613,25 +1647,192 @@ static void client_response_free(ClientResponse* r) {
     if (r->headers) object_free(r->headers);
 }
 
-static int read_full_response(int fd, char** out, size_t* out_len, int timeout_sec) {
+/* Friendly transport-error text (errno -> message). */
+static const char* client_errno_message(int e) {
+    switch (e) {
+        case ECONNREFUSED: return "Connection refused";
+        case EHOSTUNREACH: return "No route to host";
+        case ENETUNREACH:  return "Network unreachable";
+        case ETIMEDOUT:    return "Connection timed out";
+        case ECONNRESET:   return "Connection reset by peer";
+        case EPIPE:        return "Broken pipe";
+        case EACCES: case EPERM: return "Permission denied";
+        default: return strerror(e);
+    }
+}
+
+/* DNS lookup failure (gethostbyname h_errno) -> message. */
+static void client_dns_error(const char* host, int he, char* errbuf, size_t errlen) {
+    switch (he) {
+        case HOST_NOT_FOUND:
+        case NO_DATA:
+            snprintf(errbuf, errlen, "DNS resolution failed for '%s'", host);
+            break;
+        case TRY_AGAIN:
+            snprintf(errbuf, errlen, "temporary DNS failure for '%s'", host);
+            break;
+        default:
+            snprintf(errbuf, errlen, "DNS resolution failed for '%s'", host);
+            break;
+    }
+}
+
+/* The recoverable failure result: { ok:false, status:0, error, body:"", headers:{} } */
+static Object* client_error_map(const char* err) {
+    Object* result = object_map_new();
+    map_set(result, "ok", object_boolean_new(0));
+    map_set(result, "status", object_int_new(0));
+    map_set(result, "error", object_string_new(err && err[0] ? err : "unknown transport error"));
+    map_set(result, "body", object_string_new(""));
+    map_set(result, "headers", object_map_new());
+    return result;
+}
+
+/* Non-blocking TCP connect with a timeout. Returns 1 on success, 0 with a
+ * message in errbuf on failure (the fd is NOT closed here). */
+static int client_connect_with_timeout(int fd, struct sockaddr_in* addr,
+                                       int timeout_sec, char* errbuf, size_t errlen) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    int rc = connect(fd, (struct sockaddr*)addr, sizeof(*addr));
+    if (rc < 0 && errno != EINPROGRESS) {
+        snprintf(errbuf, errlen, "%s", client_errno_message(errno));
+        return 0;
+    }
+    if (rc != 0) {
+        struct pollfd pfd = { fd, POLLOUT, 0 };
+        int to_ms = timeout_sec > 0 ? timeout_sec * 1000 : DEFAULT_CONNECT_TIMEOUT * 1000;
+        int pret = poll(&pfd, 1, to_ms);
+        if (pret == 0) {
+            snprintf(errbuf, errlen, "connection timed out after %d seconds",
+                     timeout_sec > 0 ? timeout_sec : DEFAULT_CONNECT_TIMEOUT);
+            return 0;
+        }
+        if (pret < 0) {
+            snprintf(errbuf, errlen, "%s", client_errno_message(errno));
+            return 0;
+        }
+        int soerr = 0;
+        socklen_t slen = sizeof(soerr);
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen);
+        if (soerr != 0) {
+            snprintf(errbuf, errlen, "%s", client_errno_message(soerr));
+            return 0;
+        }
+    }
+    if (flags >= 0) fcntl(fd, F_SETFL, flags); /* back to blocking I/O */
+    return 1;
+}
+
+#ifdef MZ_HAVE_OPENSSL
+/* TLS handshake over an established TCP socket. Certificate chain and
+ * hostname verification are always ON (SSL_VERIFY_PEER + SSL_set1_host);
+ * trusted roots come from the OS store. Returns the SSL handle (which owns
+ * a reference to its CTX) or NULL with a message in errbuf. */
+static SSL* client_tls_connect(int fd, const char* host, char* errbuf, size_t errlen) {
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) {
+        snprintf(errbuf, errlen, "TLS context allocation failed");
+        return NULL;
+    }
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_default_verify_paths(ctx);
+    SSL* ssl = SSL_new(ctx);
+    if (!ssl || SSL_set_fd(ssl, fd) != 1 ||
+        SSL_set_tlsext_host_name(ssl, host) != 1 ||
+        SSL_set1_host(ssl, host) != 1 || SSL_connect(ssl) != 1) {
+        unsigned long e = ERR_get_error();
+        char buf[256] = {0};
+        ERR_error_string_n(e, buf, sizeof(buf));
+        snprintf(errbuf, errlen, "TLS handshake failed: %s",
+                 buf[0] ? buf : "certificate or protocol error");
+        if (ssl) SSL_free(ssl);
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    return ssl;  /* CTX is reference-counted by SSL_new; released with SSL_free */
+}
+
+static void client_tls_free(SSL* ssl) {
+    if (ssl) SSL_free(ssl);  /* also releases the referenced CTX */
+}
+#endif
+
+/* Read the whole response with a total deadline and a hard size cap.
+ * `tls` is NULL for plain TCP. Returns 1 and fills out/out_len on success
+ * (at least one byte received), 0 with errbuf filled on failure/timeout. */
+static int client_read_all(int fd, void* tls, int timeout_sec,
+                           char** out, size_t* out_len, char* errbuf, size_t errlen) {
     size_t cap = 65536;
     size_t len = 0;
     char* buf = malloc(cap);
-    struct timeval tv = { timeout_sec, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    time_t deadline = time(NULL) + (timeout_sec > 0 ? timeout_sec : DEFAULT_READ_TIMEOUT);
     while (1) {
+        long remaining = (long)(deadline - time(NULL));
+        if (remaining <= 0) {
+            free(buf);
+            snprintf(errbuf, errlen, "request timed out after %d seconds",
+                     timeout_sec > 0 ? timeout_sec : DEFAULT_READ_TIMEOUT);
+            return 0;
+        }
+        struct timeval tv = { remaining, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ssize_t n;
+#ifdef MZ_HAVE_OPENSSL
+        if (tls) {
+            SSL* ssl = (SSL*)tls;
+            n = SSL_read(ssl, buf + len, (int)(cap - len - 1));
+            if (n < 0) {
+                int se = SSL_get_error(ssl, (int)n);
+                if (se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE) continue;
+                free(buf);
+                unsigned long e = ERR_get_error();
+                char msg[192] = {0};
+                ERR_error_string_n(e, msg, sizeof(msg));
+                snprintf(errbuf, errlen, "error while reading response: %s",
+                         msg[0] ? msg : "TLS read failed");
+                return 0;
+            }
+        } else
+#endif
+        {
+            n = recv(fd, buf + len, cap - len - 1, 0);
+            if (n < 0) {
+                int e = errno;
+                free(buf);
+                if (e == EAGAIN || e == EWOULDBLOCK) {
+                    snprintf(errbuf, errlen, "request timed out after %d seconds",
+                             timeout_sec > 0 ? timeout_sec : DEFAULT_READ_TIMEOUT);
+                } else {
+                    snprintf(errbuf, errlen, "error while reading response: %s",
+                             client_errno_message(e));
+                }
+                return 0;
+            }
+        }
+        if (n == 0) break;
+        len += (size_t)n;
         if (len + REQ_BUF_CHUNK > cap) {
-            cap *= 2;
+            if (cap >= CLIENT_MAX_RESPONSE) {
+                free(buf);
+                snprintf(errbuf, errlen, "response exceeded the %d MB response limit",
+                         (int)(CLIENT_MAX_RESPONSE / (1024 * 1024)));
+                return 0;
+            }
+            cap = cap * 2;
             buf = realloc(buf, cap);
         }
-        ssize_t n = recv(fd, buf + len, REQ_BUF_CHUNK, 0);
-        if (n <= 0) break;
-        len += (size_t)n;
     }
     buf[len] = 0;
     *out = buf;
     *out_len = len;
-    return len > 0;
+    if (len == 0) {
+        free(buf);
+        snprintf(errbuf, errlen, "no response from server");
+        return 0;
+    }
+    return 1;
 }
 
 /* De-chunk an HTTP body (in place within provided buffer). Returns malloc'd. */
@@ -1661,15 +1862,27 @@ static char* dechunk(const char* body, size_t* out_len) {
     return out;
 }
 
-static Object* client_do(const char* method, const char* url, const char* body,
-                         Object* headers_map, const char* content_type) {
+/* Perform one HTTP(S) request. ALWAYS returns the recoverable result map —
+ * transport failures are values, never aborting errors. */
+static Object* client_do_ex(const char* method, const char* url, const char* body,
+                            Object* headers_map, const char* content_type,
+                            int connect_timeout, int total_timeout) {
+    char errbuf[512] = {0};
     char host[256] = {0};
     char path[1024] = {0};
     int port = 80;
+    int is_tls = 0;
     const char* u = url;
     if (strncmp(u, "http://", 7) == 0) u += 7;
     else if (strncmp(u, "https://", 8) == 0) {
-        return mz_errorf("http: HTTPS is not supported by the native client yet (use plain http:// URLs)");
+        u += 8;
+        port = 443;
+        is_tls = 1;
+#ifndef MZ_HAVE_OPENSSL
+        return client_error_map(
+            "https:// requires a TLS-enabled build (rebuild the interpreter "
+            "with OpenSSL available); use http:// or install a TLS build");
+#endif
     }
     const char* slash = strchr(u, '/');
     if (slash) {
@@ -1683,26 +1896,44 @@ static Object* client_do(const char* method, const char* url, const char* body,
     }
     char* colon = strchr(host, ':');
     if (colon) { *colon = 0; port = atoi(colon + 1); }
-    if (!host[0]) return mz_errorf("http: invalid URL '%s'", url);
+    if (!host[0]) return client_error_map("invalid URL (no host)");
 
+    /* DNS (blocking; the resolver library offers no portable timeout) */
     struct hostent* he = gethostbyname(host);
-    if (!he) return mz_errorf("http: DNS resolution failed for '%s'", host);
+    if (!he) {
+        client_dns_error(host, h_errno, errbuf, sizeof(errbuf));
+        return client_error_map(errbuf);
+    }
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return mz_errorf("http: socket failed: %s", strerror(errno));
-    struct timeval tv = { 15, 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (fd < 0) {
+        snprintf(errbuf, sizeof(errbuf), "socket failed: %s", client_errno_message(errno));
+        return client_error_map(errbuf);
+    }
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)port);
     memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
-    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+
+    if (!client_connect_with_timeout(fd, &addr, connect_timeout, errbuf, sizeof(errbuf))) {
         close(fd);
-        return mz_errorf("http: connection to %s:%d failed: %s", host, port, strerror(errno));
+        char withhost[600];
+        snprintf(withhost, sizeof(withhost), "%s (connecting to %s:%d)", errbuf, host, port);
+        return client_error_map(withhost);
     }
+
+#ifdef MZ_HAVE_OPENSSL
+    SSL* ssl = NULL;
+    if (is_tls) {
+        ssl = client_tls_connect(fd, host, errbuf, sizeof(errbuf));
+        if (!ssl) {
+            close(fd);
+            return client_error_map(errbuf);
+        }
+    }
+#endif
 
     /* build request */
     size_t cap = 2048 + (body ? strlen(body) : 0);
@@ -1710,7 +1941,7 @@ static Object* client_do(const char* method, const char* url, const char* body,
     size_t n = 0;
     n += (size_t)snprintf(req + n, cap - n, "%s %s HTTP/1.1\r\n", method, path);
     n += (size_t)snprintf(req + n, cap - n, "Host: %s\r\n", host);
-    n += (size_t)snprintf(req + n, cap - n, "User-Agent: Mozhi/3.0\r\n");
+    n += (size_t)snprintf(req + n, cap - n, "User-Agent: Mozhi/" MOZHI_VERSION "\r\n");
     n += (size_t)snprintf(req + n, cap - n, "Connection: close\r\n");
     n += (size_t)snprintf(req + n, cap - n, "Content-Length: %zu\r\n", body ? strlen(body) : 0);
     if (content_type) {
@@ -1734,19 +1965,45 @@ static Object* client_do(const char* method, const char* url, const char* body,
         memcpy(req + n, body, strlen(body));
         n += strlen(body);
     }
-    if (!send_all(fd, req, n)) {
-        free(req);
-        close(fd);
-        return mz_errorf("http: send failed: %s", strerror(errno));
+
+    int send_ok = 1;
+#ifdef MZ_HAVE_OPENSSL
+    if (ssl) {
+        int total = 0, r;
+        while (total < (int)n) {
+            r = SSL_write(ssl, req + total, (int)(n - (size_t)total));
+            if (r <= 0) { send_ok = 0; break; }
+            total += r;
+        }
+    } else
+#endif
+    {
+        send_ok = send_all(fd, req, n);
     }
     free(req);
+    if (!send_ok) {
+#ifdef MZ_HAVE_OPENSSL
+        if (ssl) client_tls_free(ssl);
+#endif
+        close(fd);
+        snprintf(errbuf, sizeof(errbuf), "send failed: %s", client_errno_message(errno));
+        return client_error_map(errbuf);
+    }
 
     char* raw = NULL;
     size_t raw_len = 0;
-    if (!read_full_response(fd, &raw, &raw_len, 15)) {
+#ifdef MZ_HAVE_OPENSSL
+    if (!client_read_all(fd, ssl, total_timeout, &raw, &raw_len, errbuf, sizeof(errbuf))) {
+        if (ssl) client_tls_free(ssl);
+#else
+    if (!client_read_all(fd, NULL, total_timeout, &raw, &raw_len, errbuf, sizeof(errbuf))) {
+#endif
         close(fd);
-        return mz_errorf("http: no response from %s:%d", host, port);
+        return client_error_map(errbuf);
     }
+#ifdef MZ_HAVE_OPENSSL
+    if (ssl) client_tls_free(ssl);
+#endif
     close(fd);
 
     /* parse status */
@@ -1773,10 +2030,10 @@ static Object* client_do(const char* method, const char* url, const char* body,
     head[head_len] = 0;
     char* save = NULL;
     for (char* line = strtok_r(head, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
-        char* colon = strchr(line, ':');
-        if (!colon) continue;
-        *colon = 0;
-        char* val = colon + 1;
+        char* colon2 = strchr(line, ':');
+        if (!colon2) continue;
+        *colon2 = 0;
+        char* val = colon2 + 1;
         while (*val == ' ') val++;
         map_set(headers, line, object_string_new(val));
     }
@@ -1799,13 +2056,29 @@ static Object* client_do(const char* method, const char* url, const char* body,
     }
     free(raw);
 
+    /* A response without a parseable status line is a malformed transport
+     * result, not a valid HTTP response. */
+    if (cr.status <= 0) {
+        client_response_free(&cr);
+        return client_error_map("malformed HTTP response (no status line)");
+    }
+
     Object* result = object_map_new();
+    map_set(result, "ok", object_boolean_new(cr.status >= 200 && cr.status < 300));
     map_set(result, "status", object_int_new(cr.status));
+    map_set(result, "error", object_string_new(""));
     map_set(result, "body", object_string_new(cr.body ? cr.body : ""));
     map_set(result, "headers", cr.headers);
     cr.headers = NULL;
     client_response_free(&cr);
     return result;
+}
+
+/* Back-compat wrapper with default timeouts. */
+static Object* client_do(const char* method, const char* url, const char* body,
+                         Object* headers_map, const char* content_type) {
+    return client_do_ex(method, url, body, headers_map, content_type,
+                        DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
 }
 
 static Object* http_get_fn(Object* args) {
@@ -1828,6 +2101,14 @@ static Object* http_post_fn(Object* args) {
     return client_do("POST", url, body ? body : "", headers, body ? "text/plain; charset=utf-8" : NULL);
 }
 
+static int mz_map_get_number(Object* map, const char* key, int fallback) {
+    Object* v = map_get(map, key);
+    if (!v) return fallback;
+    if (v->type == OBJ_INT) return v->as.int_val;
+    if (v->type == OBJ_FLOAT) return (int)v->as.float_val;
+    return fallback;
+}
+
 static Object* http_request_fn(Object* args) {
     Object* spec = mz_arg_map(args, 0);
     if (!spec) return mz_errorf("http.request({method, url, headers, body}): expected a config map");
@@ -1835,12 +2116,21 @@ static Object* http_request_fn(Object* args) {
     char* url = mz_map_get_string(spec, "url");
     char* body = mz_map_get_string(spec, "body");
     Object* headers = map_get(spec, "headers");
-    if (!method || !url) {
+    if (!url) {
         free(method); free(url); free(body);
-        return mz_errorf("http.request: 'method' and 'url' are required");
+        return mz_errorf("http.request: 'url' is required");
+    }
+    /* method is optional and defaults to GET (matching the docs examples) */
+    if (!method || !method[0]) {
+        free(method);
+        method = strdup("GET");
     }
     for (char* c = method; *c; c++) *c = (char)toupper((unsigned char)*c);
-    Object* result = client_do(method, url, body ? body : "", headers, body ? "text/plain; charset=utf-8" : NULL);
+    int total_to = mz_map_get_number(spec, "timeout", DEFAULT_READ_TIMEOUT);
+    int connect_to = mz_map_get_number(spec, "connect_timeout", DEFAULT_CONNECT_TIMEOUT);
+    Object* result = client_do_ex(method, url, body ? body : "", headers,
+                                  body ? "text/plain; charset=utf-8" : NULL,
+                                  connect_to, total_to);
     free(method);
     free(url);
     free(body);

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <ctype.h>
 
 /* Forward declarations */
@@ -48,7 +49,8 @@ static const char* illegal_char_hint(char c) {
         case '&': return "logical AND is the keyword 'and' in Mozhi (there is no '&' operator)";
         case '~': return "logical NOT is the '!' operator in Mozhi";
         case '\'': return "single quotes do not delimit strings; use double quotes \"...\"";
-        case '$': case '@': case '`': case '?': case ';': case ':': return NULL;
+        case '?': return "'?' is only used in '?.' (safe property access) and '?\?' (null coalescing) in Mozhi";
+        case '$': case '@': case '`': case ';': case ':': return NULL;
         default: return NULL;
     }
 }
@@ -205,7 +207,16 @@ static ASTNode* parser_parse_identifier(Parser* parser) {
 
 static ASTNode* parser_parse_integer(Parser* parser) {
     IntegerLiteral* node = (IntegerLiteral*)ast_node_new(NODE_INTEGER, parser->cur_token);
-    node->value = atoi(parser->cur_token->literal);
+    errno = 0;
+    node->value = strtoll(parser->cur_token->literal, NULL, 10);
+    if (errno == ERANGE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "integer literal '%s' is out of the 64-bit signed range",
+                 parser->cur_token->literal);
+        parser_add_error(parser, msg);
+        return NULL;
+    }
     return (ASTNode*)node;
 }
 
@@ -368,11 +379,13 @@ static ASTNode* parser_parse_call(Parser* parser, ASTNode* function) {
 }
 
 /* Method call: obj.method(args) */
-static ASTNode* parser_parse_method_call(Parser* parser, ASTNode* object) {
-    /* cur is DOT, advance to method name */
+static ASTNode* parser_parse_method_call_ext(Parser* parser, ASTNode* object, int safe_access) {
+    /* cur is DOT or QUERY_DOT, advance to member name */
     parser_next_token(parser);
     if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
-        parser_add_error(parser, "Expected method name after '.'");
+        parser_add_error(parser, safe_access
+            ? "Expected property or method name after '?.'"
+            : "Expected method name after '.'");
         return NULL;
     }
     MethodCallExpression* node = (MethodCallExpression*)ast_node_new(NODE_METHOD_CALL, parser->cur_token);
@@ -380,6 +393,7 @@ static ASTNode* parser_parse_method_call(Parser* parser, ASTNode* object) {
     node->method = strdup(parser->cur_token->literal);
     node->arguments = NULL;
     node->arg_count = 0;
+    node->safe_access = safe_access;
 
     if (parser_peek_token_is(parser, TOKEN_LPAREN)) {
         parser_next_token(parser); /* cur = ( */
@@ -408,6 +422,18 @@ static ASTNode* parser_parse_method_call(Parser* parser, ASTNode* object) {
     return (ASTNode*)node;
 }
 
+/* "obj.member" — plain property / method access. */
+static ASTNode* parser_parse_method_call(Parser* parser, ASTNode* object) {
+    return parser_parse_method_call_ext(parser, object, 0);
+}
+
+/* "obj?.member" — safe property access: a null receiver yields null instead
+ * of a runtime error. Optional call arguments behave like "obj.member(...)",
+ * but are only evaluated for a non-null receiver. */
+static ASTNode* parser_parse_safe_method_call(Parser* parser, ASTNode* object) {
+    return parser_parse_method_call_ext(parser, object, 1);
+}
+
 static ASTNode* parser_parse_index(Parser* parser, ASTNode* left) {
     IndexExpression* node = (IndexExpression*)ast_node_new(NODE_INDEX, parser->cur_token);
     node->left = left;
@@ -421,6 +447,12 @@ static ASTNode* parser_parse_index(Parser* parser, ASTNode* left) {
 }
 
 /* Anonymous function expression: fn(params) { body } */
+static int parser_parse_function_params(Parser* parser,
+                                        char*** out_names,
+                                        ASTNode*** out_defaults,
+                                        int* out_count,
+                                        char** out_rest);
+
 static ASTNode* parser_parse_fn_expr(Parser* parser) {
     FunctionLiteral* node = (FunctionLiteral*)ast_node_new(NODE_FUNCTION, parser->cur_token);
     parser_next_token(parser); /* skip FN, cur = ( */
@@ -430,31 +462,19 @@ static ASTNode* parser_parse_fn_expr(Parser* parser) {
         return NULL;
     }
 
-    /* Parse parameters */
+    /* Parse parameters (defaults/rest supported, same grammar as fn decls) */
     node->param_count = 0;
     node->param_names = NULL;
     node->parameters = NULL;
+    node->param_defaults = NULL;
+    node->rest_param_name = NULL;
+    node->name = NULL;
 
-    if (!parser_peek_token_is(parser, TOKEN_RPAREN)) {
-        do {
-            parser_next_token(parser);
-            if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
-                parser_add_error(parser, "Expected parameter name");
-                return NULL;
-            }
-            node->param_count++;
-            node->param_names = realloc(node->param_names, sizeof(char*) * node->param_count);
-            node->param_names[node->param_count - 1] = strdup(parser->cur_token->literal);
-            /* Skip optional type annotation */
-            if (parser_peek_token_is(parser, TOKEN_COLON)) {
-                parser_next_token(parser);
-                parser_next_token(parser);
-                while (parser_peek_token_is(parser, TOKEN_DOT)) {
-                    parser_next_token(parser);
-                    parser_next_token(parser);
-                }
-            }
-        } while (parser_peek_token_is(parser, TOKEN_COMMA) && (parser_next_token(parser), 1));
+    if (!parser_parse_function_params(parser, &node->param_names,
+                                      &node->param_defaults,
+                                      &node->param_count,
+                                      &node->rest_param_name)) {
+        return NULL;
     }
 
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
@@ -617,6 +637,111 @@ static ASTNode* parser_parse_for(Parser* parser) {
     return (ASTNode*)node;
 }
 
+/* Shared parameter-list parser for `fn name(...)` declarations and inline
+ * `fn(...)` expressions. Grammar:
+ *   params := ε | param ("," param)*
+ *   param  := "..." IDENT                       (rest; must be last)
+ *           |  IDENT type? ("=" default_expr)?
+ *
+ * Default expressions are parsed with PREC_LOWEST, so a bare comma or the
+ * closing ')' terminates them. Validation performed here:
+ *   - the rest parameter must be last (no params may follow it)
+ *   - only one rest parameter is allowed
+ *   - a required parameter cannot follow a defaulted parameter
+ *     ("...rest" after defaulted params is allowed)
+ * On success fills *out_names, *out_defaults (parallel array; NULL when no
+ * parameter has a default), *out_count and *out_rest (NULL when absent).
+ * Returns 1 on success, 0 after recording a parse error. */
+static int parser_parse_function_params(Parser* parser,
+                                        char*** out_names,
+                                        ASTNode*** out_defaults,
+                                        int* out_count,
+                                        char** out_rest) {
+    char** names = NULL;
+    ASTNode** defaults = NULL;
+    int count = 0;
+    int seen_default = 0;
+    int any_default = 0;
+
+    *out_names = NULL;
+    *out_defaults = NULL;
+    *out_count = 0;
+    *out_rest = NULL;
+
+    if (parser_peek_token_is(parser, TOKEN_RPAREN)) return 1;
+
+    do {
+        parser_next_token(parser); /* cur = first token of this param */
+
+        if (parser_cur_token_is(parser, TOKEN_ELLIPSIS)) {
+            parser_next_token(parser); /* cur = rest name */
+            if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+                parser_add_error(parser, "Expected parameter name after '...'");
+                return 0;
+            }
+            if (*out_rest) {
+                parser_add_error(parser, "Only one rest parameter is allowed");
+                return 0;
+            }
+            if (parser_peek_token_is(parser, TOKEN_COMMA)) {
+                parser_add_error(parser, "Rest parameter must be the last parameter");
+                return 0;
+            }
+            *out_rest = strdup(parser->cur_token->literal);
+            continue;
+        }
+
+        if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+            parser_add_error(parser, "Expected parameter name");
+            return 0;
+        }
+        if (*out_rest) {
+            parser_add_error(parser, "Rest parameter must be the last parameter");
+            return 0;
+        }
+
+        count++;
+        names = realloc(names, sizeof(char*) * count);
+        defaults = realloc(defaults, sizeof(ASTNode*) * count);
+        names[count - 1] = strdup(parser->cur_token->literal);
+        defaults[count - 1] = NULL;
+
+        /* Skip optional type annotation: : type (incl. dotted std.io.File) */
+        if (parser_peek_token_is(parser, TOKEN_COLON)) {
+            parser_next_token(parser); /* skip : */
+            parser_next_token(parser); /* skip type name */
+            while (parser_peek_token_is(parser, TOKEN_DOT)) {
+                parser_next_token(parser);
+                parser_next_token(parser);
+            }
+        }
+
+        /* Optional default: = expr */
+        if (parser_peek_token_is(parser, TOKEN_ASSIGN)) {
+            parser_next_token(parser);  /* cur = '=' */
+            parser_next_token(parser);  /* cur = first token of default expr */
+            ASTNode* def = parser_parse_expression(parser, PREC_LOWEST);
+            if (!def) return 0;
+            defaults[count - 1] = def;
+            seen_default = 1;
+            any_default = 1;
+        } else if (seen_default) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "required parameter '%s' cannot follow a parameter with a default value",
+                     parser->cur_token->literal);
+            parser_add_error(parser, msg);
+            return 0;
+        }
+    } while (parser_peek_token_is(parser, TOKEN_COMMA) && (parser_next_token(parser), 1));
+
+    *out_names = names;
+    *out_count = count;
+    if (any_default) *out_defaults = defaults;
+    else free(defaults);
+    return 1;
+}
+
 static ASTNode* parser_parse_func(Parser* parser) {
     /* fn name(params) -> ret_type { body } */
     FuncDeclaration* node = (FuncDeclaration*)ast_node_new(NODE_FUNC, parser->cur_token);
@@ -627,38 +752,19 @@ static ASTNode* parser_parse_func(Parser* parser) {
         return NULL;
     }
     node->name = strdup(parser->cur_token->literal);
+    node->rest_param_name = NULL;
+    node->param_defaults = NULL;
 
     if (!parser_expect_peek(parser, TOKEN_LPAREN)) {
         parser_add_error(parser, "Expected '('");
         return NULL;
     }
 
-    /* Parse parameters: name: type, name: type, ... (skip type annotations) */
-    node->param_count = 0;
-    node->param_names = NULL;
-
-    if (!parser_peek_token_is(parser, TOKEN_RPAREN)) {
-        do {
-            parser_next_token(parser); /* advance to param name */
-            if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
-                parser_add_error(parser, "Expected parameter name");
-                return NULL;
-            }
-            node->param_count++;
-            node->param_names = realloc(node->param_names, sizeof(char*) * node->param_count);
-            node->param_names[node->param_count - 1] = strdup(parser->cur_token->literal);
-
-            /* Skip optional type annotation: : type */
-            if (parser_peek_token_is(parser, TOKEN_COLON)) {
-                parser_next_token(parser); /* skip : */
-                parser_next_token(parser); /* skip type name */
-                /* Skip dotted type like std.io.File */
-                while (parser_peek_token_is(parser, TOKEN_DOT)) {
-                    parser_next_token(parser);
-                    parser_next_token(parser);
-                }
-            }
-        } while (parser_peek_token_is(parser, TOKEN_COMMA) && (parser_next_token(parser), 1));
+    if (!parser_parse_function_params(parser, &node->param_names,
+                                      &node->param_defaults,
+                                      &node->param_count,
+                                      &node->rest_param_name)) {
+        return NULL;
     }
 
     if (!parser_expect_peek(parser, TOKEN_RPAREN)) {
@@ -1192,6 +1298,16 @@ static void parser_init_rules(Parser* parser) {
     parser->rules[TOKEN_LBRACKET].precedence = PREC_INDEX;
     parser->rules[TOKEN_DOT].infix = (InfixParseFn)parser_parse_method_call;
     parser->rules[TOKEN_DOT].precedence = PREC_CALL;
+
+    /* Safe navigation and null coalescing:
+     *  - "?." binds at call precedence (like "."), so a?.b.c chains left.
+     *  - "??" binds at the same precedence as 'or' (left-associative);
+     *    no existing operator precedence changes. Laziness is applied at
+     *    evaluation time (see eval_infix). */
+    parser->rules[TOKEN_QUERY_DOT].infix = (InfixParseFn)parser_parse_safe_method_call;
+    parser->rules[TOKEN_QUERY_DOT].precedence = PREC_CALL;
+    parser->rules[TOKEN_QUERY_QUERY].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_QUERY_QUERY].precedence = PREC_OR;
 }
 
 /* --- Public API --- */

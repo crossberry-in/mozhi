@@ -19,14 +19,43 @@
     #include <unistd.h>
 #endif
 
+/* ---- Object shell pool (v3.5 performance) ----
+ * Tree-walking evaluation allocates a fresh Object shell for nearly every
+ * intermediate value (each read of a variable, each arithmetic result,
+ * each comparison). Profiling the 1M-iteration loop showed ~22M
+ * malloc/free operations per 1M iterations. A per-thread free list turns
+ * the shell alloc/free into a couple of pointer ops; payload memory is
+ * still malloc'd/freed normally. _Thread_local keeps the interpreter
+ * safe for the multi-threaded web server (each worker gets its own pool)
+ * with zero locking. */
+static _Thread_local Object* g_obj_pool = NULL;
+static _Thread_local int g_obj_pool_len = 0;
+#define OBJ_POOL_MAX 8192   /* retained shells (~400KB/thread max) */
+
+/* ---- Immortal singletons for null / true / false ----
+ * These are produced constantly (missing map keys, comparison results,
+ * statement values) and are immutable, so they are shared process-wide.
+ * object_free ignores them, so no reference counting is needed. */
+static Object g_null_singleton  = { OBJ_NULL,     { 0 }, 1 };
+static Object g_true_singleton  = { OBJ_BOOLEAN,  { .bool_val = 1 }, 1 };
+static Object g_false_singleton = { OBJ_BOOLEAN,  { .bool_val = 0 }, 1 };
+
 Object* object_new(ObjectType type) {
-    Object* obj = calloc(1, sizeof(Object));
+    Object* obj;
+    if (g_obj_pool) {
+        obj = g_obj_pool;
+        g_obj_pool = *(Object**)&obj->as.int_val;  /* freelist next pointer */
+        g_obj_pool_len--;
+    } else {
+        obj = malloc(sizeof(Object));
+    }
+    memset(&obj->as, 0, sizeof(obj->as));
     obj->type = type;
     obj->ref_count = 1;
     return obj;
 }
 
-Object* object_int_new(int value) {
+Object* object_int_new(long long value) {
     Object* obj = object_new(OBJ_INT);
     obj->as.int_val = value;
     return obj;
@@ -45,13 +74,12 @@ Object* object_string_new(const char* value) {
 }
 
 Object* object_boolean_new(int value) {
-    Object* obj = object_new(OBJ_BOOLEAN);
-    obj->as.bool_val = value;
+    Object* obj = value ? &g_true_singleton : &g_false_singleton;
     return obj;
 }
 
 Object* object_null_new(void) {
-    return object_new(OBJ_NULL);
+    return &g_null_singleton;
 }
 
 Object* object_array_new(int count) {
@@ -179,8 +207,12 @@ Object* object_module_new(const char* name, struct Environment* env) {
 Object* object_clone(Object* obj) {
     if (!obj) return NULL;
     switch (obj->type) {
-        case OBJ_INT: return object_int_new(obj->as.int_val);
-        case OBJ_FLOAT: return object_float_new(obj->as.float_val);
+        case OBJ_INT:
+        case OBJ_FLOAT:
+            /* Immutable scalars share the object (ref-counted); callers
+             * own one reference and release it with object_free. */
+            obj->ref_count++;
+            return obj;
         case OBJ_STRING: return object_string_new(obj->as.string_val);
         case OBJ_BOOLEAN: return object_boolean_new(obj->as.bool_val);
         case OBJ_NULL: return object_null_new();
@@ -237,6 +269,11 @@ Object* object_clone(Object* obj) {
 
 void object_free(Object* obj) {
     if (!obj) return;
+    /* Immortal singletons are never released. */
+    if (obj == &g_null_singleton || obj == &g_true_singleton ||
+        obj == &g_false_singleton) {
+        return;
+    }
     /* Reference counting: shared objects (arrays/maps bound to several
      * names, native shells cloned per call) are released only when the
      * last reference drops. */
@@ -307,7 +344,14 @@ void object_free(Object* obj) {
         default:
             break;
     }
-    free(obj);
+    /* Recycle the shell through the per-thread pool. */
+    if (g_obj_pool_len < OBJ_POOL_MAX) {
+        *(Object**)&obj->as.int_val = g_obj_pool;
+        g_obj_pool = obj;
+        g_obj_pool_len++;
+    } else {
+        free(obj);
+    }
 }
 
 const char* object_type_name(ObjectType type) {
@@ -352,11 +396,18 @@ static void display_object(char** buf, int* len, int* cap, Object* obj) {
     switch (obj->type) {
         case OBJ_NULL: display_append(buf, len, cap, "null"); break;
         case OBJ_INT:
-            snprintf(tmp, sizeof(tmp), "%d", obj->as.int_val);
+            snprintf(tmp, sizeof(tmp), "%lld", obj->as.int_val);
             display_append(buf, len, cap, tmp);
             break;
         case OBJ_FLOAT: {
-            snprintf(tmp, sizeof(tmp), "%g", obj->as.float_val);
+            /* Integral floats print with an explicit ".0" (Python-style)
+             * so large values are never misleadingly shown as 5e+11. */
+            double fv = obj->as.float_val;
+            if (fv == floor(fv) && fabs(fv) < 1e15) {
+                snprintf(tmp, sizeof(tmp), "%.1f", fv);
+            } else {
+                snprintf(tmp, sizeof(tmp), "%g", fv);
+            }
             display_append(buf, len, cap, tmp);
             break;
         }
@@ -741,7 +792,11 @@ static Object* builtin_abs(Object* args) {
         return object_error_new("Expected 1 argument");
     }
     Object** elems = (Object**)args->as.array.elements;
-    if (elems[0]->type == OBJ_INT) return object_int_new(abs(elems[0]->as.int_val));
+    if (elems[0]->type == OBJ_INT) {
+        long long v = elems[0]->as.int_val;
+        if (v == (-0x7fffffffffffffffLL - 1)) return object_float_new(fabs((double)v)); /* -2^63: promote */
+        return object_int_new(v < 0 ? -v : v);
+    }
     if (elems[0]->type == OBJ_FLOAT) return object_float_new(fabs(elems[0]->as.float_val));
     return object_error_new("Argument must be number");
 }

@@ -457,8 +457,17 @@ static Object* ep_primary(EParser* p) {
         etok_next(&p->lx);
         Object* v = ep_pipe(p);
         if (!v) return NULL;
-        if (v->type == OBJ_INT) { v->as.int_val = -v->as.int_val; return v; }
-        if (v->type == OBJ_FLOAT) { v->as.float_val = -v->as.float_val; return v; }
+        /* Non-mutating negate: v may be a shared (ref-counted) object. */
+        if (v->type == OBJ_INT) {
+            Object* r = object_int_new(-v->as.int_val);
+            object_free(v);
+            return r;
+        }
+        if (v->type == OBJ_FLOAT) {
+            Object* r = object_float_new(-v->as.float_val);
+            object_free(v);
+            return r;
+        }
         object_free(v);
         ep_err(p, "cannot negate non-number");
         return NULL;

@@ -132,7 +132,7 @@ static Object* math_abs(Object* args) {
     if (mz_argc(args) < 1) return mz_errorf("math.abs(x): expected 1 argument");
     Object* v = args->as.array.elements[0];
     if (v->type == OBJ_INT) {
-        if (v->as.int_val == -2147483648) return mz_errorf("math.abs: overflow");
+        if (v->as.int_val == (-0x7fffffffffffffffLL - 1)) return object_float_new(fabs((double)v->as.int_val));
         return object_int_new(v->as.int_val < 0 ? -v->as.int_val : v->as.int_val);
     }
     int err = 0;

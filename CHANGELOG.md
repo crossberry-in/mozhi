@@ -4,6 +4,125 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.7.0] — 2026-10-26 — Runtime stability, networking & performance
+
+> Note on versioning: this release was developed in parallel with 3.5.0 and
+> 3.6.0; per the project's semver policy it ships as 3.7.0 (the work was
+> originally tracked as "3.5.1" before those releases landed).
+
+### Runtime stability and language features
+
+#### Function arity validation (RUNTIME010)
+- Calling a function with the wrong number of arguments is now a controlled
+  `RUNTIME010` error naming the function, the expected and actual argument
+  counts, and the call site. Previously the interpreter read past the end of
+  the argument array (ASan: heap-buffer-overflow, 8 bytes) and could crash.
+  The validation applies uniformly to plain calls, nested/recursive calls,
+  anonymous functions, constructors, and module-member functions.
+
+#### Default parameter values
+- `fn greet(name, greeting = "Hello")` — defaults are evaluated once per
+  invocation, in parameter order, inside the call environment, so a default
+  may reference earlier parameters (`fn f(a, b = a * 2)`). Array, map and
+  call-expression defaults are supported. A required parameter after a
+  defaulted one is a parse error. An omitted argument is distinct from an
+  explicit `null`.
+
+#### Variadic / rest parameters
+- `fn log(level, ...items)` collects surplus arguments into a standard
+  array. The rest parameter must be the last parameter and only one is
+  allowed; it composes with default values.
+
+#### Safe navigation `?.` and null coalescing `??`
+- `req_opts?.task` returns `null` when the receiver is `null`; missing map
+  keys yield `null` (documented). `left ?? right` is lazy and returns
+  `right` only for `null` — `false`, `0` and `""` are NOT null. `??` binds
+  at the same precedence as `or`; `?.` at call precedence. Plain `.` on
+  `null` still errors — safe access is opt-in. A lone `?` produces a
+  targeted illegal-character hint.
+
+#### String method aliases
+- `to_lower()`/`to_lowercase()` → `lower()`, `to_upper()`/`to_uppercase()`
+  → `upper()`, `length()` → `len()`. Aliases dispatch to the canonical
+  implementations, so behavior and error messages are identical.
+
+### Networking
+
+#### Recoverable HTTP client
+- `http.get/post/request` no longer abort the program on transport failures.
+  Every request returns `{ ok, status, error, body, headers }`; DNS failure,
+  refused connection, timeout, TLS failure and unreachable hosts return
+  `{ ok: false, status: 0, error: "<reason>", body: "" }` and the program
+  continues. Non-2xx statuses are responses, not transport errors.
+- `method` is optional in `http.request` (defaults to `"GET"`); new
+  `timeout` (default 15 s) and `connect_timeout` (default 10 s) options;
+  64 MB response cap; non-blocking connect with `poll`.
+
+#### Native HTTPS/TLS
+- `https://` URLs are served by native OpenSSL TLS when built with
+  `MZ_HAVE_OPENSSL` (default when libssl is present): SNI, certificate
+  chain + hostname verification always on, OS trusted store. Release
+  binaries built with zig have no TLS — `https://` returns a recoverable
+  error there (documented). No `curl` subprocess fallback is used.
+
+#### Registry freshness
+- Registry fetches (`mz search`, `mz install`, interpreter fallback) send
+  `Cache-Control: no-cache` and a unique `nocache` query parameter.
+  Metadata freshness only — integrity checks unchanged.
+
+### Performance
+
+Measured with the new `bench/` suite (median of 7, warm cache, output
+verified before timing; x86_64 Linux, gcc -O2; Python 3.12.15 reference):
+
+| workload   | before | after  | speedup | vs python3 |
+|------------|-------:|-------:|--------:|-----------:|
+| float_arith (1M) | 252.2 ms | 104.1 ms | 2.4x | 0.68x |
+| int_arith (1M)   | 218.7 ms |  91.2 ms | 2.4x | 0.64x |
+| loop1m           | 215.2 ms |  86.9 ms | 2.5x | 0.68x |
+| funcalls (200k)  |  89.8 ms |  39.8 ms | 2.3x | 0.91x |
+| recursion fib(20)|   9.9 ms |   5.6 ms | 1.8x | 0.44x |
+| arrays (100k)    |  43.2 ms |  20.2 ms | 2.1x | 0.61x |
+| strings (20k)    |  24.6 ms |  13.6 ms | 1.8x | 0.83x |
+
+Versus the 3.4.0-era measured baseline for the float loop (1056.02 ms
+reported at task start), the same benchmark now runs in ~104 ms — about
+10x faster. Startup (~2.5 ms, process included) is ~5x faster than
+python3. Mozhi is faster than Python 3.12 on 9 of the 10 workloads.
+
+Implementation (no behavior change):
+- Object shell pool: per-thread free list for `Object` allocations
+  (profiling showed ~22M malloc/free per 1M loop iterations).
+- Immortal singletons for `null`/`true`/`false`.
+- Immutable scalars (int/float) are reference-shared instead of copied on
+  variable reads and clones; a template-engine `neg` filter that mutated
+  its (possibly shared) input in place was fixed to allocate.
+- Environment: variable names are interned; `Environment`/`EnvEntry`
+  shells are pooled per-thread (composes with the 3.6.0 reference-counted
+  environments: pooling applies at refs==0 release).
+- Assignment statements return the `null` singleton instead of cloning
+  the assigned value (the result is always discarded).
+
+### Numeric correctness (int64)
+
+- Integers are 64-bit signed: `1 + 2 + ... + 1000000` prints
+  `500000500000` (previously wrapped to `2147483647` through a
+  double-detour + `(int)` cast). Integer arithmetic is exact within
+  int64; `+`/`-`/`*` overflow promotes to float (documented);
+  `INT64_MIN / -1` promotes instead of trapping; out-of-range literals
+  are a parse error (`-9223372036854775807 - 1` for the minimum).
+- Integral floats print with an explicit `.0` (Python-style,
+  `500000500000.0`) instead of `5e+11`; non-integral floats keep `%g`.
+- `abs`/`math.abs` handle the full int64 range.
+
+### Tests
+- New `tests/lang_features_test.sh` (30 checks) and
+  `tests/http_client_test.sh` (13 checks), wired into `make test`.
+- Numeric regression programs cover int64 limits, overflow promotion and
+  mixed arithmetic. Pooled/shared-object hot loops pass clean under
+  ASan/UBSan.
+
+---
 ## [3.6.0] — 2026-10-26 — Ecosystem runtime prerequisites
 
 ### Added

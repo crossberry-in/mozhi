@@ -1,0 +1,11 @@
+a = []
+i = 0
+while i < 100000 {
+    a.push(i)
+    i = i + 1
+}
+sum = 0
+for v in a {
+    sum = sum + v
+}
+print(sum)

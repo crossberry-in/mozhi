@@ -64,7 +64,7 @@ typedef struct {
 
 typedef struct {
     ASTNode base;
-    int value;
+    long long value;
 } IntegerLiteral;
 
 typedef struct {
@@ -120,8 +120,17 @@ typedef struct {
     ASTNode base;
     ASTNode* parameters;
     ASTNode* body;
+    char* name;         /* declared name; NULL for anonymous fn expressions */
     char** param_names;
     int param_count;
+    /* Parameter default expressions, parallel to param_names.
+     * NULL entry (or NULL array) = required parameter. Owned by the
+     * parse-time node; eval-time FunctionLiterals share the decl's array
+     * (same lifetime pattern as param_names). */
+    ASTNode** param_defaults;
+    /* "...name" rest parameter; NULL when the function has none.
+     * Always the LAST parameter when present. */
+    char* rest_param_name;
 } FunctionLiteral;
 
 typedef struct {
@@ -129,6 +138,8 @@ typedef struct {
     char* name;
     char** param_names;
     int param_count;
+    ASTNode** param_defaults;   /* parallel defaults, see FunctionLiteral */
+    char* rest_param_name;      /* "...name" or NULL */
     ASTNode* body;
 } FuncDeclaration;
 
@@ -272,6 +283,7 @@ typedef struct {
     char* method;       /* method name */
     ASTNode* arguments; /* arguments list */
     int arg_count;
+    int safe_access;    /* parsed with "?.": null receiver yields null */
 } MethodCallExpression;
 
 ASTNode* ast_node_new(NodeType type, Token* token);

@@ -164,9 +164,18 @@ void ast_node_free(ASTNode* node) {
             FunctionLiteral* fn = (FunctionLiteral*)node;
             free_list(fn->parameters);
             ast_node_free(fn->body);
+            free(fn->name);   /* NULL for parse-time anonymous fn */
             if (fn->param_names) {
                 for (int i = 0; i < fn->param_count; i++) free(fn->param_names[i]);
                 free(fn->param_names);
+            }
+            /* param_defaults entries are freed with the owning declaration
+             * (parse-time fn-expressions own their array, so free it here). */
+            if (fn->param_defaults) {
+                for (int i = 0; i < fn->param_count; i++) {
+                    if (fn->param_defaults[i]) ast_node_free(fn->param_defaults[i]);
+                }
+                free(fn->param_defaults);
             }
             break;
         }
@@ -174,9 +183,16 @@ void ast_node_free(ASTNode* node) {
             FuncDeclaration* fd = (FuncDeclaration*)node;
             free(fd->name);
             ast_node_free(fd->body);
+            free(fd->rest_param_name);
             if (fd->param_names) {
                 for (int i = 0; i < fd->param_count; i++) free(fd->param_names[i]);
                 free(fd->param_names);
+            }
+            if (fd->param_defaults) {
+                for (int i = 0; i < fd->param_count; i++) {
+                    if (fd->param_defaults[i]) ast_node_free(fd->param_defaults[i]);
+                }
+                free(fd->param_defaults);
             }
             break;
         }

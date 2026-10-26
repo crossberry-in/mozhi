@@ -308,7 +308,7 @@ static int serialize(StrBuf* sb, Object* obj, int pretty, int depth, int indent,
             sb_put(sb, obj->as.bool_val ? "true" : "false");
             return 1;
         case OBJ_INT:
-            snprintf(tmp, sizeof(tmp), "%d", obj->as.int_val);
+            snprintf(tmp, sizeof(tmp), "%lld", obj->as.int_val);
             sb_put(sb, tmp);
             return 1;
         case OBJ_FLOAT:

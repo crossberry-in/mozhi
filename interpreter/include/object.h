@@ -49,7 +49,7 @@ typedef enum {
 struct Object {
     ObjectType type;
     union {
-        int int_val;
+        long long int_val;   /* 64-bit signed integers (v3.5) */
         double float_val;
         char* string_val;
         int bool_val;
@@ -95,7 +95,7 @@ struct Object {
 };
 
 Object* object_new(ObjectType type);
-Object* object_int_new(int value);
+Object* object_int_new(long long value);
 Object* object_float_new(double value);
 Object* object_string_new(const char* value);
 Object* object_boolean_new(int value);

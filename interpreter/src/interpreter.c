@@ -9,6 +9,7 @@
 #include <math.h>
 #include <ctype.h>
 #include <stdlib.h>
+#include <time.h>
 
 #ifdef _WIN32
     #include <direct.h>
@@ -187,6 +188,9 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             func_def->parameters = NULL;
             func_def->param_names = fn->param_names;
             func_def->param_count = fn->param_count;
+            func_def->param_defaults = fn->param_defaults;
+            func_def->rest_param_name = fn->rest_param_name;
+            func_def->name = strdup(fn->name);
             func_def->body = fn->body;
             Object* func_obj = object_function_new(func_def, interp->env);
             env_set(interp->env, fn->name, func_obj);
@@ -441,13 +445,17 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
 
                     /* If alias-based download failed, try the registry install path */
                     if (!found) {
-                        /* Download registry first */
+                        /* Download registry first. Cache-busting query keeps
+                         * freshly added packages visible through the CDN
+                         * (metadata freshness only — never a bypass of
+                         * package integrity checks). */
                         char reg_dest[600];
                         snprintf(reg_dest, sizeof(reg_dest), "./.mozhi/cache/registry.json");
                         mkdir("./.mozhi/cache", 0755);
                         snprintf(cmd, sizeof(cmd),
-                                 "curl -fsSL --max-time 10 'https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json' -o '%s' 2>/dev/null",
-                                 reg_dest);
+                                 "curl -fsSL --max-time 10 -H 'Cache-Control: no-cache' "
+                                 "'https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json?nocache=%ld' -o '%s' 2>/dev/null",
+                                 (long)time(NULL), reg_dest);
                         system(cmd);
 
                         FILE* rf = fopen(reg_dest, "r");
@@ -761,6 +769,17 @@ static Object* eval_prefix(Interpreter* interp, PrefixExpression* prefix) {
 }
 
 static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
+    /* Null coalescing (??) is lazy: the right-hand expression is evaluated
+     * only when the left-hand value is null. Valid falsy values — false,
+     * 0, "" — are NOT null and are returned as-is. */
+    if (infix->base.token->type == TOKEN_QUERY_QUERY) {
+        Object* l = eval_expression(interp, infix->left);
+        if (l->type == OBJ_ERROR) return l;
+        if (l->type != OBJ_NULL) return l;
+        safe_free(l);
+        return eval_expression(interp, infix->right);
+    }
+
     Object* left = eval_expression(interp, infix->left);
     if (left->type == OBJ_ERROR) return left;
 
@@ -918,20 +937,87 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
                         "Cannot compare numbers with non-numbers");
     }
     
-    double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
-    double r = right->type == OBJ_INT ? right->as.int_val : right->as.float_val;
+    /* Integer fast path: both operands are 64-bit integers, so arithmetic
+     * and comparisons run in exact integer arithmetic (no double detour —
+     * doubles both cost speed and lose precision above 2^53). Operations
+     * that exceed the 64-bit signed range are promoted to floating point
+     * (documented numeric semantics: exact within int64, float beyond). */
+    if (left->type == OBJ_INT && right->type == OBJ_INT) {
+        long long a = left->as.int_val;
+        long long b = right->as.int_val;
+        MZTokenType op = infix->base.token->type;
+        long long s = 0;
+        int overflow = 0;
+        safe_free(left);
+        safe_free(right);
+        switch (op) {
+            case TOKEN_PLUS:
+                overflow = __builtin_add_overflow(a, b, &s);
+                if (overflow) return object_float_new((double)a + (double)b);
+                return object_int_new(s);
+            case TOKEN_MINUS:
+                overflow = __builtin_sub_overflow(a, b, &s);
+                if (overflow) return object_float_new((double)a - (double)b);
+                return object_int_new(s);
+            case TOKEN_ASTERISK:
+                overflow = __builtin_mul_overflow(a, b, &s);
+                if (overflow) return object_float_new((double)a * (double)b);
+                return object_int_new(s);
+            case TOKEN_SLASH:
+                if (b == 0) {
+                    return rt_error(interp, (ASTNode*)infix, "RUNTIME002",
+                                    "Division by zero");
+                }
+                if (a == (-0x7fffffffffffffffLL - 1) && b == -1) {
+                    return object_float_new(-(double)a);  /* INT64_MIN / -1 */
+                }
+                return object_int_new(a / b);
+            case TOKEN_MODULO:
+                if (b == 0) {
+                    return rt_error(interp, (ASTNode*)infix, "RUNTIME002",
+                                    "Division by zero");
+                }
+                if (a == (-0x7fffffffffffffffLL - 1) && b == -1) {
+                    return object_int_new(0);
+                }
+                return object_int_new(a % b);
+            case TOKEN_POWER:
+                /* ** goes through double math (documented); keep the int
+                 * type when the result fits int64. */
+                overflow = __builtin_mul_overflow(a, a, &s); /* cheap sanity */
+                (void)overflow;
+                {
+                    double p = pow((double)a, (double)b);
+                    if (p >= -9.2e18 && p <= 9.2e18) return object_int_new((long long)p);
+                    return object_float_new(p);
+                }
+            case TOKEN_LT: return object_boolean_new(a < b);
+            case TOKEN_GT: return object_boolean_new(a > b);
+            case TOKEN_LTE: return object_boolean_new(a <= b);
+            case TOKEN_GTE: return object_boolean_new(a >= b);
+            case TOKEN_EQ: return object_boolean_new(a == b);
+            case TOKEN_NEQ: return object_boolean_new(a != b);
+            default:
+                /* operands were already released above — error out here */
+                return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
+                                "Unknown operator");
+        }
+    }
+    
+    double l = left->type == OBJ_INT ? (double)left->as.int_val : left->as.float_val;
+    double r = right->type == OBJ_INT ? (double)right->as.int_val : right->as.float_val;
     int is_float = left->type == OBJ_FLOAT || right->type == OBJ_FLOAT;
     
     Object* result;
     switch (infix->base.token->type) {
         case TOKEN_PLUS:
-            result = is_float ? object_float_new(l + r) : object_int_new((int)(l + r));
+            result = is_float ? object_float_new(l + r) : object_int_new((long long)(l + r));
             break;
         case TOKEN_MINUS:
-            result = is_float ? object_float_new(l - r) : object_int_new((int)(l - r));
+            result = is_float ? object_float_new(l - r) : object_int_new((long long)(l - r));
             break;
         case TOKEN_ASTERISK:
-            result = is_float ? object_float_new(l * r) : object_int_new((int)(l * r));
+            result = is_float ? object_float_new(l * r) : object_int_new((long long)(l * r));
             break;
         case TOKEN_SLASH:
             if (r == 0) {
@@ -940,7 +1026,7 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
                 return rt_error(interp, (ASTNode*)infix, "RUNTIME002",
                                 "Division by zero");
             }
-            result = is_float ? object_float_new(l / r) : object_int_new((int)(l / r));
+            result = is_float ? object_float_new(l / r) : object_int_new((long long)(l / r));
             break;
         case TOKEN_MODULO:
             if (r == 0) {
@@ -1007,14 +1093,20 @@ static Object* eval_power(Interpreter* interp, PowerExpression* power) {
                         "Cannot perform power on non-numbers");
     }
     
-    double l = left->type == OBJ_INT ? left->as.int_val : left->as.float_val;
-    double r = right->type == OBJ_INT ? right->as.int_val : right->as.float_val;
+    double l = left->type == OBJ_INT ? (double)left->as.int_val : left->as.float_val;
+    double r = right->type == OBJ_INT ? (double)right->as.int_val : right->as.float_val;
     int is_float = left->type == OBJ_FLOAT || right->type == OBJ_FLOAT;
     
-    Object* result = is_float ? object_float_new(pow(l, r)) : object_int_new((int)pow(l, r));
     safe_free(left);
     safe_free(right);
-    return result;
+    if (is_float) return object_float_new(pow(l, r));
+    {
+        /* ** evaluates through double math (documented); the result keeps
+         * the int type while it fits the 64-bit signed range. */
+        double p = pow(l, r);
+        if (p >= -9.2e18 && p <= 9.2e18) return object_int_new((long long)p);
+        return object_float_new(p);
+    }
 }
 
 static Object* eval_if(Interpreter* interp, IfExpression* if_expr) {
@@ -1267,27 +1359,119 @@ static Object* eval_function(Interpreter* interp, FunctionLiteral* fn) {
 #define MZ_MAX_CALL_DEPTH 8000
 static int g_call_depth = 0;
 
+/* Bind call arguments to a function definition. Every Mozhi call path
+ * (plain calls, class constructors, module-member functions) shares this
+ * arity model:
+ *
+ *   - parameters without a default are REQUIRED;
+ *   - a parameter with a default is filled when its argument is omitted;
+ *     defaults are evaluated once per invocation, in parameter order,
+ *     inside the call environment (so a default may reference earlier
+ *     parameters: fn f(a, b = a * 2));
+ *   - "...rest" (always last) collects surplus arguments into a standard
+ *     Mozhi array; zero surplus arguments is fine;
+ *   - surplus arguments without a rest parameter are an error;
+ *   - omitted arguments are distinct from an explicit null argument.
+ *
+ * Violations produce RUNTIME010 ("wrong number of arguments") with the
+ * function name, expected count, actual count and the call site when
+ * available — a controlled language error, never an out-of-bounds read.
+ *
+ * OWNERSHIP: always consumes `args` (the array shell). On success every
+ * argument reference has been transferred to `call_env` / the rest array.
+ * On error all argument references are released. Returns NULL on success,
+ * or an OBJ_ERROR. */
+static Object* bind_function_args(Interpreter* interp,
+                                  FunctionLiteral* def,
+                                  const char* kind,       /* "function" / "constructor" */
+                                  const char* display_name,
+                                  Object** args, int arg_count,
+                                  ASTNode* callsite,
+                                  Environment* call_env) {
+    int required = 0;
+    for (int i = 0; i < def->param_count; i++) {
+        if (!def->param_defaults || !def->param_defaults[i]) required = i + 1;
+    }
+
+    if (arg_count < required) {
+        for (int i = 0; i < arg_count; i++) object_free(args[i]);
+        free(args);
+        return rt_error(interp, callsite, "RUNTIME010",
+                        "%s '%s' expects %s%d argument%s, got %d",
+                        kind, display_name,
+                        required < def->param_count ? "at least " : "",
+                        required, required == 1 ? "" : "s", arg_count);
+    }
+    if (!def->rest_param_name && arg_count > def->param_count) {
+        for (int i = 0; i < arg_count; i++) object_free(args[i]);
+        free(args);
+        return rt_error(interp, callsite, "RUNTIME010",
+                        "%s '%s' expects at most %d argument%s, got %d",
+                        kind, display_name, def->param_count,
+                        def->param_count == 1 ? "" : "s", arg_count);
+    }
+
+    /* Required positional parameters (transfers each argument reference). */
+    for (int i = 0; i < required; i++) {
+        env_set(call_env, def->param_names[i], args[i]);
+    }
+
+    /* Defaulted parameters: evaluate once per invocation, in order, with
+     * the call environment current so defaults can read earlier params. */
+    for (int i = required; i < def->param_count; i++) {
+        if (i < arg_count) {
+            env_set(call_env, def->param_names[i], args[i]);
+            continue;
+        }
+        Environment* saved_env = interp->env;
+        interp->env = call_env;
+        Object* val = eval_expression(interp, def->param_defaults[i]);
+        interp->env = saved_env;
+        if (val->type == OBJ_ERROR) {
+            for (int j = i; j < arg_count; j++) object_free(args[j]);
+            free(args);
+            return val;
+        }
+        env_set(call_env, def->param_names[i], val);
+    }
+
+    /* Rest parameter: collect surplus arguments into a standard array. */
+    if (def->rest_param_name) {
+        int rest_count = arg_count > def->param_count ? arg_count - def->param_count : 0;
+        Object* rest = object_array_new(rest_count);
+        for (int i = def->param_count; i < arg_count; i++) {
+            ((Object**)rest->as.array.elements)[i - def->param_count] = args[i];
+        }
+        env_set(call_env, def->rest_param_name, rest);
+    }
+    free(args);
+    return NULL;
+}
+
 static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
-                                         Object** args, int arg_count);
+                                         Object** args, int arg_count,
+                                         ASTNode* callsite);
 
 /* Call a function object with a recursion-depth guard. */
 static Object* call_function_object(Interpreter* interp, Object* fn_obj,
-                                    Object** args, int arg_count) {
+                                    Object** args, int arg_count,
+                                    ASTNode* callsite) {
     if (g_call_depth >= MZ_MAX_CALL_DEPTH) {
         for (int i = 0; i < arg_count; i++) safe_free(args[i]);
         free(args);
-        return rt_error(interp, NULL, "RUNTIME006",
+        return rt_error(interp, callsite, "RUNTIME006",
                         "Stack overflow: recursion exceeded %d nested calls",
                         MZ_MAX_CALL_DEPTH);
     }
     g_call_depth++;
-    Object* r = call_function_object_impl(interp, fn_obj, args, arg_count);
+    Object* r = call_function_object_impl(interp, fn_obj, args, arg_count, callsite);
     g_call_depth--;
     return r;
 }
 
 static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
-                                         Object** args, int arg_count) {
+                                         Object** args, int arg_count,
+                                         ASTNode* callsite) {
     Object* result;
     
     if (fn_obj->type == OBJ_BUILTIN) {
@@ -1334,6 +1518,7 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
         
         Object** methods = fn_obj->as.class.methods;
         int method_count = fn_obj->as.class.method_count;
+        int args_consumed = 0;   /* bind_function_args owns args once called */
         
         for (int i = 0; i < method_count; i += 2) {
             char* method_name = methods[i]->as.string_val;
@@ -1344,8 +1529,18 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
                 Environment* init_env = env_new(method->as.function.env);
                 env_set(init_env, "self", instance);
                 
-                for (int j = 0; j < init_fn->param_count && j < arg_count; j++) {
-                    env_set(init_env, init_fn->param_names[j], object_clone(args[j]));
+                /* Constructor arguments go through the shared arity model:
+                 * wrong counts are RUNTIME010, defaults/rest apply. */
+                Object* bind_err = bind_function_args(interp, init_fn, "constructor",
+                                                      fn_obj->as.class.name,
+                                                      args, arg_count, callsite,
+                                                      init_env);
+                args_consumed = 1;
+                if (bind_err) {
+                    env_free(init_env);
+                    object_free(instance);
+                    object_free(fn_obj);
+                    return bind_err;
                 }
                 
                 Environment* old_env = interp->env;
@@ -1359,7 +1554,11 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
         instance->as.instance.methods = methods;
         instance->as.instance.method_count = method_count;
         
-        free(args);
+        if (!args_consumed) {
+            /* No init method ran: release the argument references here. */
+            for (int i = 0; i < arg_count; i++) object_free(args[i]);
+            free(args);
+        }
         object_free(fn_obj);
         return instance;
     }
@@ -1408,16 +1607,16 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
     Environment* fn_env = fn_obj->as.function.env;
     Environment* call_env = env_new(fn_env);
     
-    /* Bind parameters by TRANSFERRING each argument's reference (args are
-     * +1-owned by the caller). Reference types (arrays/maps) are passed by
-     * reference so mutations like push() are visible to the caller. */
-    for (int i = 0; i < fn_def->param_count; i++) {
-        env_set(call_env, fn_def->param_names[i], args[i]);
-    }
-    int bound = fn_def->param_count;
-    /* release unbound extra args */
-    for (int i = bound; i < arg_count; i++) {
-        object_free(args[i]);
+    /* Arity validation + parameter binding (defaults, rest) — shared with
+     * constructors and module-member calls. Wrong argument counts are a
+     * controlled RUNTIME010 error, never an out-of-bounds stack read. */
+    const char* display_name = fn_def->name ? fn_def->name : "anonymous function";
+    Object* bind_err = bind_function_args(interp, fn_def, "function", display_name,
+                                          args, arg_count, callsite, call_env);
+    if (bind_err) {
+        env_free(call_env);
+        object_free(fn_obj);
+        return bind_err;
     }
     
     Environment* old_env = interp->env;
@@ -1456,7 +1655,7 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
 
     env_free(call_env);
     object_free(fn_obj);
-    free(args);
+    /* args shell was consumed by bind_function_args — nothing to free. */
 
     if (is_return) {
         return retval;
@@ -1476,7 +1675,7 @@ Object* interpreter_call_function(struct Interpreter* interp, Object* fn,
         return object_error_new("interpreter_call_function: null function");
     }
     Object* fn_clone = object_clone(fn);
-    return call_function_object(interp, fn_clone, args, argc);
+    return call_function_object(interp, fn_clone, args, argc, NULL);
 }
 
 static Object* eval_call(Interpreter* interp, CallExpression* call) {
@@ -1497,7 +1696,7 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
         arg_expr = arg_expr->next;
     }
     
-    return call_function_object(interp, fn_obj, args, call->arg_count);
+    return call_function_object(interp, fn_obj, args, call->arg_count, (ASTNode*)call);
 }
 
 static Object* eval_array(Interpreter* interp, ArrayLiteral* arr) {
@@ -1906,16 +2105,14 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 }
                 return object_error_new("Undefined variable");
             }
-            /* Arrays and maps are reference types (for push/pop/set mutation):
-             * return the raw object with an extra reference (ref_count++).
-             * Callers own exactly one reference and release it with
-             * object_free; the environment keeps its own. Other types are
-             * cloned. */
-            if (val->type == OBJ_ARRAY || val->type == OBJ_MAP) {
-                val->ref_count++;
-                return val;
-            }
-            return object_clone(val);
+            /* Every value is returned shared: the caller owns exactly one
+             * reference (released with object_free) and the environment
+             * keeps its own. Scalars are immutable in Mozhi (no in-place
+             * numeric/string mutation exists), and arrays/maps were always
+             * shared reference types, so this is observationally identical
+             * to cloning — without the malloc per read. */
+            val->ref_count++;
+            return val;
         }
         
         case NODE_PREFIX:
@@ -1988,7 +2185,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 Object* old = *slot;
                 *slot = value;
                 if (old) object_free(old);
-                return object_clone(value);
+                return object_null_new();
             }
 
             Identifier* ident = (Identifier*)assign->left;
@@ -1996,7 +2193,9 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
              * to the current frame so function locals stay isolated from the
              * caller (and blocks, which share the frame, update in place). */
             env_assign(interp->env, ident->base.token->literal, value);
-            return object_clone(value);
+            /* Statement results are discarded by eval_block — hand back the
+             * null singleton instead of cloning the value. */
+            return object_null_new();
         }
         
         case NODE_COMPOUND_ASSIGN: {
@@ -2018,22 +2217,36 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 Object* result = NULL;
                 MZTokenType op = ca->op;
                 if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
-                    int a = old_val->as.int_val, b = rhs->as.int_val, r = 0;
-                    if (op == TOKEN_PLUS_ASSIGN) r = a + b;
-                    else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
-                    else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
-                    else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
-                    else if (op == TOKEN_MODULO_ASSIGN) r = a % b;
+                    long long a = old_val->as.int_val, b = rhs->as.int_val, r = 0;
+                    int ov = 0;
+                    if (op == TOKEN_PLUS_ASSIGN) {
+                        ov = __builtin_add_overflow(a, b, &r);
+                        if (ov) return object_float_new((double)a + (double)b);
+                    } else if (op == TOKEN_MINUS_ASSIGN) {
+                        ov = __builtin_sub_overflow(a, b, &r);
+                        if (ov) return object_float_new((double)a - (double)b);
+                    } else if (op == TOKEN_ASTERISK_ASSIGN) {
+                        ov = __builtin_mul_overflow(a, b, &r);
+                        if (ov) return object_float_new((double)a * (double)b);
+                    } else if (op == TOKEN_SLASH_ASSIGN) {
+                        if (b == 0) return rt_error(interp, (ASTNode*)ca, "RUNTIME002", "Division by zero");
+                        if (a == (-0x7fffffffffffffffLL - 1) && b == -1) return object_float_new(-(double)a);
+                        r = a / b;
+                    } else if (op == TOKEN_MODULO_ASSIGN) {
+                        if (b == 0) return rt_error(interp, (ASTNode*)ca, "RUNTIME002", "Division by zero");
+                        if (a == (-0x7fffffffffffffffLL - 1) && b == -1) return object_int_new(0);
+                        r = a % b;
+                    }
                     result = object_int_new(r);
                 } else {
-                    double a = (old_val->type == OBJ_INT) ? old_val->as.int_val : old_val->as.float_val;
-                    double b = (rhs->type == OBJ_INT) ? rhs->as.int_val : rhs->as.float_val;
+                    double a = (old_val->type == OBJ_INT) ? (double)old_val->as.int_val : old_val->as.float_val;
+                    double b = (rhs->type == OBJ_INT) ? (double)rhs->as.int_val : rhs->as.float_val;
                     double r = 0;
                     if (op == TOKEN_PLUS_ASSIGN) r = a + b;
                     else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
                     else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
                     else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
-                    else if (op == TOKEN_MODULO_ASSIGN) r = (int)a % (int)b;
+                    else if (op == TOKEN_MODULO_ASSIGN) r = (long long)a % (long long)b;
                     result = object_float_new(r);
                 }
                 safe_free(rhs);
@@ -2060,24 +2273,39 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             Object* result = NULL;
             MZTokenType op = ca->op;
             if (old_val->type == OBJ_INT && rhs->type == OBJ_INT) {
-                int a = old_val->as.int_val;
-                int b = rhs->as.int_val;
-                int r = 0;
-                if (op == TOKEN_PLUS_ASSIGN) r = a + b;
-                else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
-                else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
-                else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
-                else if (op == TOKEN_MODULO_ASSIGN) r = a % b;
+                /* 64-bit compound arithmetic with overflow promotion. */
+                long long a = old_val->as.int_val;
+                long long b = rhs->as.int_val;
+                long long r = 0;
+                int ov = 0;
+                if (op == TOKEN_PLUS_ASSIGN) {
+                    ov = __builtin_add_overflow(a, b, &r);
+                    if (ov) return object_float_new((double)a + (double)b);
+                } else if (op == TOKEN_MINUS_ASSIGN) {
+                    ov = __builtin_sub_overflow(a, b, &r);
+                    if (ov) return object_float_new((double)a - (double)b);
+                } else if (op == TOKEN_ASTERISK_ASSIGN) {
+                    ov = __builtin_mul_overflow(a, b, &r);
+                    if (ov) return object_float_new((double)a * (double)b);
+                } else if (op == TOKEN_SLASH_ASSIGN) {
+                    if (b == 0) return rt_error(interp, (ASTNode*)ca, "RUNTIME002", "Division by zero");
+                    if (a == (-0x7fffffffffffffffLL - 1) && b == -1) return object_float_new(-(double)a);
+                    r = a / b;
+                } else if (op == TOKEN_MODULO_ASSIGN) {
+                    if (b == 0) return rt_error(interp, (ASTNode*)ca, "RUNTIME002", "Division by zero");
+                    if (a == (-0x7fffffffffffffffLL - 1) && b == -1) return object_int_new(0);
+                    r = a % b;
+                }
                 result = object_int_new(r);
             } else {
-                double a = (old_val->type == OBJ_INT) ? old_val->as.int_val : old_val->as.float_val;
-                double b = (rhs->type == OBJ_INT) ? rhs->as.int_val : rhs->as.float_val;
+                double a = (old_val->type == OBJ_INT) ? (double)old_val->as.int_val : old_val->as.float_val;
+                double b = (rhs->type == OBJ_INT) ? (double)rhs->as.int_val : rhs->as.float_val;
                 double r = 0;
                 if (op == TOKEN_PLUS_ASSIGN) r = a + b;
                 else if (op == TOKEN_MINUS_ASSIGN) r = a - b;
                 else if (op == TOKEN_ASTERISK_ASSIGN) r = a * b;
                 else if (op == TOKEN_SLASH_ASSIGN) r = a / b;
-                else if (op == TOKEN_MODULO_ASSIGN) r = (int)a % (int)b;
+                else if (op == TOKEN_MODULO_ASSIGN) r = (long long)a % (long long)b;
                 result = object_float_new(r);
             }
             safe_free(rhs);
@@ -2178,36 +2406,57 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 /* Call through the shared call path so module functions get
                  * the same semantics as every other call: reference-counted
                  * capture environments (closures returned from module fns
-                 * stay valid) and frame-local maps/arrays transferred by
-                 * reference on return (builder APIs work). call_function_object
+                 * stay valid), frame-local maps/arrays transferred by
+                 * reference on return (builder APIs work), the shared arity
+                 * model (RUNTIME010 on wrong counts; defaults/rest), and the
+                 * call-site span for diagnostics. call_function_object
                  * consumes args (+1 each) and fn_obj is cloned internally. */
                 Object* fn_clone = object_clone(fn_obj);  /* call path consumes it */
-                result = call_function_object(interp, fn_clone, args, arg_count);
+                result = call_function_object(interp, fn_clone, args, arg_count, (ASTNode*)mc);
                 /* call_function_object freed args and its elements */
                 return result;
             }
 
+            /* Safe navigation "?.": a null receiver yields null. Ordinary
+             * property-access errors are preserved for other types. */
+            if (mc->safe_access && obj->type == OBJ_NULL) {
+                object_free(obj);
+                return object_null_new();
+            }
+
             /* String methods */
             if (obj->type == OBJ_STRING) {
+                /* Aliases normalize to the canonical implementation so
+                 * behavior (and error messages) stay identical. */
+                const char* method_name = mc->method;
+                if (strcmp(method_name, "to_lower") == 0 ||
+                    strcmp(method_name, "to_lowercase") == 0) {
+                    method_name = "lower";
+                } else if (strcmp(method_name, "to_upper") == 0 ||
+                           strcmp(method_name, "to_uppercase") == 0) {
+                    method_name = "upper";
+                } else if (strcmp(method_name, "length") == 0) {
+                    method_name = "len";
+                }
                 const char* str = obj->as.string_val;
                 int slen = strlen(str);
                 Object* result = NULL;
                 
-                if (strcmp(mc->method, "upper") == 0) {
+                if (strcmp(method_name, "upper") == 0) {
                     char* buf = malloc(slen + 1);
                     for (int i = 0; i < slen; i++) buf[i] = toupper(str[i]);
                     buf[slen] = 0;
                     result = object_string_new(buf);
                     free(buf);
-                } else if (strcmp(mc->method, "lower") == 0) {
+                } else if (strcmp(method_name, "lower") == 0) {
                     char* buf = malloc(slen + 1);
                     for (int i = 0; i < slen; i++) buf[i] = tolower(str[i]);
                     buf[slen] = 0;
                     result = object_string_new(buf);
                     free(buf);
-                } else if (strcmp(mc->method, "len") == 0) {
+                } else if (strcmp(method_name, "len") == 0) {
                     result = object_int_new(slen);
-                } else if (strcmp(mc->method, "trim") == 0) {
+                } else if (strcmp(method_name, "trim") == 0) {
                     int start = 0, end = slen - 1;
                     while (start <= end && isspace(str[start])) start++;
                     while (end >= start && isspace(str[end])) end--;
@@ -2217,13 +2466,13 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     buf[newlen] = 0;
                     result = object_string_new(buf);
                     free(buf);
-                } else if (strcmp(mc->method, "reverse") == 0) {
+                } else if (strcmp(method_name, "reverse") == 0) {
                     char* buf = malloc(slen + 1);
                     for (int i = 0; i < slen; i++) buf[i] = str[slen - 1 - i];
                     buf[slen] = 0;
                     result = object_string_new(buf);
                     free(buf);
-                } else if (strcmp(mc->method, "contains") == 0 && mc->arg_count >= 1) {
+                } else if (strcmp(method_name, "contains") == 0 && mc->arg_count >= 1) {
                     ASTNode* arg = mc->arguments;
                     Object* arg_val = eval_expression(interp, arg);
                     if (arg_val->type == OBJ_STRING) {
@@ -2232,7 +2481,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         result = object_boolean_new(0);
                     }
                     safe_free(arg_val);
-                } else if (strcmp(mc->method, "starts_with") == 0 && mc->arg_count >= 1) {
+                } else if (strcmp(method_name, "starts_with") == 0 && mc->arg_count >= 1) {
                     ASTNode* arg = mc->arguments;
                     Object* arg_val = eval_expression(interp, arg);
                     if (arg_val->type == OBJ_STRING) {
@@ -2242,7 +2491,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         result = object_boolean_new(0);
                     }
                     safe_free(arg_val);
-                } else if (strcmp(mc->method, "ends_with") == 0 && mc->arg_count >= 1) {
+                } else if (strcmp(method_name, "ends_with") == 0 && mc->arg_count >= 1) {
                     ASTNode* arg = mc->arguments;
                     Object* arg_val = eval_expression(interp, arg);
                     if (arg_val->type == OBJ_STRING) {
@@ -2252,7 +2501,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         result = object_boolean_new(0);
                     }
                     safe_free(arg_val);
-                } else if (strcmp(mc->method, "replace") == 0 && mc->arg_count >= 2) {
+                } else if (strcmp(method_name, "replace") == 0 && mc->arg_count >= 2) {
                     ASTNode* arg1 = mc->arguments;
                     Object* old_val = eval_expression(interp, arg1);
                     ASTNode* arg2 = arg1->next;
@@ -2289,7 +2538,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     }
                     safe_free(old_val);
                     safe_free(new_val);
-                } else if (strcmp(mc->method, "split") == 0 && mc->arg_count >= 1) {
+                } else if (strcmp(method_name, "split") == 0 && mc->arg_count >= 1) {
                     ASTNode* arg = mc->arguments;
                     Object* sep_val = eval_expression(interp, arg);
                     if (sep_val->type == OBJ_STRING) {
