@@ -20,12 +20,18 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { readZip, writeZip } = require('./zip');
 const reg = require('./registry');
 const gh = require('./gh');
+const semver = require('./semver');
 
-const MANIFEST = 'package.toml';
+/* mozhi.toml is the canonical manifest name; package.toml remains
+ * accepted for compatibility with packages published before v3.6. */
+const MANIFEST = 'mozhi.toml';
+const MANIFESTS = ['mozhi.toml', 'package.toml'];
 const ORIGIN_FILE = '.mozhi-pkg.json';
+const MAX_DEP_DEPTH = 10;
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -42,15 +48,37 @@ function libsRoot(global_ = true) {
 }
 
 /* Lenient manifest scan — mirrors the interpreter's mz_pkg.c parser:
- * any `key = "value"` line wins regardless of section headers. */
+ * any `key = "value"` line wins regardless of section headers, except
+ * that [dependencies] collects `name = "constraint"` pairs instead.
+ * Returns { name, version, ..., dependencies: {pkg: constraint} }. */
 function parseManifest(text) {
-  const out = {};
-  const re = /^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*=[ \t]*"([^"]*)"/gm;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    if (!(m[1] in out)) out[m[1]] = m[2];
+  const fields = {};
+  const dependencies = {};
+  let section = '';
+  const depKey = /^[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*=[ \t]*"([^"]*)"/;
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    // strip comments, but only # characters outside quoted strings
+    let stripped = '';
+    let inQuote = false;
+    for (const ch of rawLine) {
+      if (ch === '"') inQuote = !inQuote;
+      if (ch === '#' && !inQuote) break;
+      stripped += ch;
+    }
+    const line = stripped.trim();
+    if (!line) continue;
+    const sec = /^\[+\s*([^\]\s]+)\s*\]+$/.exec(line);
+    if (sec) { section = sec[1].toLowerCase(); continue; }
+    const m = depKey.exec(line);
+    if (!m) continue;
+    if (section === 'dependencies') {
+      dependencies[m[1]] = m[2];
+    } else if (!(m[1] in fields)) {
+      fields[m[1]] = m[2];
+    }
   }
-  return out;
+  fields.dependencies = dependencies;
+  return fields;
 }
 
 /* Default entry probing, same order as the interpreter. */
@@ -67,10 +95,11 @@ function resolveEntry(manifest, files, prefix) {
   return null;
 }
 
-/* Locate package.toml inside a zip file map: zip root or a single
+/* Locate a manifest inside a zip file map: zip root or a single
  * top-level directory (git-archive style). Returns prefix ('' or 'dir/'). */
 function findManifestPrefix(files) {
-  if (files.has(MANIFEST)) return '';
+  const has = (p) => MANIFESTS.some((m) => files.has(p + m));
+  if (has('')) return '';
   const tops = new Set();
   for (const name of files.keys()) {
     const slash = name.indexOf('/');
@@ -78,19 +107,28 @@ function findManifestPrefix(files) {
   }
   if (tops.size === 1) {
     const prefix = Array.from(tops)[0] + '/';
-    if (files.has(prefix + MANIFEST)) return prefix;
+    if (has(prefix)) return prefix;
   }
   throw new Error(
-    'package structure invalid: ' + MANIFEST + ' not found at zip root or in a single top-level directory'
+    'package structure invalid: ' + MANIFEST + ' (or package.toml) not found at zip root or in a single top-level directory'
   );
 }
 
-/* Verify a zip's package structure. Returns {manifest, prefix, entry, files}. */
+function readManifestFrom(files, prefix) {
+  for (const m of MANIFESTS) {
+    const f = files.get(prefix + m);
+    if (f !== undefined) return { name: m, text: f.toString('utf8') };
+  }
+  return null;
+}
+
+/* Verify a zip's package structure. Returns {manifestFile, manifest, prefix, entry, files}. */
 function verifyZip(files, expectedName) {
   const prefix = findManifestPrefix(files);
-  const manifest = parseManifest(files.get(prefix + MANIFEST).toString('utf8'));
+  const mf = readManifestFrom(files, prefix);
+  const manifest = parseManifest(mf.text);
   if (!manifest.name) {
-    throw new Error('package structure invalid: ' + MANIFEST + ' has no "name" field');
+    throw new Error('package structure invalid: ' + mf.name + ' has no "name" field');
   }
   if (expectedName && manifest.name !== expectedName) {
     throw new Error(
@@ -105,7 +143,7 @@ function verifyZip(files, expectedName) {
         .filter(Boolean).join(', ') + ')'
     );
   }
-  return { manifest, prefix, entry, files };
+  return { manifestFile: mf.name, manifest, prefix, entry, files };
 }
 
 function writeOrigin(dir, origin) {
@@ -141,19 +179,55 @@ function extractTo(pkg, root, origin) {
 }
 
 /* ------------------------------------------------------------------ */
+/* checksums                                                           */
+/* ------------------------------------------------------------------ */
+
+function sha256hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/* Verify a downloaded zip against an expected sha256. Throws on mismatch. */
+function assertChecksum(buf, expected, what) {
+  if (!expected) return;
+  const actual = sha256hex(buf);
+  if (actual.toLowerCase() !== String(expected).toLowerCase()) {
+    throw new Error(
+      'integrity check failed for ' + what + ': sha256 ' + actual + ' != expected ' + expected +
+      ' — the artifact does not match the published checksum and was NOT installed'
+    );
+  }
+}
+
+/* Look for a checksums-sha256.txt asset in a release and return the
+ * checksum recorded for `assetName`, or null when absent. */
+function findReleaseChecksum(release, assetName) {
+  const assets = (release && release.assets) || [];
+  const cs = assets.find((a) => /^checksums-sha256\.txt$/i.test(a.name));
+  if (!cs) return null;
+  return downloadAsset(cs)
+    .then((buf) => {
+      const line = buf.toString('utf8').split(/\r?\n/)
+        .find((l) => l.trim().endsWith('  ' + assetName) || l.trim().split(/\s+/)[1] === assetName);
+      return line ? line.trim().split(/\s+/)[0] : null;
+    })
+    .catch(() => null);
+}
+
+/* ------------------------------------------------------------------ */
 /* install                                                             */
 /* ------------------------------------------------------------------ */
 
 async function installFromZipBuffer(buf, origin) {
+  assertChecksum(buf, origin.sha256, origin.asset || origin.file || 'package zip');
   const files = readZip(buf);
   const pkg = verifyZip(files, origin.expectedName);
-  const root = pkgRoot(origin.local !== false);
+  const root = pkgRoot(origin.local !== true);
   const dest = extractTo(pkg, root, {
     name: pkg.manifest.name,
     version: pkg.manifest.version || null,
     ...origin,
   });
-  return { manifest: pkg.manifest, dest };
+  return { manifest: pkg.manifest, dest, manifestFile: pkg.manifestFile };
 }
 
 async function installFromGit(repo, tag, opts = {}) {
@@ -176,13 +250,20 @@ async function installFromGit(repo, tag, opts = {}) {
       ' — found: ' + ((release.assets || []).map((a) => a.name).join(', ') || 'none')
     );
   }
-  const buf = await gh.downloadAsset(asset);
   const expected = asset.name.replace(/\.mz\.pkg\.zip$/, '');
+  // integrity: prefer an explicit expected checksum, else the release
+  // checksums-sha256.txt manifest when present
+  let wantSha = opts.sha256 || null;
+  if (!wantSha) {
+    wantSha = await findReleaseChecksum(release, asset.name);
+  }
+  const buf = await gh.downloadAsset(asset);
   const res = await installFromZipBuffer(buf, {
     kind: 'git',
     repo,
     tag: release.tag_name || tag || null,
     asset: asset.name,
+    sha256: wantSha,
     expectedName: opts.strictName ? expected : undefined,
   });
   return { ...res, release, asset };
@@ -206,8 +287,45 @@ function libsLedgerWrite(global_, data) {
 }
 
 async function installFromRegistry(entry, nameSpec, opts = {}) {
+  // Registry v2: per-version dist info with tags + checksums. Resolve the
+  // best version matching opts.constraint (or an exact tag when given).
+  if (entry.versions && typeof entry.versions === 'object') {
+    const available = Object.keys(entry.versions);
+    let chosen = null;
+    if (opts.tag) {
+      chosen = available.find((v) => entry.versions[v].tag === opts.tag) || null;
+      if (!chosen) throw new Error('package "' + entry.name + '" has no version with tag ' + opts.tag + ' (published: ' + available.join(', ') + ')');
+    } else {
+      chosen = semver.bestMatch(available, opts.constraint || '*');
+      if (!chosen) {
+        throw new Error(
+          'no version of "' + entry.name + '" satisfies constraint "' + (opts.constraint || '*') + '"' +
+          ' (published: ' + available.join(', ') + ')'
+        );
+      }
+    }
+    const vinfo = entry.versions[chosen];
+    const dist = vinfo.dist || {};
+    if (entry.repo) {
+      const res = await installFromGit(entry.repo, vinfo.tag || null, { local: opts.local, sha256: dist.sha256 || null });
+      return { ...res, resolvedVersion: chosen };
+    }
+    if (dist.url) {
+      const r = await fetch(dist.url, { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('download failed (HTTP ' + r.status + '): ' + dist.url);
+      const buf = Buffer.from(await r.arrayBuffer());
+      const res = await installFromZipBuffer(buf, {
+        kind: 'registry', name: entry.name, version: chosen, asset: dist.asset || dist.url,
+        sha256: dist.sha256 || null, local: opts.local,
+        expectedName: entry.name,
+      });
+      return { ...res, resolvedVersion: chosen };
+    }
+    throw new Error('registry entry "' + entry.name + '" version ' + chosen + ' has no usable dist (repo or dist.url)');
+  }
+  // v1 fallback: entry-level repo or legacy single-file lib
   if (entry.repo) {
-    return installFromGit(entry.repo, opts.tag, { strictName: false });
+    return installFromGit(entry.repo, opts.tag, { local: opts.local, strictName: false });
   }
   // Legacy single-file library hosted in the mozhi-doc repo
   const src = entry.source || entry.install;
@@ -235,22 +353,24 @@ async function installFromRegistry(entry, nameSpec, opts = {}) {
   };
 }
 
-async function installFromLocalZip(file) {
+async function installFromLocalZip(file, opts = {}) {
   const buf = fs.readFileSync(file);
   const res = await installFromZipBuffer(buf, {
     kind: 'local-zip',
     file: path.resolve(file),
+    local: !!opts.local,
     expectedName: undefined,
   });
   return res;
 }
 
-async function installFromLocalDir(dir) {
+async function installFromLocalDir(dir, opts = {}) {
   const abs = path.resolve(dir);
-  const manifestPath = path.join(abs, MANIFEST);
-  if (!fs.existsSync(manifestPath)) {
-    throw new Error('not a package directory (missing ' + MANIFEST + '): ' + abs);
+  const mfName = MANIFESTS.find((m) => fs.existsSync(path.join(abs, m)));
+  if (!mfName) {
+    throw new Error('not a package directory (missing ' + MANIFEST + ' or package.toml): ' + abs);
   }
+  const manifestPath = path.join(abs, mfName);
   const manifest = parseManifest(fs.readFileSync(manifestPath, 'utf8'));
   if (!manifest.name) throw new Error(MANIFEST + ' has no "name" field');
   const files = new Map();
@@ -265,9 +385,9 @@ async function installFromLocalDir(dir) {
   walk(abs, '');
   const pkg = verifyZip(files, undefined);
   if (!pkg) throw new Error('package verification failed');
-  const root = pkgRoot(true);
-  const dest = extractTo({ ...pkg, prefix: '' }, root, { kind: 'local-dir', file: abs });
-  return { manifest, dest };
+  const root = pkgRoot(opts.local !== true);
+  const dest = extractTo({ ...pkg, prefix: '' }, root, { kind: 'local-dir', file: abs, local: !!opts.local });
+  return { manifest, dest, manifestFile: pkg.manifestFile };
 }
 
 /* Install a spec string. Returns a result object; throws on failure. */
@@ -277,17 +397,18 @@ async function install(spec, opts = {}) {
 
   // local zip file
   if (/\.mz\.pkg\.zip$/.test(spec) || (fs.existsSync(spec) && fs.statSync(spec).isFile() && spec.endsWith('.zip'))) {
-    return installFromLocalZip(spec);
+    return finishInstall(await installFromLocalZip(spec, { local }), { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen });
   }
   // local directory
   if (fs.existsSync(spec) && fs.statSync(spec).isDirectory()) {
-    return installFromLocalDir(spec);
+    return finishInstall(await installFromLocalDir(spec, { local }), { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen });
   }
   // @user/repo[@tag]
   if (spec.startsWith('@')) {
     const m = spec.match(/^@([^/@]+)\/([^/@]+)(?:@(.+))?$/);
     if (!m) throw new Error('invalid Git package spec: ' + spec + ' (expected @user/repo or @user/repo@tag)');
-    return installFromGit(m[1] + '/' + m[2], m[3] || null, { local });
+    const res = await installFromGit(m[1] + '/' + m[2], m[3] || null, { local });
+    return finishInstall(res, { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen });
   }
   // registry name[@tag]
   const nm = spec.match(/^([^@]+)(?:@(.+))?$/);
@@ -303,8 +424,38 @@ async function install(spec, opts = {}) {
       '  search the registry:        mz search ' + name
     );
   }
-  const res = await installFromRegistry(entry, name, { local, tag });
-  return { ...res, registrySource: source };
+  const res = await installFromRegistry(entry, name, { local, tag, constraint: opts.constraint });
+  return finishInstall(res, { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen, registrySource: source });
+}
+
+/* Install the [dependencies] declared by a freshly installed package.
+ * Cycles and depth are bounded; already-installed versions that satisfy
+ * the constraint are left alone. */
+async function finishInstall(res, ctx) {
+  const deps = (res.manifest && res.manifest.dependencies) || {};
+  const names = Object.keys(deps);
+  if (!names.length || ctx.noDeps || ctx.depth >= MAX_DEP_DEPTH) {
+    if (ctx.depth >= MAX_DEP_DEPTH && names.length) {
+      process.stderr.write('mz: warning: dependency chain deeper than ' + MAX_DEP_DEPTH + ' — remaining deps not installed\n');
+    }
+    return res;
+  }
+  const installed = [];
+  for (const depName of names) {
+    const constraint = deps[depName];
+    const have = listInstalled().find((p) => p.name === depName);
+    if (have && have.version && semver.satisfies(have.version, constraint)) {
+      installed.push({ name: depName, version: have.version, skipped: true });
+      continue;
+    }
+    const sub = await install(depName, {
+      local: ctx.local, constraint, noDeps: false,
+      depth: ctx.depth + 1,
+      seen: ctx.seen,
+    });
+    installed.push({ name: depName, version: sub.manifest ? sub.manifest.version : null, skipped: false });
+  }
+  return { ...res, dependencies: installed };
 }
 
 /* ------------------------------------------------------------------ */
@@ -394,6 +545,61 @@ function listInstalled() {
 }
 
 /* ------------------------------------------------------------------ */
+/* update                                                              */
+/* ------------------------------------------------------------------ */
+
+/* Re-resolve and reinstall registry packages. `name` updates one package;
+ * with no name, every installed package whose origin came from the
+ * registry (or a git repo) is updated to the newest satisfying release. */
+async function update(name, opts = {}) {
+  const rows = listInstalled().filter((r) => r.source !== 'libs (single-file)');
+  const targets = name ? rows.filter((r) => r.name === name) : rows;
+  if (name && !targets.length) {
+    throw new Error('package "' + name + '" is not installed — nothing to update');
+  }
+  const results = [];
+  for (const t of targets) {
+    const res = await install(t.name, { local: !!opts.local, noDeps: true, depth: MAX_DEP_DEPTH });
+    const newVer = res.manifest ? res.manifest.version : null;
+    results.push({ name: t.name, from: t.version, to: newVer, changed: newVer !== t.version });
+  }
+  return results;
+}
+
+/* ------------------------------------------------------------------ */
+/* info                                                                */
+/* ------------------------------------------------------------------ */
+
+/* Details about an installed package: manifest fields, origin, deps. */
+function info(name, opts = {}) {
+  const rows = listInstalled();
+  const row = rows.find((r) => r.name === name);
+  if (!row) return null;
+  const dir = row.path;
+  const origin = readOrigin(dir) || {};
+  let manifest = null;
+  let manifestFile = null;
+  for (const m of MANIFESTS) {
+    const p = path.join(dir, m);
+    if (fs.existsSync(p)) {
+      manifestFile = m;
+      manifest = parseManifest(fs.readFileSync(p, 'utf8'));
+      break;
+    }
+  }
+  return {
+    name: row.name,
+    version: row.version || (manifest && manifest.version) || null,
+    path: dir,
+    source: row.source,
+    origin,
+    manifestFile,
+    manifest,
+    installedAt: origin.installed_at || null,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* author-side: pkg check / pkg zip                                    */
 /* ------------------------------------------------------------------ */
 
@@ -412,7 +618,7 @@ function checkDir(dir) {
   };
   walk(abs, '');
   const pkg = verifyZip(files, undefined);
-  return { manifest: { ...pkg.manifest, entry: pkg.entry }, fileMap: files, files: files.size, abs };
+  return { manifest: { ...pkg.manifest, entry: pkg.entry }, fileMap: files, files: files.size, abs, manifestFile: pkg.manifestFile };
 }
 
 /* Build <name>.mz.pkg.zip from a package directory. Returns output path. */
@@ -423,11 +629,11 @@ function zipDir(dir, outPath) {
   const buf = writeZip(files);
   const out = path.resolve(outPath || path.join(process.cwd(), info.manifest.name + '.mz.pkg.zip'));
   fs.writeFileSync(out, buf);
-  return { out, name: info.manifest.name, version: info.manifest.version, count: info.files };
+  return { out, name: info.manifest.name, version: info.manifest.version, count: info.files, sha256: sha256hex(buf) };
 }
 
 module.exports = {
-  install, uninstall, listInstalled, checkDir, zipDir,
+  install, uninstall, listInstalled, update, info, checkDir, zipDir,
   parseManifest, verifyZip, findManifestPrefix, resolveEntry,
-  pkgRoot, libsRoot, MANIFEST, ORIGIN_FILE,
+  pkgRoot, libsRoot, MANIFEST, MANIFESTS, ORIGIN_FILE, sha256hex,
 };

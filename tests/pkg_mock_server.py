@@ -40,6 +40,63 @@ class Handler(BaseHTTPRequestHandler):
     def _fixture(self, sub):
         return os.path.join(FIXTURE, sub)
 
+    def do_POST(self):
+        """Publish-side endpoints: release creation + asset upload.
+        State is recorded under <fixture>/published/ so tests can assert
+        on exactly what a publish produced."""
+        path = self.path.split("?")[0]
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+
+        # POST /gh/repos/<o>/<r>/releases  -> create release
+        parts = path.strip("/").split("/")
+        if len(parts) == 5 and parts[:2] == ["gh", "repos"] and parts[4] == "releases":
+            owner, repo = parts[2], parts[3]
+            pubdir = self._fixture(os.path.join("published", f"{owner}__{repo}"))
+            os.makedirs(pubdir, exist_ok=True)
+            try:
+                meta = json.loads(body or b"{}")
+            except Exception:
+                meta = {}
+            tag = meta.get("tag_name", "unknown")
+            release = {
+                "tag_name": tag,
+                "name": meta.get("name", tag),
+                "html_url": f"http://127.0.0.1:{PORT}/gh/repos/{owner}/{repo}/releases/{tag}",
+                # GitHub-style upload template: gh.js strips {?name,label} and appends ?name=<file>
+                "upload_url": f"http://127.0.0.1:{PORT}/gh/repos/{owner}/{repo}/releases/{tag}/assets{{?name,label}}",
+                "assets": [],
+            }
+            with open(os.path.join(pubdir, "release.json"), "w") as f:
+                json.dump({"meta": meta, "release": release}, f, indent=2)
+            return self._send(201, json.dumps(release), "application/json")
+
+        # POST /gh/repos/<o>/<r>/releases/<tag>/assets?name=<file> -> upload
+        if len(parts) == 7 and parts[:2] == ["gh", "repos"] and parts[4] == "releases" and parts[6] == "assets":
+            owner, repo, tag = parts[2], parts[3], parts[5]
+            name = self.path.split("name=")[1].split("&")[0]
+            pubdir = self._fixture(os.path.join("published", f"{owner}__{repo}"))
+            os.makedirs(pubdir, exist_ok=True)
+            with open(os.path.join(pubdir, name), "wb") as f:
+                f.write(body)
+            # keep the release.json asset list in sync
+            rj = os.path.join(pubdir, "release.json")
+            if os.path.exists(rj):
+                with open(rj) as f:
+                    state = json.load(f)
+                state["release"]["assets"].append({
+                    "name": name, "size": len(body),
+                    "browser_download_url": f"http://127.0.0.1:{PORT}/assets/published__{owner}__{repo}__{name}",
+                })
+                with open(rj, "w") as f:
+                    json.dump(state, f, indent=2)
+            url = f"http://127.0.0.1:{PORT}/assets/published__{owner}__{repo}__{name}"
+            return self._send(201, json.dumps({
+                "name": name, "size": len(body), "browser_download_url": url,
+            }), "application/json")
+
+        return self._send(404, "not found", "text/plain")
+
     def do_GET(self):
         path = self.path.split("?")[0]
 
@@ -68,14 +125,35 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(p):
                     with open(p, "rb") as f:
                         return self._send(200, f.read(), "application/json")
+                # fall back to what a publish actually produced on this mock
+                pub = self._fixture(os.path.join("published", f"{owner}__{repo}", "release.json"))
+                if os.path.exists(pub):
+                    with open(pub) as f:
+                        state = json.load(f)
+                    if state["release"].get("tag_name") == tag:
+                        return self._send(200, json.dumps(state["release"]), "application/json")
                 return self._send(404, '{"message": "Not Found"}', "application/json")
             return self._send(404, '{"message": "Not Found"}', "application/json")
 
         if path.startswith("/assets/"):
-            p = self._fixture(os.path.join("assets", path[len("/assets/"):]))
+            fname = path[len("/assets/"):]
+            p = self._fixture(os.path.join("assets", fname))
             if os.path.exists(p):
                 with open(p, "rb") as f:
                     return self._send(200, f.read(), "application/zip")
+            # published uploads use the published__<owner>__<repo>__<name> form
+            if fname.startswith("published__"):
+                rest = fname[len("published__"):]
+                chunks = rest.split("__", 1)
+                if len(chunks) == 2:
+                    owner, rest2 = chunks
+                    nameparts = rest2.split("__", 1)
+                    if len(nameparts) == 2:
+                        repo, name = nameparts
+                        pub = self._fixture(os.path.join("published", f"{owner}__{repo}", name))
+                        if os.path.exists(pub):
+                            with open(pub, "rb") as f:
+                                return self._send(200, f.read(), "application/zip")
             return self._send(404, "no asset", "text/plain")
 
         if path.startswith("/libs/"):

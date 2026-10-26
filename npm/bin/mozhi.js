@@ -16,8 +16,8 @@
  * natively by this launcher (lib/) without starting the interpreter —
  * see `mz help pkg`.
  *
- * Bundled official release binaries (v3.3.0 line, static builds with
- * SQLite vendored):
+ * Bundled official release binaries (v3.6.0 line, static builds with
+ * SQLite and the RFC 6234 SHA sources vendored):
  *   bin/mozhi-linux-x86_64
  *   bin/mozhi-linux-arm64
  *
@@ -74,7 +74,7 @@ if (argv.length && PKG_COMMANDS.has(argv[0])) {
 
   if (!fs.existsSync(bin)) {
     console.error('[mozhi] No bundled interpreter for ' + process.platform + '-' + process.arch + '.');
-    console.error('[mozhi] This package ships official v3.3.0 binaries for:');
+    console.error('[mozhi] This package ships official v3.6.0 binaries for:');
     console.error('[mozhi]   linux-x86_64, linux-arm64 (fully static — works on glibc, Alpine, Termux)');
     console.error('[mozhi] For macOS, Windows and other platforms use the installer:');
     console.error('[mozhi]   curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash');

@@ -106,4 +106,59 @@ async function downloadAsset(asset) {
   return buf;
 }
 
-module.exports = { apiBase, latestRelease, releaseByTag, pickAsset, downloadAsset, validRepo };
+/* ---------------- publish-side helpers (author actions) ---------------- */
+
+function publishToken() {
+  return process.env.GITHUB_TOKEN || process.env.MOZHI_GH_TOKEN || null;
+}
+
+/* Create a release. Returns the release JSON (includes upload_url). */
+async function createRelease(repo, tag, title, body) {
+  if (!validRepo(repo)) throw new Error('invalid repository: ' + repo);
+  const token = publishToken();
+  if (!token) {
+    throw new Error('publishing requires a GitHub token — set GITHUB_TOKEN (repo scope: contents:write)');
+  }
+  const res = await fetch(apiBase() + '/repos/' + repo + '/releases', {
+    method: 'POST',
+    signal: AbortSignal.timeout(20000),
+    headers: {
+      'user-agent': UA,
+      accept: 'application/vnd.github+json',
+      authorization: 'Bearer ' + token,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ tag_name: tag, name: title || tag, body: body || '', draft: false, prerelease: false }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('release creation failed (HTTP ' + res.status + '): ' + detail.slice(0, 300));
+  }
+  return res.json();
+}
+
+/* Upload one asset to a release upload_url. Returns the asset JSON. */
+async function uploadAsset(release, filename, buf, contentType = 'application/zip') {
+  const token = publishToken();
+  if (!token) throw new Error('publishing requires GITHUB_TOKEN');
+  const base = (release && release.upload_url || '').replace(/\{\?name,label\}$/, '');
+  if (!base) throw new Error('release has no upload_url');
+  const res = await fetch(base + '?name=' + encodeURIComponent(filename), {
+    method: 'POST',
+    signal: AbortSignal.timeout(60000),
+    headers: {
+      'user-agent': UA,
+      authorization: 'Bearer ' + token,
+      'content-type': contentType,
+      'content-length': String(buf.length),
+    },
+    body: buf,
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('asset upload failed (HTTP ' + res.status + '): ' + detail.slice(0, 300));
+  }
+  return res.json();
+}
+
+module.exports = { apiBase, latestRelease, releaseByTag, pickAsset, downloadAsset, validRepo, createRelease, uploadAsset, publishToken };

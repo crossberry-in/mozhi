@@ -120,12 +120,16 @@ static int entry_path_ok(const char* entry) {
 }
 
 /* Fill a MzPkgInfo for the package directory `pkg_dir`. Returns 1 when a
- * usable manifest + entry file exist. */
+ * usable manifest + entry file exist. Both mozhi.toml (canonical since
+ * v3.6) and package.toml (legacy) are accepted. */
 static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
     char manifest_path[1024];
-    snprintf(manifest_path, sizeof(manifest_path), "%s/package.toml", pkg_dir);
-
+    snprintf(manifest_path, sizeof(manifest_path), "%s/mozhi.toml", pkg_dir);
     char* text = read_text_file(manifest_path, 64 * 1024);
+    if (!text) {
+        snprintf(manifest_path, sizeof(manifest_path), "%s/package.toml", pkg_dir);
+        text = read_text_file(manifest_path, 64 * 1024);
+    }
     if (!text) return 0;
 
     memset(out, 0, sizeof(*out));

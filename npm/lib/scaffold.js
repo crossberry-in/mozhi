@@ -34,14 +34,14 @@ jobs:
       - name: Read package metadata
         id: meta
         run: |
-          NAME=$(sed -n 's/^name[[:space:]]*=[[:space:]]*"\\([^"]*\\)".*/\\1/p' package.toml | head -1)
-          VERSION=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\\([^"]*\\)".*/\\1/p' package.toml | head -1)
+          NAME=$(sed -n 's/^name[[:space:]]*=[[:space:]]*"\\([^"]*\\)".*/\\1/p' mozhi.toml | head -1)
+          VERSION=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\\([^"]*\\)".*/\\1/p' mozhi.toml | head -1)
           if [ -z "$NAME" ] || [ -z "$VERSION" ]; then
-            echo "package.toml must define name and version" >&2
+            echo "mozhi.toml must define name and version" >&2
             exit 1
           fi
           if [ "\${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
-            echo "tag \${GITHUB_REF_NAME} does not match package.toml version $VERSION" >&2
+            echo "tag \${GITHUB_REF_NAME} does not match mozhi.toml version $VERSION" >&2
             exit 1
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
@@ -49,7 +49,7 @@ jobs:
 
       - name: Verify package structure
         run: |
-          test -f package.toml
+          test -f mozhi.toml
           test -f src/mod.mz
           echo "package structure OK: \${{ steps.meta.outputs.name }} v\${{ steps.meta.outputs.version }}"
 
@@ -84,18 +84,26 @@ function scaffold(name, dir) {
   }
   const year = new Date().getFullYear();
   const files = new Map([
-    ['package.toml', `# ${name} — Mozhi package manifest
+    ['mozhi.toml', `# ${name} — Mozhi package manifest
 [package]
 name = "${name}"
 version = "0.1.0"
 description = "TODO: one-line description of ${name}"
 license = "MIT"
 category = "general"
-edition = "2024"
 
 [module]
 # The file the interpreter loads for 'import ${name}'.
 entry = "src/mod.mz"
+
+# Declare dependencies on registry packages here; 'mz install'
+# resolves them recursively (semver ranges: "1.2.3", ">=1.0.0 <2.0.0",
+# "^1.2.3", "~1.2.3", "*").
+[dependencies]
+
+[test]
+# directory 'mz pkg test' scans for *.test.mz files
+tests = "tests"
 `],
     ['src/mod.mz', `# ${name} v0.1.0 — entry module
 #
@@ -117,7 +125,7 @@ import ${name}
 echo(${name}.hello("Mozhi"))
 echo("version: " + ${name}.version())
 `],
-    ['tests/' + name + '.test.mz', `# Run with:  mozhi test
+    ['tests/' + name + '.test.mz', `# Run with:  mz pkg test
 import ${name} from "../src/mod.mz"
 
 assert_eq(${name}.hello("x"), "hello, x!")
@@ -148,13 +156,14 @@ echo(${name}.hello("Mozhi"))
 mozhi test              # run tests/
 mozhi run examples/demo.mz
 mz pkg check            # verify package structure
-mz pkg zip              # build ${name}.mz.pkg.zip locally
+mz pkg test             # run tests/
+mz pkg build            # build ${name}.mz.pkg.zip locally
 \`\`\`
 
 ## Release
 
 \`\`\`bash
-# 1. set the version in package.toml
+# 1. set the version in mozhi.toml
 # 2. commit and tag — GitHub Actions builds the release zip automatically
 git commit -am "release 0.1.0"
 git tag v0.1.0

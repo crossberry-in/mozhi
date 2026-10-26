@@ -8,9 +8,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const pkgman = require('./pkgman');
 const scaffold = require('./scaffold');
 const reg = require('./registry');
+const publish = require('./publish');
 
 function out(msg) { process.stdout.write(msg + '\n'); }
 function err(msg) { process.stderr.write(msg + '\n'); }
@@ -22,7 +24,7 @@ function pad(s, n) {
 
 function usage() {
   out('usage:');
-  out('  mz install <name>              install a package from the Mozhi registry');
+  out('  mz install <name>              install a package from the Mozhi registry (resolves dependencies)');
   out('  mz install <name>@<tag>        install a specific release tag');
   out('  mz install @user/repo          install from any Git repo release');
   out('  mz install @user/repo@tag      install a specific repo release tag');
@@ -31,14 +33,26 @@ function usage() {
   out('  mz uninstall <name>            remove an installed package');
   out('  mz list                        list installed packages');
   out('  mz search [query]              search the package registry');
-  out('  mz pkg new <name>              scaffold a new package (with release workflow)');
+  out('  mz pkg init [name|dir]         scaffold a new package (with release workflow)');
   out('  mz pkg check [dir]             verify a package directory structure');
-  out('  mz pkg zip [dir]               build <name>.mz.pkg.zip from a package dir');
+  out('  mz pkg build [dir]             build <name>.mz.pkg.zip from a package dir');
+  out('  mz pkg test [dir]              run the package test suite (tests/)');
+  out('  mz pkg info [dir|name]         show manifest, origin and dependency info');
+  out('  mz pkg install <spec>          same as mz install');
+  out('  mz pkg search [query]          same as mz search');
+  out('  mz pkg update [name]           update installed packages to the newest release');
+  out('  mz pkg remove <name>           same as mz uninstall');
+  out('  mz pkg publish [dir]           release the package (GitHub release + checksums)');
+  out('  mz pkg new <name>              same as mz pkg init <name>');
+  out('  mz pkg zip [dir]               same as mz pkg build');
   out('');
   out('options:');
   out('  --local                        install into ./.mozhi/pkg instead of ~/.mozhi/pkg');
+  out('  --no-deps                      skip installing declared dependencies');
+  out('  --dry-run                      (publish) validate and report without releasing');
+  out('  --allow-dirty                  (publish) release even with uncommitted changes');
   out('');
-  out('package layout: package.toml + src/mod.mz; releases carry <name>.mz.pkg.zip');
+  out('package layout: mozhi.toml (or legacy package.toml) + src/mod.mz; releases carry <name>.mz.pkg.zip');
   out('registry: ' + reg.DEFAULT_REGISTRY_URL);
 }
 
@@ -97,29 +111,167 @@ async function cmdSearch(args) {
   out('registry packages (' + (q ? 'matching "' + q + '"' : 'all') + ') — source: ' + source);
   out('');
   for (const p of hits) {
+    const versions = p.versions ? Object.keys(p.versions).length + ' version(s)' : 'v' + (p.version || '?');
     const dist = p.repo ? p.repo : 'mozhi-doc libs';
-    out('  ' + pad(p.name, 20) + pad('v' + (p.version || '?'), 10) + pad(dist, 34));
+    out('  ' + pad(p.name, 20) + pad(versions, 16) + pad(dist, 34));
     if (p.description) out('  ' + pad('', 20) + p.description);
   }
   if (!hits.length) out('  (no matches)');
   return 0;
 }
 
+/* Locate the interpreter binary for mz pkg test: the launcher env var
+ * wins, then PATH, then the bundled bin/ copy. */
+function findMozhiBinary() {
+  if (process.env.MOZHI_BIN) return process.env.MOZHI_BIN;
+  const fromPath = spawnSync('sh', ['-c', 'command -v mozhi || command -v mz'], { encoding: 'utf8' });
+  if (fromPath.status === 0 && fromPath.stdout.trim()) return fromPath.stdout.trim();
+  const arch = process.arch === 'x64' ? 'x86_64' : process.arch;
+  const bundled = path.join(__dirname, '..', 'bin', 'mozhi-' + process.platform + '-' + arch);
+  if (fs.existsSync(bundled)) return bundled;
+  return null;
+}
+
+function cmdPkgTest(args) {
+  const dir = path.resolve(args[0] || '.');
+  const mf = pkgman.MANIFESTS.map((m) => path.join(dir, m)).find((p) => fs.existsSync(p));
+  if (!mf) {
+    err('mz pkg test: no mozhi.toml/package.toml in ' + dir);
+    return 1;
+  }
+  const manifest = pkgman.parseManifest(fs.readFileSync(mf, 'utf8'));
+  const testsDir = path.join(dir, (manifest.test_dir || 'tests'));
+  if (!fs.existsSync(testsDir)) {
+    out('no tests/ directory — nothing to run');
+    return 0;
+  }
+  const files = fs.readdirSync(testsDir).filter((f) => /\.test\.mz$/.test(f)).sort();
+  if (!files.length) {
+    out('no *.test.mz files in ' + testsDir + ' — nothing to run');
+    return 0;
+  }
+  const bin = findMozhiBinary();
+  if (!bin) {
+    err('mz pkg test: cannot find a mozhi interpreter (set MOZHI_BIN or install @crossberryweb/mozhi)');
+    return 1;
+  }
+  // Import path: test files import the package entry via relative path,
+  // mirroring the scaffold layout (import <name> from "../src/mod.mz").
+  let failed = 0;
+  for (const f of files) {
+    process.stdout.write('  ' + f + ' ');
+    const r = spawnSync(bin, ['run', path.join(testsDir, f)], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    if (r.status === 0) {
+      out('PASS');
+    } else {
+      failed++;
+      out('FAIL');
+      if (r.stdout) process.stdout.write(r.stdout + '\n');
+      if (r.stderr) process.stderr.write(r.stderr + '\n');
+    }
+  }
+  out('');
+  out((files.length - failed) + ' passed, ' + failed + ' failed');
+  return failed ? 1 : 0;
+}
+
+function cmdPkgInfo(args) {
+  const target = args[0] || '.';
+  // 1. as a directory
+  const abs = path.resolve(target);
+  if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+    const mf = pkgman.MANIFESTS.map((m) => path.join(abs, m)).find((p) => fs.existsSync(p));
+    if (mf) {
+      const manifest = pkgman.parseManifest(fs.readFileSync(mf, 'utf8'));
+      out(pad('name', 14) + (manifest.name || '-'));
+      out(pad('version', 14) + (manifest.version || '-'));
+      out(pad('description', 14) + (manifest.description || '-'));
+      out(pad('license', 14) + (manifest.license || '-'));
+      out(pad('entry', 14) + (manifest.entry || '-'));
+      out(pad('manifest', 14) + path.basename(mf));
+      const deps = manifest.dependencies || {};
+      const names = Object.keys(deps);
+      out(pad('dependencies', 14) + (names.length ? names.map((n) => n + ' ' + (deps[n] || '*')).join(', ') : '(none)'));
+      return 0;
+    }
+  }
+  // 2. as an installed package name
+  const info = pkgman.info(target);
+  if (!info) {
+    err('mz pkg info: "' + target + '" is neither a package directory nor an installed package');
+    return 1;
+  }
+  out(pad('name', 14) + info.name);
+  out(pad('version', 14) + (info.version || '-'));
+  out(pad('installed at', 14) + info.path);
+  out(pad('source', 14) + info.source);
+  if (info.installedAt) out(pad('installed on', 14) + info.installedAt);
+  if (info.manifest) {
+    out(pad('manifest', 14) + (info.manifestFile || '-'));
+    const deps = info.manifest.dependencies || {};
+    const names = Object.keys(deps);
+    out(pad('dependencies', 14) + (names.length ? names.map((n) => n + ' ' + (deps[n] || '*')).join(', ') : '(none)'));
+    if (info.manifest.description) out(pad('description', 14) + info.manifest.description);
+  }
+  return 0;
+}
+
+async function cmdPkgUpdate(args, opts) {
+  const name = args[0] || null;
+  out('updating ' + (name || 'all installed packages') + ' ...');
+  const results = await pkgman.update(name, opts);
+  let changed = 0;
+  for (const r of results) {
+    if (r.changed) {
+      changed++;
+      out('  updated: ' + r.name + ' ' + (r.from || '?') + ' -> ' + (r.to || '?'));
+    } else {
+      out('  current: ' + r.name + ' ' + (r.to || '?'));
+    }
+  }
+  out(changed + ' updated, ' + (results.length - changed) + ' already current');
+  return 0;
+}
+
+async function cmdPkgPublish(args, opts) {
+  const dir = args[0] || '.';
+  const res = await publish.publishDir(dir, { dryRun: !!opts.dryRun, allowDirty: !!opts.allowDirty });
+  if (res.dryRun) {
+    out('dry run — package is publishable:');
+    out('  repo:      ' + res.repo);
+    out('  tag:       ' + res.tag);
+    out('  artifact:  ' + res.zipName + ' (' + res.size + ' bytes, ' + res.files + ' files)');
+    out('  sha256:    ' + res.sha256);
+    out('  run without --dry-run to create the GitHub release');
+    return 0;
+  }
+  out('published ' + res.manifest.name + ' v' + res.manifest.version + ':');
+  out('  release:   ' + (res.releaseUrl || res.repo + ' tag ' + res.tag));
+  out('  artifact:  ' + res.zipName + ' (' + res.size + ' bytes)');
+  out('  sha256:    ' + res.sha256);
+  out('  verified:  re-downloaded and checksum-matched');
+  out('');
+  out('to list it in the public registry, open a PR adding this entry to mozhi-registry.json:');
+  out(JSON.stringify(res.registryEntry, null, 2));
+  return 0;
+}
+
 function cmdPkg(args) {
   const sub = args[0] || 'help';
-  if (sub === 'new') {
+  if (sub === 'new' || sub === 'init') {
     const name = args[1];
-    if (!name) { err("mz: 'pkg new' needs a package name — usage: mz pkg new <name> [dir]"); return 1; }
+    if (!name) { err("mz: 'pkg " + sub + "' needs a package name — usage: mz pkg " + sub + " <name> [dir]"); return 1; }
     const res = scaffold.scaffold(name, args[2]);
     out('created package ' + name + ' in ' + res.root + ' (' + res.files + ' files)');
     out('');
     out('  next steps:');
     out('    cd ' + name);
-    out('    mozhi test                  # run the sample test');
+    out('    mz pkg test                 # run the sample test');
     out('    mz pkg check                # verify structure');
     out('    git init && git add -A && git commit -m "initial import"');
     out('    git remote add origin git@github.com:<you>/' + name + '.git && git push -u origin main');
     out('    git tag v0.1.0 && git push origin v0.1.0   # auto-release workflow builds the zip');
+    out('    or release directly:  GITHUB_TOKEN=... mz pkg publish');
     out('');
     out('  others install it with: mz install @<you>/' + name);
     return 0;
@@ -128,28 +280,43 @@ function cmdPkg(args) {
     const info = pkgman.checkDir(args[1] || '.');
     out('package structure OK: ' + info.manifest.name +
         (info.manifest.version ? ' v' + info.manifest.version : '') +
-        ' — entry: ' + info.manifest.entry + ' (' + info.files + ' files)');
+        ' — entry: ' + info.manifest.entry + ' (' + info.files + ' files, manifest: ' + info.manifestFile + ')');
     if (!info.manifest.version) {
-      err('mz: warning: package.toml has no version field');
+      err('mz: warning: manifest has no version field');
+    }
+    const depNames = Object.keys(info.manifest.dependencies || {});
+    if (depNames.length) {
+      out('dependencies: ' + depNames.map((n) => n + ' ' + info.manifest.dependencies[n]).join(', '));
     }
     return 0;
   }
-  if (sub === 'zip') {
+  if (sub === 'zip' || sub === 'build') {
     const res = pkgman.zipDir(args[1] || '.');
     out('built ' + res.out + ' (' + res.name + (res.version ? ' v' + res.version : '') + ', ' + res.count + ' files)');
-    out('attach it to a GitHub release, or let the release workflow do it on tag push.');
+    out('sha256: ' + res.sha256);
+    out('attach it to a GitHub release, let the release workflow do it on tag push, or run: mz pkg publish');
     return 0;
   }
-  usage();
-  return sub === 'help' || sub === '--help' ? 0 : 1;
+  if (sub === 'test') {
+    return cmdPkgTest(args.slice(1));
+  }
+  if (sub === 'info') {
+    return cmdPkgInfo(args.slice(1));
+  }
+  return null; // handled by async router (install/search/update/remove/publish)
 }
 
 /* Entry point. Returns process exit code. */
 async function run(argv) {
   const cmd = argv[0];
   const args = argv.slice(1);
-  const opts = { local: args.includes('--local') };
-  const rest = args.filter((a) => a !== '--local');
+  const opts = {
+    local: args.includes('--local'),
+    noDeps: args.includes('--no-deps'),
+    dryRun: args.includes('--dry-run'),
+    allowDirty: args.includes('--allow-dirty'),
+  };
+  const rest = args.filter((a) => !['--local', '--no-deps', '--dry-run', '--allow-dirty'].includes(a));
 
   try {
     switch (cmd) {
@@ -165,8 +332,18 @@ async function run(argv) {
       case 'search':
         return await cmdSearch(rest);
       case 'pkg':
-      case 'package':
-        return cmdPkg(rest);
+      case 'package': {
+        const sync = cmdPkg(rest);
+        if (sync !== null) return sync;
+        const sub = rest[0];
+        if (sub === 'install') return await cmdInstall(rest.slice(1), opts);
+        if (sub === 'search') return await cmdSearch(rest.slice(1));
+        if (sub === 'update') return await cmdPkgUpdate(rest.slice(1), opts);
+        if (sub === 'remove') return await cmdUninstall(rest.slice(1), opts);
+        if (sub === 'publish') return await cmdPkgPublish(rest.slice(1), opts);
+        usage();
+        return sub === 'help' || sub === '--help' ? 0 : 1;
+      }
       case 'help':
       case '--help':
       case '-h':
