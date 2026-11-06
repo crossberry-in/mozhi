@@ -1,0 +1,29 @@
+# Counter — a Mozhi app.
+#
+# Lifecycle (the same shape as Kotlin -> APK on Android):
+#   mz app build     ->  dist/counter-app-<version>.pkg   release package
+#   mz app install   ->  ~/.mozhi/apps/in.crossberry.counter/          launcher entry
+#   mz app home      ->  launcher home screen
+#   mz app open      ->  opens the app in its full window
+#   mozhi dev        ->  develop locally with live reload
+#
+# [project] is the standard Mozhi project config (mozhi build / dev / serve
+# all work in this directory). [app] is the app-platform identity: it is
+# what the launcher shows and what `mz app install` registers.
+
+[project]
+name = "counter-app"
+version = "0.1.0"
+entry = "main.mz"
+description = "Counter — a Mozhi app"
+
+[app]
+id = "in.crossberry.counter"             # reverse-DNS id, unique on the device
+icon = "public/icon.png"  # launcher logo (PNG)
+window = "full"           # the app opens in its own full window
+kind = "web"              # web = served UI (browser window today; the same
+                          # .pkg drives the native launcher on NoxOS v0.4)
+
+[server]
+host = "127.0.0.1"
+port = 8431

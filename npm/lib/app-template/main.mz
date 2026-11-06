@@ -1,0 +1,33 @@
+# {{label}} — app entry.
+#
+# The UI is served by Mozhi's native web platform: the window you get from
+# `mz app open` renders views/index.html with data produced by this module.
+# Pure logic lives in src/logic.mz — imported as a relative project module
+# (`import logic` brings its functions into scope) — so it can be
+# unit-tested without starting the server.
+
+import web
+import logic
+
+let app = web.create()
+
+app.static("public")
+app.views("views")
+
+app.get("/", fn(req, res) {
+    return res.render("index.html", {
+        label: "{{label}}",
+        version: "0.1.0",
+        count: value()
+    })
+})
+
+app.post("/api/tap", fn(req, res) {
+    return res.json({ count: tap() })
+})
+
+app.post("/api/reset", fn(req, res) {
+    return res.json({ count: reset() })
+})
+
+app.listen("127.0.0.1", {{port}})

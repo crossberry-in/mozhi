@@ -52,7 +52,7 @@ if (nodeMajor < 22) {
 
 /* ---------------- package manager commands (no interpreter) --------- */
 
-const PKG_COMMANDS = new Set(['install', 'add', 'uninstall', 'remove', 'list', 'ls', 'search', 'pkg', 'package']);
+const PKG_COMMANDS = new Set(['install', 'add', 'uninstall', 'remove', 'list', 'ls', 'search', 'pkg', 'package', 'app', 'apps']);
 
 const argv = process.argv.slice(2);
 

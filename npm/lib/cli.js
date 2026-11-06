@@ -13,9 +13,14 @@ const pkgman = require('./pkgman');
 const scaffold = require('./scaffold');
 const reg = require('./registry');
 const publish = require('./publish');
+const appman = require('./appman');
 
-function out(msg) { process.stdout.write(msg + '\n'); }
-function err(msg) { process.stderr.write(msg + '\n'); }
+function out(msg) {
+  try { process.stdout.write(msg + '\n'); } catch { /* closed pipe (e.g. `| head`) */ }
+}
+function err(msg) {
+  try { process.stderr.write(msg + '\n'); } catch { /* closed pipe */ }
+}
 
 function pad(s, n) {
   s = String(s == null ? '' : s);
@@ -45,6 +50,16 @@ function usage() {
   out('  mz pkg publish [dir]           release the package (GitHub release + checksums)');
   out('  mz pkg new <name>              same as mz pkg init <name>');
   out('  mz pkg zip [dir]               same as mz pkg build');
+  out('');
+  out('apps (the app platform — like Kotlin -> APK, but for .mz):');
+  out('  mz app new <name>              scaffold an app project (id, icon, window)');
+  out('  mz app check [dir]             verify app structure (manifest, entry, icon)');
+  out('  mz app build [dir]             verify + bundle + dist/<name>-<version>.pkg');
+  out('  mz app install <file.pkg|dir>  install into the launcher (~/.mozhi/apps/<id>/)');
+  out('  mz app list                    list installed apps');
+  out('  mz app open <id|dir>           start the app and open its full window');
+  out('  mz app home                    launcher home screen (pick an app to open)');
+  out('  mz app uninstall <id>          remove an installed app');
   out('');
   out('options:');
   out('  --local                        install into ./.mozhi/pkg instead of ~/.mozhi/pkg');
@@ -306,6 +321,107 @@ function cmdPkg(args) {
   return null; // handled by async router (install/search/update/remove/publish)
 }
 
+/* -------- mz app ... -------- */
+
+function cmdAppSync(args, opts) {
+  const sub = args[0] || 'help';
+  if (sub === 'new') {
+    const rest2 = args.slice(1);
+    const flagVals = { '--id': undefined, '--label': undefined, '--port': undefined };
+    const positionals = [];
+    for (let i = 0; i < rest2.length; i++) {
+      if (rest2[i] in flagVals) {
+        flagVals[rest2[i]] = rest2[i + 1];
+        i++;
+      } else {
+        positionals.push(rest2[i]);
+      }
+    }
+    const name = positionals[0];
+    const dir = positionals[1];
+    if (!name) { err("mz: 'app new' needs a name — usage: mz app new <name> [dir] [--id in.you.name] [--label 'My App']"); return 1; }
+    const res = appman.scaffoldApp(name, dir, {
+      id: flagVals['--id'],
+      label: flagVals['--label'],
+      port: flagVals['--port'] ? parseInt(flagVals['--port'], 10) : undefined,
+    });
+    out('created app ' + res.vars.label + ' (' + res.vars.id + ') in ' + res.root + ' (' + res.files + ' files)');
+    out('');
+    out('  next steps:');
+    out('    cd ' + (path.relative(process.cwd(), res.root) || res.root));
+    out('    mozhi dev                    # develop with live reload');
+    out('    mozhi test                   # unit tests');
+    out('    mz app build                 # release: dist/<name>-<version>.pkg');
+    out('    mz app install dist/<name>-<version>.pkg');
+    out('    mz app open ' + res.vars.id + '            # opens the full app window');
+    out('    mz app home                  # launcher home screen');
+    return 0;
+  }
+  if (sub === 'check') {
+    const app = appman.checkAppDir(args[1] || '.');
+    out('app structure OK: ' + app.label + ' (' + app.fields.id + ') v' + app.version +
+        ' — entry: ' + app.entry + ', icon: ' + app.iconRel + ', window: ' + app.mode + '/' + app.kind);
+    return 0;
+  }
+  if (sub === 'build') {
+    const res = appman.buildApp(args[1] || '.');
+    out('built ' + res.out);
+    out('  app:     ' + res.label + ' (' + res.id + ') v' + res.version);
+    out('  files:   ' + res.count + '  size: ' + res.bytes + ' bytes');
+    out('  sha256:  ' + res.sha256);
+    out('install it with: mz app install ' + res.out);
+    return 0;
+  }
+  if (sub === 'install') {
+    if (!args[1]) { err("mz: 'app install' needs a .pkg file or app directory"); return 1; }
+    const res = appman.installApp(args[1], opts);
+    out('installed ' + res.meta.label + ' v' + res.meta.version + ' (' + res.meta.id + ')');
+    out('  location: ' + res.dest);
+    out('  launcher: ready — open with `mz app open ' + res.meta.id + '` or pick it in `mz app home`');
+    return 0;
+  }
+  if (sub === 'list' || sub === 'ls') {
+    const rows = appman.listApps(opts);
+    if (!rows.length) {
+      out('no apps installed — try: mz app new my-app');
+      return 0;
+    }
+    out(pad('ID', 26) + pad('NAME', 18) + pad('VERSION', 10) + pad('WINDOW', 12) + 'PATH');
+    for (const r of rows) {
+      out(pad(trunc(r.id, 25), 26) + pad(trunc(r.label, 17), 18) + pad(r.version, 10) +
+          pad(r.window + '/' + r.kind, 12) + r.path);
+    }
+    return 0;
+  }
+  if (sub === 'uninstall' || sub === 'remove') {
+    if (!args[1]) { err("mz: 'app uninstall' needs an app id (see mz app list)"); return 1; }
+    const removed = appman.uninstallApp(args[1], opts);
+    out('removed: ' + removed);
+    return 0;
+  }
+  return null;
+}
+
+async function cmdApp(args, opts) {
+  const sync = cmdAppSync(args, opts);
+  if (sync !== null) return sync;
+  const sub = args[0] || 'help';
+  if (sub === 'open') {
+    if (!args[1]) { err("mz: 'app open' needs an app id or app directory (see mz app list)"); return 1; }
+    return await appman.openApp(args[1], { noOpen: !!opts.noOpen });
+  }
+  if (sub === 'home') {
+    return await appman.home({ noPrompt: opts.noPrompt, local: opts.local });
+  }
+  appUsage();
+  return sub === 'help' || sub === '--help' ? 0 : 1;
+}
+
+function appUsage() {
+  out('usage: mz app <new|check|build|install|list|open|home|uninstall>');
+  out('  each command: mz app help   ·  docs: docs/APPS.md in the Mozhi repo');
+}
+
 /* Entry point. Returns process exit code. */
 async function run(argv) {
   const cmd = argv[0];
@@ -315,8 +431,10 @@ async function run(argv) {
     noDeps: args.includes('--no-deps'),
     dryRun: args.includes('--dry-run'),
     allowDirty: args.includes('--allow-dirty'),
+    noPrompt: args.includes('--no-prompt') || !process.stdout.isTTY,
+    noOpen: args.includes('--no-open'),
   };
-  const rest = args.filter((a) => !['--local', '--no-deps', '--dry-run', '--allow-dirty'].includes(a));
+  const rest = args.filter((a) => !['--local', '--no-deps', '--dry-run', '--allow-dirty', '--no-prompt'].includes(a));
 
   try {
     switch (cmd) {
@@ -331,6 +449,9 @@ async function run(argv) {
         return cmdList();
       case 'search':
         return await cmdSearch(rest);
+      case 'app':
+      case 'apps':
+        return await cmdApp(rest, opts);
       case 'pkg':
       case 'package': {
         const sync = cmdPkg(rest);

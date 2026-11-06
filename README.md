@@ -57,6 +57,39 @@ See **docs/WEB_GUIDE.md** for the full guide, **examples/mozhi-web/** for a
 working app, and **docs/CLI.md** for `mozhi new / dev / serve / test / fmt /
 lint / build`.
 
+## Apps — .mz → .pkg → launcher → full window (v3.8)
+
+Mozhi apps use the same shape as Android's architecture, with Mozhi's own
+parts: write app code in **`.mz`**, build a **`.pkg`** release, **install**
+it — the launcher shows the app's **logo and name**, and clicking it opens
+the app in a **full window**.
+
+| Android | Mozhi |
+| --- | --- |
+| Kotlin (`.kt`) | `.mz` |
+| `AndroidManifest.xml` | `[app]` section in `mozhi.toml` |
+| Gradle → APK | `mz app build` → `<name>-<version>.pkg` |
+| `adb install` | `mz app install` |
+| launcher icon + label | `mz app home` (tiles with monogram + name) |
+| tap icon → full-screen Activity | `mz app open` → full app window |
+
+```sh
+mz app new counter --id in.crossberry.counter --label Counter
+mz app build counter                            # → dist/counter-0.1.0.pkg
+mz app install counter/dist/counter-0.1.0.pkg   # → ~/.mozhi/apps/<id>/
+mz app open in.crossberry.counter               # full app window
+mz app home                                     # launcher home screen
+```
+
+A working example lives in **examples/counter-app/** (tap counter with its
+own logo). Full guide, `.pkg` format and honest scope: **docs/APPS.md**.
+
+> Scope note: the `.pkg` is Mozhi's app package (a zip with manifest,
+> sources and SHA-256 manifest) — not an Android APK, and it does not
+> install on Android. Today the full window is the app's own web UI opened
+> in a browser window; the same `.pkg` is what the NoxOS v0.4 device
+> launcher is planned to install natively.
+
 ## Building the interpreter
 
 ```bash

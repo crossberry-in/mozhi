@@ -55,6 +55,25 @@ mz pkg new mytool
 
 Full guide: https://crossberry-in.github.io/mozhi-doc/packages.html
 
+## Apps (v3.8.0)
+
+The launcher also implements the **app platform** — write app code in
+`.mz`, build a `.pkg` release, install it, open it in a full window
+(like Kotlin → APK, with Mozhi's own tools):
+
+```bash
+mz app new counter --id in.crossberry.counter --label Counter
+mz app build counter                            # → dist/counter-0.1.0.pkg
+mz app install counter/dist/counter-0.1.0.pkg   # → ~/.mozhi/apps/<id>/
+mz app list                                     # launcher entries
+mz app open in.crossberry.counter               # full app window
+mz app home                                     # launcher home screen
+mz app uninstall in.crossberry.counter
+```
+
+Full guide: **docs/APPS.md** in the repository (honest scope included:
+the window is the app's own web UI today; the `.pkg` is not an APK).
+
 ## What you get (v3.3.0)
 
 - **Precise error diagnostics**: every error carries a stable code

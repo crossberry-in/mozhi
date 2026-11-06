@@ -4,6 +4,65 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.8.0] — 2026-11-06 — App platform: .mz → .pkg → launcher → full window
+
+#### `mz app` — the app lifecycle (launcher-side, npm distribution)
+- **`mz app new <name>`** scaffolds an app project: `mozhi.toml` with an
+  `[app]` identity section (reverse-DNS `id`, launcher `icon`,
+  `window = full`, `kind = web|terminal`), `main.mz` entry, `src/logic.mz`
+  pure-logic module (relative package import), `views/index.html`
+  full-window UI, `public/` assets incl. a generated launcher icon, and a
+  passing `tests/app.test.mz`.
+- **`mz app build`** verifies the project with the interpreter's own
+  `mozhi build` (parses the entry, resolves every import) and assembles
+  `dist/<name>-<version>.pkg` — a zip with manifest, entry, `src/`,
+  `views/`, `public/` (incl. the icon) and a per-file SHA-256
+  `MANIFEST.txt`.
+- **`mz app install`** installs from a `.pkg` or an app directory into
+  `~/.mozhi/apps/<id>/` (or `./.mozhi/apps/` with `--local`), writing a
+  `.mozhi-app.json` origin record. Installs verify every file against the
+  `MANIFEST.txt` checksums and reject corrupt archives; re-installing the
+  same id upgrades in place.
+- **`mz app list`** prints the installed-apps table; **`mz app uninstall`**
+  removes an entry.
+- **`mz app open`** starts the app with the interpreter, waits until it
+  really listens on its `[server] port` (up to 15 s), then opens it as a
+  full app window in the default browser; `--no-open` serves headless
+  (the mode the tests use over HTTP). `kind = "terminal"` apps run in the
+  terminal instead.
+- **`mz app home`** renders the launcher home screen — one colored tile
+  per app (monogram, name, version) plus a numbered registry; typing a
+  number opens that app. `--no-prompt` for non-TTY use.
+
+#### Apps are Mozhi projects
+- An app is a standard `mozhi.toml` project extended with `[app]`; all
+  existing commands (`mozhi dev/serve/test/build/fmt/lint`) work unchanged
+  in an app directory. Manifest values may be quoted or bare (the app
+  parser tolerates both; `server.port` stays a bare int for `mozhi dev`).
+- Working example: `examples/counter-app/` — a tap counter with its own
+  launcher logo, unit-tested logic, and the full-window dark UI.
+
+#### Fixes
+- `.github/workflows/interpreter-tests.yml`: push trigger had a corrupted
+  branch filter (`branches: ain]`) — push events on `main` never started
+  CI. Now `branches: [main]`.
+- Launcher: `out()`/`err()` tolerate closed pipes (`mz app list | head`
+  no longer crashes with EPIPE).
+
+#### Tests
+- `tests/app_test.sh` — 22 offline checks covering scaffold → check →
+  unit test → build → install (pkg + directory + corrupt rejection) →
+  list → open (window HTML, tap endpoint mutating state, icon served as
+  PNG) → home screen → uninstall. Wired into `make -C interpreter test`.
+
+#### Honest scope
+- The full window is today a browser window rendering the app's own web
+  UI; state and identity live in the `.mz` app. The `.pkg` is Mozhi's app
+  package — not an Android APK, and it does not install on Android. The
+  same format is planned for the NoxOS v0.4 native launcher.
+
+---
+
 ## [3.7.0] — 2026-10-26 — Runtime stability, networking & performance
 
 > Note on versioning: this release was developed in parallel with 3.5.0 and

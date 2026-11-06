@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{ label }}</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="app">
+  <header class="titlebar">
+    <img class="logo" src="/icon.png" alt="app logo">
+    <div class="titles">
+      <h1>{{ label }}</h1>
+      <span class="version">v{{ version }}</span>
+    </div>
+  </header>
+  <section class="stage">
+    <div class="count" id="count">{{ count }}</div>
+    <div class="hint">taps</div>
+    <button class="tap" id="tap" type="button">Tap me</button>
+    <button class="ghost" id="reset" type="button">Reset</button>
+    <p class="note">.mz &rarr; build &rarr; .pkg &rarr; install &rarr; full window</p>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

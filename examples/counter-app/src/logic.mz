@@ -1,0 +1,22 @@
+# Pure app logic for Counter — no I/O, no server.
+#
+# Imported by main.mz as a relative project module (`import logic`,
+# resolved from src/). Keeping logic here — instead of inside route
+# handlers — means tests can import the same module directly:
+# see tests/app.test.mz.
+
+let state = { count: 0 }
+
+fn tap() {
+    state.count = state.count + 1
+    return state.count
+}
+
+fn reset() {
+    state.count = 0
+    return state.count
+}
+
+fn value() {
+    return state.count
+}

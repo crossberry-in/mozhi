@@ -1,0 +1,13 @@
+# Counter unit tests — run with:  mozhi test
+#
+# Imports the pure logic module directly (relative package import), so
+# no server is started during testing.
+
+import l from "../src/logic.mz"
+
+assert_eq(l.value(), 0, "starts at zero")
+assert_eq(l.tap(), 1, "first tap returns 1")
+assert_eq(l.tap(), 2, "second tap returns 2")
+assert_eq(l.value(), 2, "value matches taps")
+assert_eq(l.reset(), 0, "reset returns to zero")
+assert_eq(l.value(), 0, "value is zero after reset")

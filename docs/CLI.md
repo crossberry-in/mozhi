@@ -56,6 +56,27 @@ every import (native modules count as resolved). Emits `dist/<name>.mz`
 — a single-file bundle with local imports inlined (import lines for bundled
 modules are stripped; native imports stay). Fails on unresolved imports.
 
+### mz app ... (app platform, launcher-side)
+
+Handled natively by the npm launcher (no interpreter start). The full
+lifecycle — `.mz` sources -> `.pkg` release -> install -> launcher -> full
+window — is documented in **docs/APPS.md**.
+
+```
+mz app new <name> [dir]        scaffold an app project (--id, --label, --port)
+mz app check [dir]             validate manifest, entry, icon, window config
+mz app build [dir]             verify (mozhi build) + assemble dist/<name>-<version>.pkg
+mz app install <pkg|dir>       install into ~/.mozhi/apps/<id>/ (--local for ./.mozhi/apps)
+mz app list                    table of installed apps (id, name, version, window)
+mz app open <id|dir>           start the app and open its full window (--no-open for headless)
+mz app home                    launcher home screen; type a number to open that app
+mz app uninstall <id>          remove an installed app
+```
+
+`.pkg` integrity: installs verify every file against the package's
+`MANIFEST.txt` SHA-256 entries and reject corrupt archives. Re-installing
+the same app id upgrades it in place. Tests: `tests/app_test.sh`.
+
 ### mozhi version / mozhi help
 
 ## Global options
