@@ -15,7 +15,7 @@ set -euo pipefail
 # Configuration
 MOZHI_SRC="/home/user/mozhi-src"
 DOC_REPO="crossberry-in/mozhi-doc"
-GITHUB_TOKEN="${GITHUB_TOKEN:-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}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 TAG="${1:-v2.7.0}"
 PUSH="${PUSH:-yes}"
 
@@ -215,6 +215,11 @@ if [ "$LOCAL_ONLY" -eq 1 ]; then
     info "Local-only mode — skipping push"
     info "Artifacts are in: $BUILD_DIR/release-assets/"
     exit 0
+fi
+
+if [ -z "$GITHUB_TOKEN" ]; then
+    err "GITHUB_TOKEN is required for publishing. Export it securely; do not hardcode it."
+    exit 1
 fi
 
 info "=== Step 6: Pushing to doc repo release ($DOC_REPO) ==="
