@@ -20,7 +20,7 @@ on:
 env:
   DOC_REPO: crossberry-in/mozhi-doc
   PKGS_MZ_REPO: crosslink369/pkgs-mz
-  PKGS_MZ_TOKEN: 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
+  PKGS_MZ_TOKEN: ${{ secrets.PKGS_MZ_TOKEN }}
 
 jobs:
   # ============================================================
