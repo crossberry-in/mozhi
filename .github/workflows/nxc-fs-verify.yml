@@ -2,6 +2,7 @@ name: Verify nxc filesystem package
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
