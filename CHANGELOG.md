@@ -4,6 +4,44 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.9.0] — Unreleased — Registry interoperability and numeric native builds
+
+### Added
+- NxMirror fallback for `mz install` and explicit `nx:<name>[@version]`
+  installs, archive/module checksum verification, restricted gzip-tar
+  extraction, and recursive resolver dependencies.
+- Manifest-based imports from `nx_modules/`, nearest-ancestor and sibling
+  dependency discovery, and custom install destinations through `MZ_LIB`.
+- `[build] mode = "interpreter" | "native"`, project-relative `output`, and
+  boolean `release`; native builds use a Rust front end and host C compiler
+  to emit real machine-code executables. `mz run` can select project mode.
+- Optional package `binary` artifacts, explicit author-side
+  `mz pkg build/publish --native`, and execute-bit restoration on install.
+  Source remains necessary for imports; executables are not modules.
+- Offline resolver, native compiler/build lifecycle, installer and package
+  tests, documentation, and a numeric native CLI example.
+
+### Fixed
+- Manifest field scanning and default entry probes; package entry/manifest
+  symlinks cannot escape package roots.
+- Rust AST/code-generator mismatches and an overflowing bytecode loop bound
+  that prevented compiling `mozhi-fast`.
+- npm assembly now includes nested app templates/assets, requires matching
+  package/release versions, and fails closed on missing/mismatched remote
+  checksums. A local-build asset mode supports packaging the current source.
+- Interpreter/npm versions align at 3.9.0.
+
+### Scope and release status
+- Native builds currently support a numeric scalar subset using C `double`;
+  imports, dynamic collections, closures and full interpreter integer
+  semantics are not supported. No fixed 0.002 ms runtime is promised.
+- The Rust compiler and host C compiler are separate build-time requirements;
+  the npm package does not bundle them. Linux interpreter artifacts do not
+  include OpenSSL in this package build.
+- Prepared for npm publication; not yet published. Never commit npm tokens.
+
+---
+
 ## [3.8.0] — 2026-11-06 — App platform: .mz → .pkg → launcher → full window
 
 #### `mz app` — the app lifecycle (launcher-side, npm distribution)
