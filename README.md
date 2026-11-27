@@ -6,7 +6,6 @@
 
 Mozhi language · CLI · web platform · packages · apps
 
-[![Version: 3.8.0](https://img.shields.io/badge/Version-3.8.0-green.svg)](CHANGELOG.md)
 
 </div>
 
