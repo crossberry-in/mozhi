@@ -1,0 +1,15 @@
+# Use a distinct package name: "fs" is the built-in filesystem module.
+import fs
+
+fn roundtrip(path, content) {
+    fs.write(path, content)
+    return fs.read(path)
+}
+
+fn exists(path) {
+    return fs.exists(path)
+}
+
+fn remove(path) {
+    return fs.remove(path)
+}

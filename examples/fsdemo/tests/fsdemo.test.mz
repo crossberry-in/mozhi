@@ -1,0 +1,5 @@
+import helper from "../src/mod.mz"
+assert_eq(helper.roundtrip("fsdemo-test.txt", "hello filesystem"), "hello filesystem")
+assert_eq(helper.exists("fsdemo-test.txt"), true)
+assert_eq(helper.remove("fsdemo-test.txt"), true)
+assert_eq(helper.exists("fsdemo-test.txt"), false)
