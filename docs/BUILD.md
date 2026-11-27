@@ -47,7 +47,7 @@ Install the native build tools once:
 Install the `mozhi-fast` build utility and make it available on `PATH`, or set `MOZHI_FAST_BIN` to its location.
 ```
 
-A compatible C compiler is also required for native builds. These tools are build-time requirements, not requirements for running the resulting executable. On Linux, normal system libraries may still be required. Build separate artifacts for each supported OS/architecture/ABI.
+The native build toolchain is required only when creating executables, not when running them. On Linux, normal system libraries may still be required. Build separate artifacts for each supported OS/architecture/ABI.
 
 Advanced build commands:
 
