@@ -57,8 +57,7 @@ modules are stripped; native imports stay). Fails on unresolved imports.
 
 `[build] mode = "native"` selects the native executable build mode;
 `output = "dist/release/app"` sets the executable location and `release =
-true/false` selects optimization/debug settings. Requires `mozhi-fast` on
-PATH (or `MOZHI_FAST_BIN`) and a C compiler. `mz run` with no file runs the
+true/false` selects optimization/debug settings. Requires the supported native build tools. `mz run` with no file runs the
 configured project mode; explicit `.mz` execution stays interpreted.
 Native mode currently supports a numeric subset and rejects imports and
 dynamic features. See **[Project builds and native releases](BUILD.md)** for
