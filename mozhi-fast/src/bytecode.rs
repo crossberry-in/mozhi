@@ -323,7 +323,7 @@ fn derive_key(password: &str) -> Vec<u8> {
         key[idx] = key[idx].wrapping_add(b.wrapping_mul(37));
     }
     // Additional rounds
-    for round in 0..256u8 {
+    for round in 0..=255u8 {
         for i in 0..32 {
             key[i] = key[i].wrapping_add(key[(i + 1) % 32].wrapping_mul(round.wrapping_add(1)));
         }

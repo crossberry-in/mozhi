@@ -45,6 +45,7 @@ impl Parser {
     fn parse_stmt(&mut self) -> PResult<Stmt> {
         let t = self.cur().clone();
         match t {
+            Tok::Let => { self.advance(); let name = self.expect_ident()?; self.expect(Tok::Assign)?; let e = self.parse_expr()?; Ok(Stmt::Let(name, e)) }
             Tok::Const => { self.advance(); let name = self.expect_ident()?; self.expect(Tok::Assign)?; let e = self.parse_expr()?; Ok(Stmt::Const(name, e)) }
             Tok::Return => { self.advance(); if *self.cur() == Tok::Eof || *self.cur() == Tok::RBrace || *self.cur() == Tok::Semicolon {
                 Ok(Stmt::Return(Expr::Null))

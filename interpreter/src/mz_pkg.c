@@ -2,6 +2,7 @@
  * mz_pkg.c — installed-package resolution for `import` (see mz_pkg.h).
  */
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "mz_pkg.h"
 
 #include <stdio.h>
@@ -59,7 +60,7 @@ static char* manifest_get(const char* text, const char* key) {
         while (line_start > text && *(line_start - 1) != '\n') line_start--;
         const char* q = line_start;
         while (*q == ' ' || *q == '\t') q++;
-        if (q == p || (*q == '#')) { p += klen; continue; }
+        if (q != p || (*q == '#')) { p += klen; continue; }
         if (strncmp(q, key, klen) != 0) { p += klen; continue; }
         const char* eq = q + klen;
         while (*eq == ' ' || *eq == '\t') eq++;
@@ -119,16 +120,38 @@ static int entry_path_ok(const char* entry) {
     return ok;
 }
 
+/* Lexical validation alone does not stop a symlink entry from escaping
+ * the installed package. Check canonical boundaries before reading code
+ * or manifests. Package roots themselves may be symlinks. */
+static int package_file_ok(const char* root, const char* file) {
+    char* real_root = realpath(root, NULL);
+    char* real_file = realpath(file, NULL);
+    int ok = 0;
+    if (real_root && real_file) {
+        size_t n = strlen(real_root);
+        ok = strncmp(real_file, real_root, n) == 0 &&
+             (real_root[n - 1] == '/' || real_file[n] == '/') &&
+             is_regular_file(real_file);
+    }
+    free(real_root);
+    free(real_file);
+    return ok;
+}
+
 /* Fill a MzPkgInfo for the package directory `pkg_dir`. Returns 1 when a
  * usable manifest + entry file exist. Both mozhi.toml (canonical since
  * v3.6) and package.toml (legacy) are accepted. */
 static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
-    char manifest_path[1024];
+    /* Import evaluation uses a 1024-byte path buffer; reserve entry space. */
+    if (strlen(pkg_dir) > 760) return 0;
+    char manifest_path[2048];
     snprintf(manifest_path, sizeof(manifest_path), "%s/mozhi.toml", pkg_dir);
-    char* text = read_text_file(manifest_path, 64 * 1024);
+    char* text = package_file_ok(pkg_dir, manifest_path)
+        ? read_text_file(manifest_path, 64 * 1024) : NULL;
     if (!text) {
         snprintf(manifest_path, sizeof(manifest_path), "%s/package.toml", pkg_dir);
-        text = read_text_file(manifest_path, 64 * 1024);
+        text = package_file_ok(pkg_dir, manifest_path)
+            ? read_text_file(manifest_path, 64 * 1024) : NULL;
     }
     if (!text) return 0;
 
@@ -146,23 +169,22 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
         have_entry = 1;
     }
     if (!have_entry) {
-        static const char* defaults[] = {
-            "src/mod.mz", NULL, /* src/<name>.mz filled below */
-            "mod.mz", "main.mz", "index.mz", NULL
-        };
-        char named[128];
+        static const char* defaults[] = { "mod.mz", "main.mz", "index.mz", NULL };
+        char named[256], flat_named[256];
         snprintf(named, sizeof(named), "src/%s.mz", name_for_probe);
+        snprintf(flat_named, sizeof(flat_named), "%s.mz", name_for_probe);
         const char* probes[8];
         int n = 0;
         probes[n++] = "src/mod.mz";
         probes[n++] = named;
-        for (int i = 0; defaults[i] && n < 8; i++) probes[n++] = defaults[i];
+        probes[n++] = flat_named;
+        for (int i = 0; defaults[i] && n < 7; i++) probes[n++] = defaults[i];
         probes[n] = NULL;
         for (int i = 0; probes[i]; i++) {
             if (!entry_path_ok(probes[i])) continue;
-            char p[1024];
+            char p[2304];
             snprintf(p, sizeof(p), "%s/%s", pkg_dir, probes[i]);
-            if (is_regular_file(p)) {
+            if (package_file_ok(pkg_dir, p)) {
                 snprintf(cand, sizeof(cand), "%s", probes[i]);
                 have_entry = 1;
                 break;
@@ -178,9 +200,9 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
     }
 
     /* entry must exist inside this package */
-    char full[1024];
+    char full[2304];
     snprintf(full, sizeof(full), "%s/%s", pkg_dir, cand);
-    if (!is_regular_file(full)) {
+    if (!package_file_ok(pkg_dir, full)) {
         mz_pkg_info_free(out);
         return 0;
     }
@@ -194,40 +216,78 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
     return 1;
 }
 
-int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
-    if (!pkg_name || !pkg_name[0] || strlen(pkg_name) > 128) return 0;
-    /* only plain package names — not file paths, scopes or URLs */
-    if (strchr(pkg_name, '/') || strchr(pkg_name, '\\') ||
-        strchr(pkg_name, ':') || pkg_name[0] == '.') return 0;
+/* Probe a root without allowing a long path to be silently truncated. */
+static int resolve_in_root(const char* root, const char* name, const char* alt,
+                           MzPkgInfo* out) {
+    char dir[2048];
+    int n = snprintf(dir, sizeof(dir), "%s/%s", root, name);
+    if (n > 0 && (size_t)n < sizeof(dir) && is_dir(dir) && pkg_load_info(dir, out)) return 1;
+    if (alt) {
+        n = snprintf(dir, sizeof(dir), "%s/%s", root, alt);
+        if (n > 0 && (size_t)n < sizeof(dir) && is_dir(dir) && pkg_load_info(dir, out)) return 1;
+    }
+    return 0;
+}
 
-    /* candidate spellings: exact, hyphens→underscores */
-    char alt[256];
-    int have_alt = 0;
+/* Like nxc's layout: find the nearest nx_modules from the importing
+ * script/package directory, then walk ancestors for sibling dependencies.
+ * No cwd changes or filesystem sandbox permissions are needed. */
+static int resolve_nx_ancestors(const char* start, const char* name,
+                                const char* alt, MzPkgInfo* out) {
+    char* dir = realpath(start, NULL);
+    if (!dir) return 0;
+    int found = 0;
+    for (;;) {
+        char root[2048];
+        int n = snprintf(root, sizeof(root), "%s/nx_modules", dir);
+        if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, name, alt, out)) {
+            found = 1;
+            break;
+        }
+        char* slash = strrchr(dir, '/');
+        if (!slash || !slash[1]) break;
+        if (slash == dir) dir[1] = 0;
+        else *slash = 0;
+    }
+    free(dir);
+    return found;
+}
+
+int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!pkg_name || !pkg_name[0] || strlen(pkg_name) > 128) return 0;
+    /* Only plain names, never paths, scopes, URLs or traversal. */
+    for (const unsigned char* p = (const unsigned char*)pkg_name; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return 0;
+    }
+    char alt[129];
+    const char* alt_name = NULL;
     if (strchr(pkg_name, '-')) {
         snprintf(alt, sizeof(alt), "%s", pkg_name);
         for (char* p = alt; *p; p++) if (*p == '-') *p = '_';
-        have_alt = 1;
+        alt_name = alt;
     }
 
-    const char* home = getenv("HOME");
+    if (resolve_in_root("./.mozhi/pkg", pkg_name, alt_name, out)) return 1;
+    const char* context = mz_pkg_current_dir();
+    if (context && resolve_nx_ancestors(context, pkg_name, alt_name, out)) return 1;
+    if (resolve_nx_ancestors(".", pkg_name, alt_name, out)) return 1;
+
     const char* mzlib = getenv("MZ_LIB");
-
-    char roots[3][1024];
-    int nroots = 0;
-    snprintf(roots[nroots++], sizeof(roots[0]), "./.mozhi/pkg");
-    if (mzlib && mzlib[0] && strlen(mzlib) < 900)
-        snprintf(roots[nroots++], sizeof(roots[0]), "%s/pkg", mzlib);
-    if (home && home[0] && strlen(home) < 900)
-        snprintf(roots[nroots++], sizeof(roots[0]), "%s/.mozhi/pkg", home);
-
-    for (int i = 0; i < nroots; i++) {
-        char dir[1024];
-        snprintf(dir, sizeof(dir), "%s/%s", roots[i], pkg_name);
-        if (is_dir(dir) && pkg_load_info(dir, out)) return 1;
-        if (have_alt) {
-            snprintf(dir, sizeof(dir), "%s/%s", roots[i], alt);
-            if (is_dir(dir) && pkg_load_info(dir, out)) return 1;
-        }
+    if (mzlib && mzlib[0]) {
+        char root[2048];
+        int n = snprintf(root, sizeof(root), "%s/pkg", mzlib);
+        if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
+        /* nxc install -d custom; MZ_LIB=custom (not just custom/pkg). */
+        if (resolve_in_root(mzlib, pkg_name, alt_name, out)) return 1;
+    }
+    const char* home = getenv("HOME");
+    if (home && home[0]) {
+        char root[2048];
+        int n = snprintf(root, sizeof(root), "%s/.mozhi/pkg", home);
+        if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
     }
     return 0;
 }

@@ -8,7 +8,7 @@ The CLI binary is built from `interpreter/` (`make -C interpreter` produces
 ### mozhi / mozhi repl
 Starts the interactive REPL with all native modules available.
 
-### mozhi run <file.mz>  |  mozhi <file.mz>
+### mozhi run [file.mz]  |  mozhi <file.mz>
 Executes a script. Errors are reported as structured diagnostics on
 stderr (codes, caret spans, suggested fixes, docs links — see
 "Diagnostics" below) and the process exits 1. Program output goes to
@@ -50,11 +50,20 @@ newline. Operates on a file or all `.mz` files in a directory.
 Parses every file (reporting parse errors) and warns about assignments
 inside `if` conditions (`if x = 5`). Exit 1 when parse errors exist.
 
-### mozhi build [--release]
-Verifies the project: loads mozhi.toml, parses the entry, and resolves
+### mozhi build [--mode interpreter|native] [-o path] [--release|--debug]
+In default `interpreter` mode, verifies the project: loads mozhi.toml, parses the entry, and resolves
 every import (native modules count as resolved). Emits `dist/<name>.mz`
 — a single-file bundle with local imports inlined (import lines for bundled
 modules are stripped; native imports stay). Fails on unresolved imports.
+
+`[build] mode = "native"` selects the Rust → C → machine-code compiler;
+`output = "dist/release/app"` sets the executable location and `release =
+true/false` selects optimization/debug settings. Requires `mozhi-fast` on
+PATH (or `MOZHI_FAST_BIN`) and a C compiler. `mz run` with no file runs the
+configured project mode; explicit `.mz` execution stays interpreted.
+Native mode currently supports a numeric subset and rejects imports and
+dynamic features. See **[Project builds and native releases](BUILD.md)** for
+configuration, supported features, limits and package binary publishing.
 
 ### mz app ... (app platform, launcher-side)
 

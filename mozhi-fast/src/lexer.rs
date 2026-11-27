@@ -163,6 +163,7 @@ impl Lexer {
 
 fn keyword(s: &str) -> Option<Tok> {
     Some(match s {
+        "let" | "var" => Tok::Let,
         "const" => Tok::Const,
         "fn" => Tok::Fn,
         "if" => Tok::If,

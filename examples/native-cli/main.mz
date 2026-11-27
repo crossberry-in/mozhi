@@ -1,0 +1,6 @@
+# The executable uses the current numeric native subset, without imports.
+fn fibonacci(n) {
+    if n < 2 { return n }
+    return fibonacci(n - 1) + fibonacci(n - 2)
+}
+echo("fibonacci(20): ", fibonacci(20))

@@ -22,6 +22,8 @@
 
 void mz_config_init(MzConfig* cfg) {
     memset(cfg, 0, sizeof(*cfg));
+    snprintf(cfg->build_mode, sizeof(cfg->build_mode), "interpreter");
+    cfg->build_release = 1;
     /* safe defaults */
     snprintf(cfg->server_host, sizeof(cfg->server_host), "127.0.0.1");
     cfg->server_port = 8080;
@@ -140,6 +142,19 @@ int mz_config_load(MzConfig* cfg, const char* path, char* errbuf, size_t errlen)
             if (strcmp(key, "name") == 0 && is_str) snprintf(cfg->project_name, sizeof(cfg->project_name), "%s", sval);
             else if (strcmp(key, "version") == 0 && is_str) snprintf(cfg->project_version, sizeof(cfg->project_version), "%s", sval);
             else if (strcmp(key, "entry") == 0 && is_str) snprintf(cfg->project_entry, sizeof(cfg->project_entry), "%s", sval);
+        } else if (strcmp(section, "build") == 0) {
+            if (strcmp(key, "mode") == 0 && is_str &&
+                (strcmp(sval, "interpreter") == 0 || strcmp(sval, "native") == 0)) {
+                snprintf(cfg->build_mode, sizeof(cfg->build_mode), "%.31s", sval);
+            } else if (strcmp(key, "output") == 0 && is_str && sval[0]) {
+                snprintf(cfg->build_output, sizeof(cfg->build_output), "%s", sval);
+            } else if (strcmp(key, "release") == 0 && is_bool) {
+                cfg->build_release = bool_val;
+            } else {
+                snprintf(errbuf, errlen, "%s:%d: invalid build.%s (mode = \"interpreter\" or \"native\", output = \"path\", release = true/false)", path, lineno, key);
+                fclose(f);
+                return 0;
+            }
         } else if (strcmp(section, "server") == 0) {
             if (strcmp(key, "host") == 0 && is_str) snprintf(cfg->server_host, sizeof(cfg->server_host), "%s", sval);
             else if (strcmp(key, "port") == 0 && is_int) {

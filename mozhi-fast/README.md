@@ -78,3 +78,16 @@ arithmetic).
   supported; value arms (`0 => "a"`) work.
 - `enum`/`struct` declarations are skipped (parsed as no-ops) like the C
   interpreter's current behavior.
+
+## Configured ahead-of-time release builds
+
+`mozhi-fast build main.mz --target native -o dist/release/app --release`
+uses the fail-closed scalar AOT compiler. `--debug` uses `-O0 -g`; release
+uses `-O3`. Unsupported features (especially imports, collections, closures
+and large exact integers) produce errors instead of silently disappearing.
+`--target c` emits the same validated generated C. This is distinct from
+the older experimental `--native` JIT path described above.
+
+The C CLI integrates this with `[build] mode = "native"`, `output`, and
+`release` in `mozhi.toml`. See [../docs/BUILD.md](../docs/BUILD.md) for
+configuration, actual language limits, packaging, and performance caveats.

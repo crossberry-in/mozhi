@@ -2,7 +2,7 @@
  * mz_pkg.h — installed-package resolution for `import`.
  *
  * Packages installed by the `mz install` command (npm launcher) live in
- * package directories that contain a `package.toml` manifest:
+ * package directories that contain a `mozhi.toml` or `package.toml` manifest:
  *
  *   <root>/pkg/<name>/package.toml
  *   <root>/pkg/<name>/src/mod.mz        (default entry)
@@ -11,8 +11,11 @@
  *
  * Search order (first match wins):
  *   1. ./.mozhi/pkg/<name>/          (project-local installs)
- *   2. $MZ_LIB/pkg/<name>/           (MZ_LIB override, when set)
- *   3. ~/.mozhi/pkg/<name>/          (global installs)
+ *   2. nx_modules/<name>/            (nxc installs: nearest ancestor of
+ *                                     script/package context, then cwd)
+ *   3. $MZ_LIB/pkg/<name>/           (existing MZ_LIB override)
+ *   4. $MZ_LIB/<name>/               (custom nxc install destination)
+ *   5. ~/.mozhi/pkg/<name>/          (global installs)
  *
  * The manifest is parsed leniently: any `key = "value"` line wins for the
  * keys name/version/entry/description regardless of section headers, so
@@ -36,7 +39,8 @@ void mz_pkg_info_free(MzPkgInfo* info);
 /* Resolve an installed package by import name. Returns 1 and fills *out
  * (entry path = root + "/" + entry, guaranteed to exist) when found.
  * Returns 0 when no installed package matches. Never returns a package
- * whose entry escapes its root ('..' / absolute paths are rejected). */
+ * whose entry escapes its root (traversal, absolute paths and escaping
+ * symlinks are rejected). Does not grant filesystem sandbox permissions. */
 int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out);
 
 /* --- import-time package context -------------------------------------

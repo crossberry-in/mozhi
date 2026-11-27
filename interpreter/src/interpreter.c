@@ -287,7 +287,9 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
              * @user/repo` / `mz install ./pkg.mz.pkg.zip`).
              * Package dirs contain package.toml and live in:
              *   ./.mozhi/pkg/<name>/   (project-local)
+             *   nx_modules/<name>/    (nxc installs; nearest script ancestor)
              *   $MZ_LIB/pkg/<name>/    (MZ_LIB override)
+             *   $MZ_LIB/<name>/        (custom nxc destination)
              *   ~/.mozhi/pkg/<name>/   (global)
              * Installed packages take priority over network downloads
              * and load with module (namespace) semantics, so
@@ -325,7 +327,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                     snprintf(p, sizeof(p), "%s/%s", pkg_ctx, pkg_name);
                     TRY_PATH(p);
                 }
-                TRY_PATH(pkg_name);
+                if (!found) TRY_PATH(pkg_name);
                 if (!found) { char p[600]; snprintf(p, sizeof(p), "./.mozhi/libs/%s", pkg_name); TRY_PATH(p); }
                 if (!found) { char p[600]; snprintf(p, sizeof(p), "./%s", pkg_name); TRY_PATH(p); }
                 if (!found && home_path[0]) { char p[600]; snprintf(p, sizeof(p), "%s/%s", home_path, pkg_name); TRY_PATH(p); }

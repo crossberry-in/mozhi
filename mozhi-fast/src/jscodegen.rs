@@ -73,15 +73,9 @@ impl JSCodegen {
                 self.expr(idx);
                 self.out.push(']');
             }
-            Expr::Field(obj, name) => {
-                self.expr(obj);
-                self.out.push('.');
-                self.out.push_str(name);
-            }
             Expr::Call(f, args) => {
                 let fname = match &**f {
                     Expr::Ident(n) => n.clone(),
-                    Expr::Field(_, n) => n.clone(),
                     _ => "_unknown".to_string(),
                 };
 
@@ -297,6 +291,13 @@ impl JSCodegen {
                     }
                 }
             }
+            Expr::Assign(target, value) => {
+                self.out.push('(');
+                self.expr(target);
+                self.out.push_str(" = ");
+                self.expr(value);
+                self.out.push(')');
+            }
             Expr::Array(items) => {
                 self.out.push('[');
                 for (i, item) in items.iter().enumerate() {
@@ -310,7 +311,7 @@ impl JSCodegen {
                 for (i, (k, v)) in entries.iter().enumerate() {
                     if i > 0 { self.out.push_str(", "); }
                     self.out.push_str("[");
-                    self.expr(k);
+                    self.expr(&Expr::Str(k.clone()));
                     self.out.push_str("]: ");
                     self.expr(v);
                 }
@@ -342,26 +343,27 @@ impl JSCodegen {
                 self.expr(expr);
                 self.out.push_str(";\n");
             }
-            Stmt::Assign(name, expr) => {
-                for _ in 0..self.indent { self.out.push_str("  "); }
-                self.out.push_str(name);
-                self.out.push_str(" = ");
-                self.expr(expr);
-                self.out.push_str(";\n");
-            }
-            Stmt::AssignIndex(obj, idx, val) => {
-                for _ in 0..self.indent { self.out.push_str("  "); }
-                self.expr(obj);
-                self.out.push('[');
-                self.expr(idx);
-                self.out.push_str("] = ");
-                self.expr(val);
-                self.out.push_str(";\n");
-            }
             Stmt::Expr(e) => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
                 self.expr(e);
                 self.out.push_str(";\n");
+            }
+            Stmt::Block(body) => {
+                self.line("{"); self.indent += 1;
+                for st in body { self.stmt(st); }
+                self.indent -= 1; self.line("}");
+            }
+            Stmt::For { init, cond, post, body } => {
+                self.line("{"); self.indent += 1;
+                if let Some(init) = init { self.stmt(init); }
+                self.out.push_str("for (; ");
+                if let Some(cond) = cond { self.expr(cond); }
+                self.out.push_str("; ");
+                if let Some(post) = post { self.expr(post); }
+                self.out.push_str(") {\n"); self.indent += 1;
+                for st in body { self.stmt(st); }
+                self.indent -= 1; self.line("}");
+                self.indent -= 1; self.line("}");
             }
             Stmt::If(cond, body, else_body) => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
@@ -375,7 +377,7 @@ impl JSCodegen {
                     for _ in 0..self.indent { self.out.push_str("  "); }
                     self.out.push_str("} else {\n");
                     self.indent += 1;
-                    for s in eb { self.stmt(s); }
+                    self.stmt(eb);
                     self.indent -= 1;
                 }
                 for _ in 0..self.indent { self.out.push_str("  "); }
@@ -392,7 +394,7 @@ impl JSCodegen {
                 for _ in 0..self.indent { self.out.push_str("  "); }
                 self.out.push_str("}\n");
             }
-            Stmt::For(name, iter, body) => {
+            Stmt::ForIn(name, iter, body) => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
                 self.out.push_str(&format!("for (const {} of ", name));
                 self.expr(iter);
@@ -403,7 +405,7 @@ impl JSCodegen {
                 for _ in 0..self.indent { self.out.push_str("  "); }
                 self.out.push_str("}\n");
             }
-            Stmt::Fn(name, params, body) => {
+            Stmt::FuncDecl { name, params, body } => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
                 self.out.push_str(&format!("function {}(", name));
                 self.out.push_str(&params.join(", "));
@@ -416,13 +418,9 @@ impl JSCodegen {
             }
             Stmt::Return(expr) => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
-                if let Some(e) = expr {
-                    self.out.push_str("return ");
-                    self.expr(e);
-                    self.out.push_str(";\n");
-                } else {
-                    self.out.push_str("return;\n");
-                }
+                self.out.push_str("return ");
+                self.expr(expr);
+                self.out.push_str(";\n");
             }
             Stmt::Break => {
                 for _ in 0..self.indent { self.out.push_str("  "); }
