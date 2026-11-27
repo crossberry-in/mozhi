@@ -70,7 +70,7 @@ jobs:
           from pathlib import Path
           paths = sorted(Path('pkgs/lexer/native/src').glob('*.rs'))
           count = sum(bool(line.strip()) and not line.lstrip().startswith('//')
-                      for path in paths for line in path.read_text().splitlines())
+                      for path in paths for line in path.read_text().split('#[cfg(test)]', 1)[0].splitlines())
           print('Native source lines, excluding blanks and line comments:', count)
           if count < 1000:
               raise RuntimeError('Native implementation must exceed 1000 substantive source lines')

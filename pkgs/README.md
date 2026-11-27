@@ -12,6 +12,15 @@ repository and is excluded from registry archives. Its small Mozhi module is
 metadata-only, not a native module loader. See
 [development/release instructions](lexer/DEVELOPMENT.md).
 
+**Published:** `admin/mozhi-lexer@0.1.0` —
+[verified binary release](https://github.com/crossberry-in/mozhi/actions/runs/46045027492).
+
+```sh
+nxc install admin/mozhi-lexer@0.1.0
+# ARM64 Ubuntu/Noxs:
+printf 'let value = 42\n' | ./nx_modules/mozhi-lexer/bin/linux-arm64/mozhi-lexer --json
+```
+
 ## Source libraries
 
 The following source libraries require Mozhi 3.9.0+ but no native compilation.

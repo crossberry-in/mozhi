@@ -5,6 +5,27 @@ uses an explicit file allowlist, never recursively packages this directory.
 Only the small `src/mod.mz` metadata module is distributed as Mozhi source;
 there is currently no executable-as-module import ABI.
 
+## Verified release — 2026-11-27
+
+Published **admin/mozhi-lexer@0.1.0** in
+[successful run 46045027492](https://github.com/crossberry-in/mozhi/actions/runs/46045027492).
+The registry independently reports archive SHA-256
+`ed5ce11683eba73427792520d4bcc93848bdd0abd861e9732732dfadf204b9ed`
+and compressed size 386,643 bytes. The workflow's
+`mozhi-lexer-linux-x64-arm64` artifact includes binary archives and the detailed
+`lexer-release.json` verification report.
+
+Verification passed: 28 Rust tests (including the deterministic corpus),
+11 black-box CLI tests on each architecture before publishing and again after
+anonymous installation, package metadata imports, executable SHA-256 comparison,
+and exact distributed-file allowlist auditing. The initial build attempt failed
+before publication; explicitly installing `libc6-dev-arm64-cross` fixed cross-linking.
+ARM64 execution used QEMU, not a physical Android device.
+
+Implementation count: **1,106 nonblank, non-line-comment Rust lines**, excluding
+embedded `#[cfg(test)]` code. Total `native/src/*.rs` size is 1,257 lines;
+the separate Rust integration tests and Python tests are additional.
+
 ## Build and test
 
 Rust 1.85.0, no third-party crates, no npm runtime dependencies for the binary:
