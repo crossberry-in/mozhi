@@ -21,8 +21,7 @@ name** — clicking it **opens the app in a full window**.
         full app window ◀────────────────────────── tap icon ───────┘
 ```
 
-Everything in this document is implemented and tested in this repository
-(`tests/app_test.sh`, 22 checks) — nothing below is aspirational.
+This guide describes the currently supported app workflow and its behavior.
 
 ---
 
@@ -193,5 +192,4 @@ run directly in the terminal instead.
 | `mz app home` | Launcher home screen (numbered tiles → open) |
 | `mz app uninstall <id>` | Remove an installed app |
 
-Tests: `tests/app_test.sh` (offline, sandboxed HOME, 22 checks) — wired
-into `make -C interpreter test` and CI.
+For automated checks, run the project's app test suite.
