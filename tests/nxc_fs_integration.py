@@ -30,7 +30,7 @@ def run(*args, cwd, env):
 
 
 def main():
-    output = Path(os.environ.get('NXC_TEST_OUTPUT', tempfile.mkdtemp(prefix='mozhi-nxc-fs-'))).resolve()
+    output = Path(os.environ.get('NXC_TEST_OUTPUT') or tempfile.mkdtemp(prefix='mozhi-nxc-fs-')).resolve()
     output.mkdir(parents=True, exist_ok=True)
     if (output / 'fsdemo').exists():
         raise RuntimeError('Use a fresh NXC_TEST_OUTPUT directory')
@@ -55,6 +55,7 @@ def main():
             shutil.copyfile(source, dest)
     assert (package / 'package.toml').read_bytes() == (package / 'mozhi.toml').read_bytes()
     run(mz, '--no-ai', 'test', cwd=package, env=env)
+    run(mz, '--no-ai', 'run', 'examples/demo.mz', cwd=package, env=env)
     run(mz, 'pkg', 'build', '.', '--native', cwd=package, env=env)
     binary = package / 'dist/release/fsdemo-tool'
     assert binary.read_bytes().startswith(b'\x7fELF'), 'Expected real Linux machine code'
