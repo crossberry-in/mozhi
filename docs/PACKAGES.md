@@ -1,8 +1,6 @@
 # Mozhi Packages
 
-The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`,
-commands `mozhi` / `mz`). The launcher implements it natively in Node.js — the
-interpreter only needs to resolve installed packages at `import`.
+The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`, commands `mozhi` / `mz`).
 
 ## For users
 
@@ -89,7 +87,7 @@ are platform-specific, not importable machine-code modules.
 See **[Native release builds](BUILD.md)** for the combined manifest,
 requirements and current numeric-only compiler limits.
 
-## Interpreter import resolution
+## Package import resolution
 
 `import x` / `import a from "x"` resolve in order:
 
@@ -159,8 +157,7 @@ HTTP server (no external requests):
 node --test tests/nxmirror.test.js
 ```
 
-Resolver tests (C compiler + Python; no SQLite dependency). When the interpreter
-is built, these also exercise bare/aliased imports, package-local helpers,
+Resolver tests exercise bare/aliased imports, package-local helpers,
 sibling dependencies, and native-module precedence end to end:
 
 ```bash

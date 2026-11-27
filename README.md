@@ -4,17 +4,11 @@
 
 **A full-stack programming language with a native web platform.**
 
-C interpreter · Rust bytecode VM and numeric native compiler · Mozhi libraries
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: 3.9.0](https://img.shields.io/badge/Version-3.9.0-green.svg)](CHANGELOG.md)
-[![Runtime: C](https://img.shields.io/badge/Runtime-C-blue.svg)](interpreter/)
+Mozhi language · CLI · web platform · packages · apps
 
 </div>
 
-Mozhi runs `.mz` programs, serves web applications, manages source packages,
-and packages browser-based apps. For compute-focused programs, its Rust
-compiler can also produce a real native executable through a C compiler.
+Mozhi runs `.mz` programs, serves web applications, manages packages, and builds installable app bundles. It includes a command-line workflow for development, testing, and distribution.
 
 > **Available on npm:** version **3.9.0** includes NxMirror fallback,
 > `nx_modules/` discovery, and configured native builds. Upgrade with
@@ -30,9 +24,7 @@ npm install -g @crossberryweb/mozhi
 mz --version
 ```
 
-The npm distribution provides both `mozhi` and its equivalent alias `mz`.
-Node.js runs the launcher and package manager; `.mz` programs run in the
-native interpreter.
+The npm distribution provides both `mozhi` and its short alias `mz`.
 
 ```mozhi
 # hello.mz
@@ -49,13 +41,10 @@ cd mysite
 mz dev
 ```
 
-To use the code in this checkout, see [Building from source](#building-from-source).
 
 ## Native web platform
 
-The C interpreter includes HTTP routing, HTML templates, JSON, filesystem
-operations, math, SQLite, and an HTTP client—without separate Node.js,
-Python, or PHP application servers.
+The web platform includes HTTP routing, HTML templates, JSON, filesystem operations, math, SQLite, and an HTTP client.
 
 ```mozhi
 import web
@@ -168,13 +157,10 @@ mz build --mode native --debug -o debug/calculator
 mz build --mode interpreter -o dist/calculator.mz
 ```
 
-The native pipeline is **Mozhi → Rust front end → generated C → host C
-compiler → machine-code executable**. It does not hide source inside an
-interpreter launcher. Output paths must stay inside the project; failed
-native compilations preserve the previous executable.
+Native builds produce standalone executables for the supported language subset. Output paths must stay inside the project; failed builds preserve the previous executable.
 
 **Requirements:** `mozhi-fast` on `PATH` or `MOZHI_FAST_BIN` set to its path,
-plus a C compiler (`CC` can select its executable). The built program does
+plus the supported native build tools. The built program does
 not require Mozhi, Rust, or a compiler to run, but may require normal system
 C/math libraries. Executables are OS/architecture/ABI-specific, not universal
 or automatically static.
@@ -235,41 +221,6 @@ SHA-256 file checksums—**not an Android APK**. It does not install on Android,
 and is separate from the `.mz.pkg.zip` library/tool package format above.
 See the [app guide](docs/APPS.md) and [counter example](examples/counter-app/).
 
-## Building from source
-
-### Main C interpreter
-
-Requires a C compiler, Make, SQLite development headers/library (for example,
-`libsqlite3-dev` on Debian/Ubuntu), and pthreads. OpenSSL development files
-are optional and enable HTTPS support.
-
-```sh
-make -C interpreter
-./interpreter/build/mozhi run path/to/program.mz
-```
-
-The source build produces `interpreter/build/mozhi`; it does not install the
-`mz` alias or the npm package manager. Source-built CLI commands can use
-`mozhi` in place of `mz` where the C interpreter handles the command.
-
-### Standalone Rust VM/native compiler
-
-Requires a Rust toolchain. Use its **standalone** manifest, not the root
-workspace of largely scaffolded crates:
-
-```sh
-cargo build --release --manifest-path mozhi-fast/Cargo.toml
-export MOZHI_FAST_BIN="$PWD/mozhi-fast/target/release/mozhi-fast"
-
-# Build the numeric example using this checkout's C CLI:
-cd examples/native-cli
-../../interpreter/build/mozhi build
-./dist/release/native-demo
-```
-
-See [mozhi-fast/README.md](mozhi-fast/README.md) for bytecode usage and how
-the older experimental JIT differs from the configured native build path.
-
 ## Tests
 
 ```sh
@@ -279,27 +230,7 @@ node --test tests/nxmirror.test.js tests/native_package.test.js
 ```
 
 The main test target includes resolver and native-build tests. Full native
-integration coverage requires both built compilers and a C compiler. Tests
+integration coverage requires the native build tools. Tests
 for public HTTPS services also require working outbound connectivity.
 The Node.js installer tests use local mocks and need no registry credentials.
 See [testing guidance](docs/TESTING.md) and [build tests](docs/BUILD.md#tests).
-
-## Repository map
-
-| Path | Role |
-| --- | --- |
-| [`interpreter/`](interpreter/) | Working C interpreter, project CLI, native web modules, diagnostics, package resolution |
-| [`mozhi-fast/`](mozhi-fast/) | Standalone Rust bytecode VM, code generators, restricted native AOT compiler |
-| [`npm/`](npm/) | Node.js `mozhi`/`mz` launcher, package manager, GitHub publishing, app lifecycle |
-| [`std/`](std/), [`libs/`](libs/) | Mozhi-language libraries |
-| [`examples/`](examples/) | Web, app, and numeric native-build examples |
-| [`tests/`](tests/) | Mozhi, shell, Python, and Node.js tests |
-| [`compiler/`](compiler/), [`runtime/`](runtime/) | Earlier Rust architecture; mostly scaffold crates, not the working C runtime |
-| `cli/`, `package/`, `formatter/`, `linter/`, `language-server/`, `debugger/`, `repl/` | Mostly scaffolded Rust tooling, separate from the working C/Node.js CLI |
-| [`editor/`](editor/), [`tools/`](tools/) | Editor/tooling integration scaffolds |
-| [`bench/`](bench/) | Benchmark scripts and programs |
-| [`docs/`](docs/) | CLI, web, package, app, native-build, and testing guides |
-
-## License
-
-[MIT](LICENSE)

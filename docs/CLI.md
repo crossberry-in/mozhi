@@ -1,7 +1,6 @@
 # Mozhi CLI Reference (v3.2)
 
-The CLI binary is built from `interpreter/` (`make -C interpreter` produces
-`interpreter/build/mozhi`).
+Use the `mozhi` or `mz` command installed with the official distribution.
 
 ## Commands
 
@@ -56,10 +55,9 @@ every import (native modules count as resolved). Emits `dist/<name>.mz`
 — a single-file bundle with local imports inlined (import lines for bundled
 modules are stripped; native imports stay). Fails on unresolved imports.
 
-`[build] mode = "native"` selects the Rust → C → machine-code compiler;
+`[build] mode = "native"` selects the native executable build mode;
 `output = "dist/release/app"` sets the executable location and `release =
-true/false` selects optimization/debug settings. Requires `mozhi-fast` on
-PATH (or `MOZHI_FAST_BIN`) and a C compiler. `mz run` with no file runs the
+true/false` selects optimization/debug settings. Requires the supported native build tools. `mz run` with no file runs the
 configured project mode; explicit `.mz` execution stays interpreted.
 Native mode currently supports a numeric subset and rejects imports and
 dynamic features. See **[Project builds and native releases](BUILD.md)** for

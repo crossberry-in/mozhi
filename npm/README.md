@@ -19,8 +19,7 @@ always in sync: same version, same flags, same exit codes.
   LTS), 24.x (LTS) or 26.x (Current). Node.js 14, 16, 18 and 20 have reached
   end of life and are no longer supported; on those lines the launcher still
   works (it only uses `child_process`, `fs` and `path`) but prints a one-time
-  end-of-life notice. The interpreter itself is a fully static native binary —
-  Node.js only runs the tiny launcher shim.
+  end-of-life notice. The launcher starts the Mozhi runtime included with the distribution.
 
 ## New in 3.9.0
 
@@ -97,8 +96,7 @@ mz app home                                     # launcher home screen
 mz app uninstall in.crossberry.counter
 ```
 
-Full guide: **docs/APPS.md** in the repository (honest scope included:
-the window is the app's own web UI today; the `.pkg` is not an APK).
+Full guide: [Mozhi Apps](https://crossberry-in.github.io/mozhi-doc/apps.html). The `.pkg` format is not an Android APK.
 
 ## What you get (v3.3.0)
 
@@ -157,4 +155,3 @@ See `mozhi help` for all output flags (`--json`, `--no-color`,
 
 - Documentation: https://crossberry-in.github.io/mozhi-doc/
 - Error code reference: https://crossberry-in.github.io/mozhi-doc/errors/
-- Source/issues: https://github.com/crossberry-in/mozhi
