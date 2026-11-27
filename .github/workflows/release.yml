@@ -10,18 +10,34 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (e.g. v2.3.1)'
+        description: 'Version tag matching npm/package.json for npm releases'
         required: true
-        default: 'v2.3.1'
+        default: 'v3.9.0'
+      component:
+        description: 'Choose npm publishing or the existing doc-repo binary release'
+        type: choice
+        required: true
+        default: binaries
+        options:
+          - binaries
+          - npm
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  publish-npm:
+    if: inputs.component == 'npm'
+    uses: ./.github/workflows/npm-release.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
   # ============================================================
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
+    if: inputs.component != 'npm'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -106,6 +122,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
+    if: inputs.component != 'npm'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -153,7 +170,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: always()
+    if: ${{ always() && inputs.component != 'npm' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:

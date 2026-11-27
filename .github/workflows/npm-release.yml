@@ -1,0 +1,160 @@
+name: Build and publish npm package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Package version, optionally prefixed with v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, test and publish npm
+    runs-on: ubuntu-latest
+    environment: Mz
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: https://registry.npmjs.org
+
+      - name: Validate requested release version
+        id: package
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const pkg = require('./npm/package.json');
+          const version = process.env.REQUESTED_VERSION.replace(/^v/, '');
+          if (!/^\d+\.\d+\.\d+$/.test(version) || version !== pkg.version) {
+            throw new Error('Requested version must match npm/package.json exactly');
+          }
+          const header = fs.readFileSync('interpreter/include/mz_version.h', 'utf8');
+          if (!header.includes('#define MOZHI_VERSION "' + version + '"')) {
+            throw new Error('Interpreter and npm versions must match');
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + version + '\nname=' + pkg.name + '\n');
+          JS
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test and build Rust compiler
+        run: |
+          cargo test --manifest-path mozhi-fast/Cargo.toml
+          cargo build --release --manifest-path mozhi-fast/Cargo.toml
+
+      - name: Install cross compiler
+        run: |
+          python3 -m pip install --disable-pip-version-check --target "$RUNNER_TEMP/mozhi-tools" ziglang==0.13.0
+          echo "$RUNNER_TEMP/mozhi-tools/ziglang" >> "$GITHUB_PATH"
+
+      - name: Obtain pinned SQLite amalgamation without executing package scripts
+        run: |
+          python3 <<'PY'
+          import base64, hashlib, io, json, pathlib, tarfile, urllib.request
+          metadata = json.load(urllib.request.urlopen('https://registry.npmjs.org/better-sqlite3/12.4.1', timeout=30))
+          data = urllib.request.urlopen(metadata['dist']['tarball'], timeout=60).read()
+          integrity = 'sha512-' + base64.b64encode(hashlib.sha512(data).digest()).decode()
+          if integrity != metadata['dist']['integrity']:
+              raise RuntimeError('SQLite source package integrity mismatch')
+          root = pathlib.Path('interpreter/vendor')
+          root.mkdir(exist_ok=True)
+          with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+              for name in ('sqlite3.c', 'sqlite3.h'):
+                  matches = [m for m in archive.getmembers() if m.isfile() and m.name.endswith('/' + name)]
+                  if len(matches) != 1:
+                      raise RuntimeError('Missing or ambiguous SQLite source: ' + name)
+                  (root / name).write_bytes(archive.extractfile(matches[0]).read())
+          PY
+
+      - name: Build static Linux interpreters from this checkout
+        run: |
+          mkdir -p npm/dist/release-assets interpreter/build
+          for spec in x86_64:x86_64-linux-musl arm64:aarch64-linux-musl; do
+            arch="${spec%%:*}"
+            target="${spec#*:}"
+            zig cc -target "$target" -static -O2 -D_GNU_SOURCE \
+              -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
+              -Iinterpreter/include -Iinterpreter/vendor -Iinterpreter/vendor/sha-rfc6234 \
+              interpreter/src/*.c interpreter/src/modules/*.c \
+              interpreter/vendor/sha-rfc6234/*.c interpreter/vendor/sqlite3.c \
+              -lm -lpthread -o "npm/dist/release-assets/mozhi-interpreter-linux-$arch"
+          done
+          cp npm/dist/release-assets/mozhi-interpreter-linux-x86_64 interpreter/build/mozhi
+
+      - name: Offline installer, resolver, native-build and package tests
+        run: |
+          node --test tests/nxmirror.test.js tests/native_package.test.js
+          python3 tests/npm_package_test.py
+          python3 tests/pkg_resolve_test.py
+          python3 tests/native_build_test.py
+          for suite in math json map fs_sandbox shadow hash closure shortcircuit retref; do
+            interpreter/build/mozhi "tests/$suite.test.mz"
+          done
+          bash tests/pkg_test.sh
+          bash tests/app_test.sh
+
+      - name: Assemble exact-version npm tarball
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          MOZHI_BINARY_DIR="$PWD/npm/dist/release-assets" bash npm/build-package.sh "v$VERSION"
+          sha256sum "npm/dist/crossberryweb-mozhi-$VERSION.tgz" > "npm/dist/crossberryweb-mozhi-$VERSION.tgz.sha256"
+
+      - name: Smoke-test the assembled npm package
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          sandbox=$(mktemp -d)
+          trap 'rm -rf "$sandbox"' EXIT
+          npm install --prefix "$sandbox" --ignore-scripts --no-audit --no-fund \
+            "$PWD/npm/dist/crossberryweb-mozhi-$VERSION.tgz"
+          test "$("$sandbox/node_modules/.bin/mz" --version)" = "Mozhi $VERSION"
+          test "$("$sandbox/node_modules/.bin/mozhi" --version)" = "Mozhi $VERSION"
+          cd "$sandbox"
+          "$sandbox/node_modules/.bin/mz" app new smoke --id in.mozhi.smoke --label Smoke
+          test -s smoke/public/icon.png
+          test -s smoke/views/index.html
+
+      - name: Upload tested release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozhi-npm-${{ steps.package.outputs.version }}
+          path: |
+            npm/dist/crossberryweb-mozhi-${{ steps.package.outputs.version }}.tgz
+            npm/dist/crossberryweb-mozhi-${{ steps.package.outputs.version }}.tgz.sha256
+          if-no-files-found: error
+
+      # Limit credentials to this final step. setup-node writes a temporary
+      # npm config containing an environment reference, not the token itself.
+      # Read credentials only from Actions secrets, including environment Mz.
+      # Do not put a plain vars.* token in step env: its value could be logged
+      # before add-mask executes.
+      - name: Publish tested package to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_RELESH_TOKEN }}
+          VERSION: ${{ steps.package.outputs.version }}
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo 'NPM_RELESH_TOKEN is missing. Configure it as a secret in repository settings or the Mz environment.' >&2
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$NODE_AUTH_TOKEN"
+          npm whoami --registry=https://registry.npmjs.org
+          npm publish "npm/dist/crossberryweb-mozhi-$VERSION.tgz" \
+            --access public --ignore-scripts --registry=https://registry.npmjs.org
+          npm view "$PACKAGE_NAME@$VERSION" version --registry=https://registry.npmjs.org --prefer-online
