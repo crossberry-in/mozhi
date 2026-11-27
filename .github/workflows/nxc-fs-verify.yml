@@ -2,7 +2,16 @@ name: Verify nxc filesystem package
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish fsdemo to NxMirror and verify anonymous installation
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -10,8 +19,19 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    environment: Mz
     timeout-minutes: 15
     steps:
+      - name: Check publishing credential
+        if: inputs.publish
+        env:
+          NXC_TOKEN: ${{ secrets.NXC_TOKEN }}
+        run: |
+          if [ -z "$NXC_TOKEN" ]; then
+            echo '::error::Add NXC_TOKEN as an Actions secret in the Mz environment before deploying.'
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$NXC_TOKEN"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -32,6 +52,12 @@ jobs:
           MOZHI_FAST_BIN: ${{ github.workspace }}/mozhi-fast/target/release/mozhi-fast
           NXC_TEST_OUTPUT: ${{ runner.temp }}/nxc-fs-result
         run: python3 tests/nxc_fs_integration.py
+      - name: Publish to NxMirror and verify anonymous installation
+        if: inputs.publish
+        env:
+          NXC_TOKEN: ${{ secrets.NXC_TOKEN }}
+          NXC_TEST_OUTPUT: ${{ runner.temp }}/nxc-fs-result
+        run: python3 tests/nxc_fs_publish.py
       - name: Upload verified package and report
         uses: actions/upload-artifact@v4
         with:
@@ -39,6 +65,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nxc-fs-result/fsdemo-0.1.0.tar.gz
             ${{ runner.temp }}/nxc-fs-result/verification.json
+            ${{ runner.temp }}/nxc-fs-result/live-verification.json
             ${{ runner.temp }}/nxc-fs-result/fsdemo/
             ${{ runner.temp }}/nxc-fs-result/consumer/
           if-no-files-found: error

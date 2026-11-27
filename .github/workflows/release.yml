@@ -22,14 +22,18 @@ on:
           - binaries
           - npm
           - nxc-fs
+          - nxc-publish
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
   verify-nxc-fs:
-    if: inputs.component == 'nxc-fs'
+    if: inputs.component == 'nxc-fs' || inputs.component == 'nxc-publish'
     uses: ./.github/workflows/nxc-fs-verify.yml
+    with:
+      publish: ${{ inputs.component == 'nxc-publish' }}
+    secrets: inherit
 
   publish-npm:
     if: inputs.component == 'npm'
@@ -42,7 +46,7 @@ jobs:
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -127,7 +131,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -175,7 +179,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' }}
+    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:

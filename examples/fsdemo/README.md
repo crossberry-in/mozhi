@@ -44,3 +44,22 @@ its SHA-256 and `nx_modules/mz-lock.json`. It needs no account, does not publish
 anything, and does not test a live cloud publication. Workflow artifacts contain
 the package tarball, local mz zip, binary, consumer, and verification report.
 Binaries are specific to the runner's Linux architecture and libc.
+
+## Deploy to the test registry
+
+Add `NXC_TOKEN` as an **Actions environment secret** in the repository's `Mz`
+environment. Credentials are never committed. Then explicitly dispatch:
+
+```sh
+gh workflow run release.yml --ref arena/5489fe5b-mozhi \
+  -f version=v3.9.0 -f component=nxc-publish
+```
+
+This first builds and verifies locally, publishes `fsdemo@0.1.0` using the
+secret's account, then anonymously downloads that exact version from NxMirror.
+It checks the installed source import and optional Linux x64 binary. A successful
+run uploads `live-verification.json` alongside the package artifacts. Versions
+are immutable: a duplicate publication fails rather than overwriting anything.
+For a new release, deliberately update both manifests and the verification
+scripts' pinned version before publishing again. Do not use `nxc-publish` for
+verification-only runs; `component=nxc-fs` never publishes.
