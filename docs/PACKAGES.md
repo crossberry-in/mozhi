@@ -1,8 +1,6 @@
 # Mozhi Packages
 
-The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`,
-commands `mozhi` / `mz`). The launcher implements it natively in Node.js — the
-interpreter only needs to resolve installed packages at `import`.
+The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`, commands `mozhi` / `mz`).
 
 ## For users
 
@@ -89,7 +87,7 @@ are platform-specific, not importable machine-code modules.
 See **[Native release builds](BUILD.md)** for the combined manifest,
 requirements and current numeric-only compiler limits.
 
-## Interpreter import resolution
+## Package import resolution
 
 `import x` / `import a from "x"` resolve in order:
 
