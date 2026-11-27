@@ -33,3 +33,6 @@ interpreter/vendor/*
 # RFC 6234 reference code is committed (small, hermetic, license-clean)
 !interpreter/vendor/sha-rfc6234
 release-assets/
+
+# NxMirror installed dependencies
+nx_modules/

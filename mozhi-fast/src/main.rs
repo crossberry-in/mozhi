@@ -6,6 +6,7 @@ mod compiler;
 mod jscodegen;
 mod lexer;
 mod module;
+mod native_build;
 mod opcode;
 mod parser;
 mod token;
@@ -64,18 +65,32 @@ fn cmd_build(args: &[String]) {
     let mut target = "mzbc".to_string();
     let mut output = String::new();
     let mut encrypt = false;
+    let mut release = true;
     let mut password: Option<String> = None;
 
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
-            "-o" => { i += 1; if i < args.len() { output = args[i].clone(); } }
-            "--target" | "-t" => { i += 1; if i < args.len() { target = args[i].clone(); } }
-            "--encrypt" | "-e" => { encrypt = true; }
-            "--password" | "-p" => { i += 1; if i < args.len() { password = Some(args[i].clone()); } }
-            _ => {}
+            "-o" | "--target" | "-t" | "--password" | "-p" => {
+                let option = &args[i];
+                i += 1;
+                if i >= args.len() { eprintln!("Missing value for {}", option); std::process::exit(1); }
+                match option.as_str() {
+                    "-o" => output = args[i].clone(),
+                    "--target" | "-t" => target = args[i].clone(),
+                    _ => password = Some(args[i].clone()),
+                }
+            }
+            "--release" => release = true,
+            "--debug" => release = false,
+            "--encrypt" | "-e" => encrypt = true,
+            _ => { eprintln!("Unknown build option: {}", args[i]); std::process::exit(1); }
         }
         i += 1;
+    }
+    if (encrypt || password.is_some()) && target != "mzbc" && target != "bytecode" {
+        eprintln!("Encryption is only supported for bytecode, not machine-code executables");
+        std::process::exit(1);
     }
 
     // Read source
@@ -111,13 +126,10 @@ fn cmd_build(args: &[String]) {
         // ── C source ────────────────────────────────────
         "c" => {
             eprintln!("Compiling {} → C...", input);
-            let mut parser = parser::Parser::new(&source);
-            let program = match parser.parse() {
-                Ok(p) => p,
-                Err(e) => { eprintln!("Parse error: {}", e); std::process::exit(1); }
+            let c_code = match native_build::generate(&source) {
+                Ok(c) => c,
+                Err(e) => { eprintln!("Native code generation failed: {}", e); std::process::exit(1); }
             };
-            let mut cg = codegen::Codegen::new();
-            let c_code = cg.generate(&program.statements);
 
             let out_file = if output.is_empty() { format!("{}.c", base_name) } else { output };
             match std::fs::write(&out_file, &c_code) {
@@ -132,58 +144,24 @@ fn cmd_build(args: &[String]) {
         // ── Native binary (compile via C → machine code) ──
         "native" | "bin" | "binary" | "exe" => {
             eprintln!("Compiling {} → native binary...", input);
-            let mut parser = parser::Parser::new(&source);
-            let program = match parser.parse() {
-                Ok(p) => p,
-                Err(e) => { eprintln!("Parse error: {}", e); std::process::exit(1); }
-            };
-            let mut cg = codegen::Codegen::new();
-            let c_code = cg.generate(&program.statements);
-
-            // Write temporary C file
-            let tmp_c = format!("/tmp/_mozhi_build_{}.c", std::process::id());
-            if let Err(e) = std::fs::write(&tmp_c, &c_code) {
-                eprintln!("Cannot write temp file: {}", e);
-                std::process::exit(1);
-            }
-
             let out_file = if output.is_empty() { base_name.clone() } else { output };
-
-            // Try cc, then gcc, then clang
-            let compilers = ["cc", "gcc", "clang"];
-            let mut compiled = false;
-
-            for compiler in &compilers {
-                let result = std::process::Command::new(compiler)
-                    .args(&["-O2", "-o", &out_file, &tmp_c, "-lm"])
-                    .output();
-
-                match result {
-                    Ok(output) if output.status.success() => {
-                        compiled = true;
-                        let _ = std::fs::remove_file(&tmp_c);
-                        let meta = std::fs::metadata(&out_file).ok();
-                        let size = meta.map(|m| m.len()).unwrap_or(0);
-                        eprintln!("✓ Built native binary: {} ({} bytes)", out_file, size);
-                        eprintln!("  Run with: ./{}", out_file);
-                        eprintln!("  Compiler: {}", compiler);
-                        break;
-                    }
-                    _ => continue,
-                }
-            }
-
-            let _ = std::fs::remove_file(&tmp_c);
-
-            if !compiled {
-                eprintln!("✗ No C compiler found (cc/gcc/clang)");
-                eprintln!("  Install a C compiler or use: mozhi-fast build {} --target c", input);
+            let input_path = std::fs::canonicalize(input).ok();
+            let output_path = std::fs::canonicalize(&out_file).ok();
+            if input_path.is_some() && input_path == output_path {
+                eprintln!("native output must not overwrite its source");
                 std::process::exit(1);
             }
+            if let Err(e) = native_build::build(&source, std::path::Path::new(&out_file), release) {
+                eprintln!("Native build failed: {}", e);
+                std::process::exit(1);
+            }
+            eprintln!("Built native machine-code executable: {} ({})", out_file,
+                      if release { "release -O3" } else { "debug -O0" });
+
         }
 
         // ── Bytecode (default) ──────────────────────────
-        _ => {
+        "mzbc" | "bytecode" => {
             eprintln!("Compiling {}...", input);
             let chunks = match compile_source(&source) {
                 Ok(c) => c,
@@ -212,6 +190,10 @@ fn cmd_build(args: &[String]) {
                 }
                 Err(e) => { eprintln!("Cannot write: {}", e); std::process::exit(1); }
             }
+        }
+        _ => {
+            eprintln!("Unknown build target: {}", target);
+            std::process::exit(1);
         }
     }
 }

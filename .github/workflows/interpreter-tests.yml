@@ -16,6 +16,17 @@ on:
   pull_request:
 
 jobs:
+  nxmirror:
+    name: NxMirror installer (Node.js 22)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Offline NxMirror installer tests
+        run: node --test tests/nxmirror.test.js tests/native_package.test.js
+
   test:
     name: C interpreter (ubuntu-latest)
     runs-on: ubuntu-latest
@@ -24,6 +35,14 @@ jobs:
 
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Install Rust compiler toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test and build Rust native compiler
+        run: |
+          cargo test --manifest-path mozhi-fast/Cargo.toml
+          cargo build --release --manifest-path mozhi-fast/Cargo.toml
 
       - name: Build (release)
         run: make -C interpreter

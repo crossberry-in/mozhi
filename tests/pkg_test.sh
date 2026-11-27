@@ -208,6 +208,7 @@ export HOME="$SBX/home"
 mkdir -p "$HOME"
 export MOZHI_REGISTRY_URL="http://127.0.0.1:$PORT/mozhi-registry.json"
 export MOZHI_GH_API="http://127.0.0.1:$PORT/gh"
+export MOZHI_NXMIRROR_URL="http://127.0.0.1:$PORT"
 export MOZHI_LIBS_URL="http://127.0.0.1:$PORT/libs/"
 export MOZHI_NO_AI=1
 

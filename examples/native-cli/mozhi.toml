@@ -1,0 +1,15 @@
+[package]
+name = "native-demo"
+version = "0.1.0"
+entry = "src/mod.mz"
+binary = "dist/release/native-demo"
+
+[project]
+name = "native-demo"
+version = "0.1.0"
+entry = "main.mz"
+
+[build]
+mode = "native"
+output = "dist/release/native-demo"
+release = true
