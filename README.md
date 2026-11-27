@@ -162,7 +162,7 @@ mz build --mode interpreter -o dist/calculator.mz
 Native builds produce standalone executables for the supported language subset. Output paths must stay inside the project; failed builds preserve the previous executable.
 
 **Requirements:** `mozhi-fast` on `PATH` or `MOZHI_FAST_BIN` set to its path,
-plus a C compiler (`CC` can select its executable). The built program does
+plus the supported native build tools. The built program does
 not require Mozhi, Rust, or a compiler to run, but may require normal system
 C/math libraries. Executables are OS/architecture/ABI-specific, not universal
 or automatically static.
@@ -232,7 +232,7 @@ node --test tests/nxmirror.test.js tests/native_package.test.js
 ```
 
 The main test target includes resolver and native-build tests. Full native
-integration coverage requires both built compilers and a C compiler. Tests
+integration coverage requires the native build tools. Tests
 for public HTTPS services also require working outbound connectivity.
 The Node.js installer tests use local mocks and need no registry credentials.
 See [testing guidance](docs/TESTING.md) and [build tests](docs/BUILD.md#tests).
