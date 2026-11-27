@@ -6,15 +6,14 @@
 
 Mozhi language · CLI · web platform · packages · apps
 
-
 </div>
 
 Mozhi runs `.mz` programs, serves web applications, manages packages, and builds installable app bundles. It includes a command-line workflow for development, testing, and distribution.
 
-> **Release availability:** newly added NxMirror fallback, `nx_modules/`
-> discovery, and configured native builds are implemented in this source
-> checkout. Older published binaries may not include them. The version badge
-> reflects the existing 3.8.0 release, not a new release of these changes.
+> **Available on npm:** version **3.9.0** includes NxMirror fallback,
+> `nx_modules/` discovery, and configured native builds. Upgrade with
+> `npm install -g @crossberryweb/mozhi@latest`. Native compilation still
+> requires the separate Rust compiler and host C compiler described below.
 
 ## Quick start
 

@@ -1,0 +1,4 @@
+# Native compiler currently supports numeric programs, not filesystem imports.
+# This optional executable is not the importable filesystem module.
+fn twice(n) { return n * 2 }
+echo(twice(21))

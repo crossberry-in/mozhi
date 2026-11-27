@@ -1,0 +1,3 @@
+import tool from "../src/mod.mz"
+echo(tool.clamp(120, 0, 100))
+echo(tool.mean([10, 20, 30]))

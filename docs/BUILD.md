@@ -1,6 +1,6 @@
 # Project builds and native releases
 
-Mozhi supports two explicit `[build]` modes in `mozhi.toml`: 
+Mozhi supports two explicit `[build]` modes in `mozhi.toml`:
 
 ```toml
 [project]

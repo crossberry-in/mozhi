@@ -1,0 +1,3 @@
+import helper from "../src/mod.mz"
+echo(helper.roundtrip("fsdemo-example.txt", "hello filesystem"))
+assert_eq(helper.remove("fsdemo-example.txt"), true)

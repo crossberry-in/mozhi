@@ -1,0 +1,5 @@
+import tool from "../src/mod.mz"
+assert_eq(tool.version(), "0.1.0")
+assert_eq(tool.schema_version(), 1)
+assert_eq(tool.binary_path("x64"), "bin/linux-x64/mozhi-lexer")
+assert_eq(tool.binary_path("arm64"), "bin/linux-arm64/mozhi-lexer")

@@ -1,0 +1,20 @@
+[package]
+name = "fs-tools"
+version = "0.1.0"
+category = "os"
+description = "Sandbox-aware filesystem convenience helpers"
+license = "MIT"
+edition = "2024"
+entry = "src/mod.mz"
+
+[modules]
+mod = "Sandbox-aware filesystem convenience helpers"
+
+[exports]
+read_text = "mod.read_text"
+write_text = "mod.write_text"
+append_line = "mod.append_line"
+exists = "mod.exists"
+ensure_dir = "mod.ensure_dir"
+remove_file = "mod.remove_file"
+read_or = "mod.read_or"

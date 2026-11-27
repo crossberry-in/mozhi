@@ -27,6 +27,9 @@ jobs:
       - name: Offline NxMirror installer tests
         run: node --test tests/nxmirror.test.js tests/native_package.test.js
 
+      - name: Offline npm release assembly tests
+        run: python3 tests/npm_package_test.py
+
   test:
     name: C interpreter (ubuntu-latest)
     runs-on: ubuntu-latest
