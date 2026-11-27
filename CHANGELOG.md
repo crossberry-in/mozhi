@@ -4,7 +4,7 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
-## [3.9.0] — Unreleased — Registry interoperability and numeric native builds
+## [3.9.0] — 2026-11-27 — Registry interoperability and numeric native builds
 
 ### Added
 - NxMirror fallback for `mz install` and explicit `nx:<name>[@version]`
@@ -38,7 +38,8 @@ All notable changes to the Mozhi programming language will be documented in this
 - The Rust compiler and host C compiler are separate build-time requirements;
   the npm package does not bundle them. Linux interpreter artifacts do not
   include OpenSSL in this package build.
-- Prepared for npm publication; not yet published. Never commit npm tokens.
+- Published to npm as `@crossberryweb/mozhi@3.9.0` with the `latest` tag.
+  Never commit npm tokens.
 
 ---
 

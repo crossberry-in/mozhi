@@ -7,7 +7,7 @@
 C interpreter · Rust bytecode VM and numeric native compiler · Mozhi libraries
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version: 3.9.0 (pending)](https://img.shields.io/badge/Version-3.9.0--pending-orange.svg)](CHANGELOG.md)
+[![Version: 3.9.0](https://img.shields.io/badge/Version-3.9.0-green.svg)](CHANGELOG.md)
 [![Runtime: C](https://img.shields.io/badge/Runtime-C-blue.svg)](interpreter/)
 
 </div>
@@ -16,10 +16,10 @@ Mozhi runs `.mz` programs, serves web applications, manages source packages,
 and packages browser-based apps. For compute-focused programs, its Rust
 compiler can also produce a real native executable through a C compiler.
 
-> **Release status:** version **3.9.0** is prepared in this checkout; npm
-> publication is pending. NxMirror fallback, `nx_modules/` discovery, and
-> configured native builds require this version. Until it is published,
-> `npm install` may install an older release.
+> **Available on npm:** version **3.9.0** includes NxMirror fallback,
+> `nx_modules/` discovery, and configured native builds. Upgrade with
+> `npm install -g @crossberryweb/mozhi@latest`. Native compilation still
+> requires the separate Rust compiler and host C compiler described below.
 
 ## Quick start
 

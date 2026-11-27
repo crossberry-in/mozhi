@@ -189,7 +189,35 @@ jobs:
           else
             cat "$RUNNER_TEMP/npm-publish.log"
             code=$(node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf8"); console.log((text.match(/npm (?:ERR!|error) code ([A-Z0-9_]+)/)||[])[1]||"UNKNOWN");' "$RUNNER_TEMP/npm-publish.log")
-            echo "::error::npm publication failed ($code). Check token publish scope, package ownership, expiry, and npm 2FA/bypass requirements. The tested tarball is saved as an Actions artifact."
+            if [ "$code" = E409 ]; then
+              echo "::error::npm rejected version $VERSION as a conflict. Check whether it is already published; published versions cannot be overwritten. Do not rotate credentials solely for a version conflict."
+            else
+              echo "::error::npm publication failed ($code). Check token publish scope, package ownership, expiry, and npm 2FA/bypass requirements. The tested tarball is saved as an Actions artifact."
+            fi
             exit 1
           fi
-          npm view "$PACKAGE_NAME@$VERSION" version --registry=https://registry.npmjs.org --prefer-online
+          # A successful publish can briefly be followed by a cached 404.
+          # Verify public metadata with cache-busting; never republish to retry
+          # verification, because npm versions are immutable.
+          node <<'JS'
+          (async () => {
+            const name = process.env.PACKAGE_NAME;
+            const version = process.env.VERSION;
+            for (let attempt = 0; attempt < 12; attempt++) {
+              try {
+                const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/' +
+                  encodeURIComponent(version) + '?verify=' + Date.now();
+                const response = await fetch(url, {
+                  headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(10000),
+                });
+                if (response.ok && (await response.json()).version === version) {
+                  console.log('Verified npm publication: ' + name + '@' + version);
+                  return;
+                }
+              } catch { /* retry public registry verification only */ }
+              if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 10000));
+            }
+            console.error('::error::npm publish succeeded, but public registry verification is delayed. Check the registry before retrying publication.');
+            process.exitCode = 1;
+          })();
+          JS
