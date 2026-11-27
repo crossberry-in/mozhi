@@ -173,7 +173,16 @@ jobs:
             exit 1
           fi
           printf '::add-mask::%s\n' "$NODE_AUTH_TOKEN"
-          npm whoami --registry=https://registry.npmjs.org
+          # Create a fresh auth config after tests; keep only the environment
+          # placeholder on disk, never the credential value.
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/mozhi-publish.npmrc"
+          printf '%s\n' 'registry=https://registry.npmjs.org/' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          chmod 600 "$NPM_CONFIG_USERCONFIG"
+          trap 'rm -f "$NPM_CONFIG_USERCONFIG"' EXIT
+          if ! npm whoami --registry=https://registry.npmjs.org; then
+            echo '::error::npm authentication failed immediately before publication, although the earlier preflight passed. Check token expiry/revocation and registry availability.'
+            exit 1
+          fi
           if npm publish "npm/dist/crossberryweb-mozhi-$VERSION.tgz" \
             --access public --ignore-scripts --registry=https://registry.npmjs.org > "$RUNNER_TEMP/npm-publish.log" 2>&1; then
             cat "$RUNNER_TEMP/npm-publish.log"
