@@ -157,8 +157,7 @@ HTTP server (no external requests):
 node --test tests/nxmirror.test.js
 ```
 
-Resolver tests (C compiler + Python; no SQLite dependency). When the interpreter
-is built, these also exercise bare/aliased imports, package-local helpers,
+Resolver tests exercise bare/aliased imports, package-local helpers,
 sibling dependencies, and native-module precedence end to end:
 
 ```bash
