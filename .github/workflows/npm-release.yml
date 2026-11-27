@@ -48,6 +48,25 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + version + '\nname=' + pkg.name + '\n');
           JS
 
+      - name: Validate npm credential before building
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_RELESH_TOKEN }}
+          TOKEN_STORED_AS_VARIABLE: ${{ vars.NPM_RELESH_TOKEN != '' }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            if [ "$TOKEN_STORED_AS_VARIABLE" = 'true' ]; then
+              echo '::error::NPM_RELESH_TOKEN exists as a plain variable. Move its value to an Actions secret named NPM_RELESH_TOKEN in the Mz environment or repository; do not paste it into logs or chat.'
+            else
+              echo '::error::NPM_RELESH_TOKEN is not available as an Actions secret. Add it in the Mz environment or repository, and check environment/branch access restrictions.'
+            fi
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$NODE_AUTH_TOKEN"
+          if ! npm whoami --registry=https://registry.npmjs.org; then
+            echo '::error::npm rejected NPM_RELESH_TOKEN during authentication. Check expiry/revocation and registry access; replace it securely if necessary.'
+            exit 1
+          fi
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -138,7 +157,7 @@ jobs:
             npm/dist/crossberryweb-mozhi-${{ steps.package.outputs.version }}.tgz.sha256
           if-no-files-found: error
 
-      # Limit credentials to this final step. setup-node writes a temporary
+      # Only preflight and publication receive credentials. setup-node writes a temporary
       # npm config containing an environment reference, not the token itself.
       # Read credentials only from Actions secrets, including environment Mz.
       # Do not put a plain vars.* token in step env: its value could be logged
@@ -155,6 +174,13 @@ jobs:
           fi
           printf '::add-mask::%s\n' "$NODE_AUTH_TOKEN"
           npm whoami --registry=https://registry.npmjs.org
-          npm publish "npm/dist/crossberryweb-mozhi-$VERSION.tgz" \
-            --access public --ignore-scripts --registry=https://registry.npmjs.org
+          if npm publish "npm/dist/crossberryweb-mozhi-$VERSION.tgz" \
+            --access public --ignore-scripts --registry=https://registry.npmjs.org > "$RUNNER_TEMP/npm-publish.log" 2>&1; then
+            cat "$RUNNER_TEMP/npm-publish.log"
+          else
+            cat "$RUNNER_TEMP/npm-publish.log"
+            code=$(node -e 'const fs=require("fs"); const text=fs.readFileSync(process.argv[1],"utf8"); console.log((text.match(/npm (?:ERR!|error) code ([A-Z0-9_]+)/)||[])[1]||"UNKNOWN");' "$RUNNER_TEMP/npm-publish.log")
+            echo "::error::npm publication failed ($code). Check token publish scope, package ownership, expiry, and npm 2FA/bypass requirements. The tested tarball is saved as an Actions artifact."
+            exit 1
+          fi
           npm view "$PACKAGE_NAME@$VERSION" version --registry=https://registry.npmjs.org --prefer-online
