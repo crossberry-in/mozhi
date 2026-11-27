@@ -1,0 +1,17 @@
+[package]
+name = "text-tools"
+version = "0.1.0"
+category = "text"
+description = "Byte-oriented text and ASCII case helpers"
+license = "MIT"
+edition = "2024"
+entry = "src/mod.mz"
+
+[modules]
+mod = "Byte-oriented text and ASCII case helpers"
+
+[exports]
+repeat_text = "mod.repeat_text"
+starts_with = "mod.starts_with"
+ends_with = "mod.ends_with"
+ascii_lower = "mod.ascii_lower"

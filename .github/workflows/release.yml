@@ -23,11 +23,26 @@ on:
           - npm
           - nxc-fs
           - nxc-publish
+          - pkgs-check
+          - pkgs-publish
+      packages:
+        description: 'Package folder for pkgs-check or pkgs-publish'
+        type: choice
+        default: all
+        options: [all, fs, text, math]
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  collection:
+    if: inputs.component == 'pkgs-check' || inputs.component == 'pkgs-publish'
+    uses: ./.github/workflows/packages.yml
+    with:
+      publish: ${{ inputs.component == 'pkgs-publish' }}
+      packages: ${{ inputs.packages || 'all' }}
+    secrets: inherit
+
   verify-nxc-fs:
     if: inputs.component == 'nxc-fs' || inputs.component == 'nxc-publish'
     uses: ./.github/workflows/nxc-fs-verify.yml
@@ -46,7 +61,7 @@ jobs:
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -131,7 +146,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -179,7 +194,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' }}
+    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:

@@ -1,0 +1,17 @@
+[package]
+name = "math-tools"
+version = "0.1.0"
+category = "math"
+description = "Clamping, interpolation and array statistics"
+license = "MIT"
+edition = "2024"
+entry = "src/mod.mz"
+
+[modules]
+mod = "Clamping, interpolation and array statistics"
+
+[exports]
+clamp = "mod.clamp"
+lerp = "mod.lerp"
+sum = "mod.sum"
+mean = "mod.mean"

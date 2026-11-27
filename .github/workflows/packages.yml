@@ -1,0 +1,78 @@
+name: Verify or publish Mozhi packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish immutable package versions to NxMirror
+        type: boolean
+        default: false
+      packages:
+        description: Package folder to process
+        type: choice
+        options: [all, fs, text, math]
+        default: all
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+      packages:
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nxmirror-pkgs
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    environment: Mz
+    timeout-minutes: 15
+    steps:
+      - name: Check publishing credential
+        if: inputs.publish
+        env:
+          NXC_TOKEN: ${{ secrets.NXC_TOKEN }}
+        run: |
+          if [ -z "$NXC_TOKEN" ]; then
+            echo '::error::Add the NXC_TOKEN Actions secret in the Mz environment (or repository) before publishing.'
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$NXC_TOKEN"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Mozhi
+        run: npm install --global --ignore-scripts --no-audit --no-fund @crossberryweb/mozhi@3.9.0
+      - name: Install nxc
+        if: inputs.publish
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            https://nxmirror.netlify.app/install.sh -o "$RUNNER_TEMP/install-nxc.sh"
+          sh "$RUNNER_TEMP/install-nxc.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Test, build and optionally publish
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          PUBLISH: ${{ inputs.publish }}
+          NXC_TOKEN: ${{ inputs.publish && secrets.NXC_TOKEN || '' }}
+        run: |
+          args=(--only "$PACKAGES" --output "$RUNNER_TEMP/mozhi-packages")
+          if [ "$PUBLISH" = true ]; then args+=(--publish); fi
+          python3 scripts/packages.py "${args[@]}"
+      - name: Upload archives and verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozhi-packages
+          path: ${{ runner.temp }}/mozhi-packages/
+          if-no-files-found: ignore

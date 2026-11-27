@@ -1,0 +1,4 @@
+import tool from "../src/mod.mz"
+tool.write_text("fs-tools-example.txt", "hello Mozhi\n")
+echo(tool.read_text("fs-tools-example.txt"))
+assert_eq(tool.remove_file("fs-tools-example.txt"), true)
