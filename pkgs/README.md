@@ -10,8 +10,11 @@ and documentation. They do not require native compilation or load binary modules
 | `text/` | `text-tools` | repeat, prefix/suffix checks, ASCII lowercase |
 | `math/` | `math-tools` | clamp, linear interpolation, sum, mean |
 
-All initial versions are `0.1.0`. `fs-tools` deliberately avoids the reserved
-built-in name `fs` (your existing `admin/fs@0.1.0` is not changed).
+All three versions `0.1.0` were published under **admin** on 2026-11-27.
+[Successful deployment and anonymous installation checks](https://github.com/crossberry-in/mozhi/actions/runs/46042463691).
+The run's `mozhi-packages` artifact contains ZIPs and `packages-report.json`.
+`fs-tools` deliberately avoids the reserved built-in name `fs` (your existing
+`admin/fs@0.1.0` is not changed). Do not republish these immutable versions.
 
 ## Verify locally
 
@@ -59,12 +62,12 @@ On a machine with `nxc`, `mz`, Python 3.11+, and `NXC_TOKEN` already securely se
 python3 scripts/packages.py --publish --output /tmp/mozhi-pkgs-release
 ```
 
-After a successful publication, use the owner printed in `packages-report.json`:
+Install the verified published releases without login:
 
 ```sh
-nxc install OWNER/fs-tools@0.1.0
-nxc install OWNER/text-tools@0.1.0
-nxc install OWNER/math-tools@0.1.0
+nxc install admin/fs-tools@0.1.0
+nxc install admin/text-tools@0.1.0
+nxc install admin/math-tools@0.1.0
 ```
 
 ```mozhi
