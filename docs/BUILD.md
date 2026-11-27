@@ -1,6 +1,6 @@
 # Project builds and native releases
 
-Mozhi supports two explicit `[build]` modes in `mozhi.toml`:
+Mozhi supports two explicit `[build]` modes in `mozhi.toml`: 
 
 ```toml
 [project]
@@ -24,7 +24,7 @@ mz build --mode native --debug -o debug/calculator
 mz build --mode interpreter -o dist/calculator.mz
 ```
 
-`mz run main.mz` explicitly executes that source with the C interpreter,
+`mz run main.mz` explicitly executes that source in interpreter mode,
 regardless of project mode. `mz run` without a file reads `mozhi.toml`;
 with no project file it retains the missing-script diagnostic. `dev`,
 `serve`, and tests remain interpreted.
@@ -39,30 +39,17 @@ feature switches. Existing projects without `[build]` retain source bundling.
 
 ## How native compilation works
 
-The pipeline is **Mozhi source → Rust front end → generated C → host C
-compiler → executable machine code** (ELF on Linux). It does not package an
-interpreter with source hidden inside it, and it is not a shell launcher.
-The intermediate C and compiler staging directory are removed after the
-build. C++, direct Rust source output, assembly output, cross-compilation
-and shared-library/compiled-module imports are not implemented by this mode.
+Native mode creates an executable from the supported Mozhi language subset. It does not bundle the full interpreter. Cross-compilation and compiled-module imports are not currently supported.
 
-Build the Rust compiler once:
+Install the native build tools once:
 
 ```sh
-cargo build --release --manifest-path mozhi-fast/Cargo.toml
-export MOZHI_FAST_BIN="$PWD/mozhi-fast/target/release/mozhi-fast"
+Install the `mozhi-fast` build utility and make it available on `PATH`, or set `MOZHI_FAST_BIN` to its location.
 ```
 
-Alternatively, put `mozhi-fast` on `PATH`. Install a C compiler (`cc`, GCC or
-Clang); set `CC` to its executable path to override `cc`. `CC` and
-`MOZHI_FAST_BIN` are executable names/paths, not shell command strings.
-Rust and the C compiler are build-time requirements, not requirements for
-running the resulting executable. On Linux, normal system C/math shared
-libraries may still be required; this is not a static or universal binary.
-Build separate artifacts for each supported OS/architecture/ABI. The npm
-launcher does not download or install the Rust compiler automatically.
+A compatible C compiler is also required for native builds. These tools are build-time requirements, not requirements for running the resulting executable. On Linux, normal system libraries may still be required. Build separate artifacts for each supported OS/architecture/ABI.
 
-Direct compiler commands:
+Advanced build commands:
 
 ```sh
 mozhi-fast build main.mz --target native -o calculator --release
@@ -79,13 +66,11 @@ operators, `if`/`else`, `while`, C-style `for`, `break`/`continue`, and
 `sqrt`, `abs`, `floor`, `ceil`, `round`, `exp`, `log`/`ln`, `pow`, `min`,
 `max`, `int`, `float`.
 
-Native values currently use C `double`, **not** Mozhi's full dynamic type
-system or exact 64-bit integer semantics. Integer literals beyond the exact
+Native numeric values do not provide the full dynamic type system or exact 64-bit integer semantics. Integer literals beyond the exact
 binary64 range are rejected. Accumulated values can still lose precision.
 Do not use this mode for exact large-integer arithmetic. Strings are only
 supported as literal print arguments, not variables, parameters, or returns.
-Math/domain behavior follows the C math library rather than the native
-interpreter modules. Multi-argument printing concatenates values.
+Math/domain behavior may differ from interpreter modules. Multi-argument printing concatenates values.
 
 Imports (including native `web`/`db` modules and installed packages), arrays,
 maps, closures, structs/enums, dynamic methods, variadic/default parameters,
@@ -162,15 +147,7 @@ imported as libraries.
 ## Tests
 
 ```sh
-cargo test --manifest-path mozhi-fast/Cargo.toml
-cargo build --release --manifest-path mozhi-fast/Cargo.toml
-make -C interpreter
-python3 tests/native_build_test.py
-node --test tests/native_package.test.js
+Run the project's native build and package test suites using the commands supplied with your installation.
 ```
 
-Native integration tests need both built compilers and a C compiler. They
-verify real executable bytes and execution without source, failed-build
-preservation, output-path protections, TOML validation, and the
-build → package → install → run/source-import flow. No publishing credentials
-or external registry requests are needed for these tests.
+Native integration tests verify executable creation and execution, failed-build preservation, output-path protections, configuration validation, and the build → package → install workflow.
