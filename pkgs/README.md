@@ -1,8 +1,20 @@
 # Mozhi packages
 
-Useful **source modules** for Mozhi 3.9.0+, published to NxMirror using `nxc`.
-Each package has synchronized `package.toml`/`mozhi.toml`, assertions, an example,
-and documentation. They do not require native compilation or load binary modules.
+Mozhi packages published to NxMirror using `nxc`. Each package has synchronized
+`package.toml`/`mozhi.toml`, tests, examples and documentation.
+
+## Native tools
+
+[`lexer/`](lexer/README.md) — `mozhi-lexer`: native UTF-8 source tokenization,
+JSON/NDJSON/table output, spans, literals and diagnostics. Linux glibc x64 and
+ARM64 binaries are built and tested; native implementation source stays in this
+repository and is excluded from registry archives. Its small Mozhi module is
+metadata-only, not a native module loader. See
+[development/release instructions](lexer/DEVELOPMENT.md).
+
+## Source libraries
+
+The following source libraries require Mozhi 3.9.0+ but no native compilation.
 
 | Folder | Registry name | Functions |
 | --- | --- | --- |

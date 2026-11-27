@@ -1,0 +1,8 @@
+# This module provides metadata only. Run the executable for tokenization.
+fn version() { return "0.1.0" }
+fn schema_version() { return 1 }
+fn binary_path(architecture) {
+    if architecture == "x64" { return "bin/linux-x64/mozhi-lexer" }
+    if architecture == "arm64" { return "bin/linux-arm64/mozhi-lexer" }
+    assert(false, "supported architectures: x64 and arm64 (Linux glibc)")
+}

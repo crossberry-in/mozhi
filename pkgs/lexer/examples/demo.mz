@@ -1,0 +1,3 @@
+import tool from "../src/mod.mz"
+echo("mozhi-lexer version: ", tool.version())
+echo("ARM64 executable relative to installed package: ", tool.binary_path("arm64"))

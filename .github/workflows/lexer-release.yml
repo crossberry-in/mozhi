@@ -1,0 +1,107 @@
+name: Build and publish native Mozhi lexer
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish binary-only implementation release to NxMirror
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nxmirror-native-lexer
+  cancel-in-progress: false
+
+jobs:
+  lexer:
+    runs-on: ubuntu-24.04
+    environment: Mz
+    timeout-minutes: 20
+    steps:
+      - name: Check publishing secret
+        if: inputs.publish
+        env:
+          NXC_TOKEN: ${{ secrets.NXC_TOKEN }}
+        run: |
+          if [ -z "$NXC_TOKEN" ]; then
+            echo '::error::Add the NXC_TOKEN Actions secret in the Mz environment before publishing.'
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$NXC_TOKEN"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          targets: aarch64-unknown-linux-gnu
+          components: rustfmt, clippy
+      - name: Install build and package tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu qemu-user
+          npm install --global --ignore-scripts --no-audit --no-fund @crossberryweb/mozhi@3.9.0
+      - name: Install live nxc
+        if: inputs.publish
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            https://nxmirror.netlify.app/install.sh -o "$RUNNER_TEMP/install-nxc.sh"
+          sh "$RUNNER_TEMP/install-nxc.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check and test native implementation
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/lexer-build
+        run: |
+          cargo fmt --manifest-path pkgs/lexer/native/Cargo.toml -- --check
+          cargo clippy --offline --manifest-path pkgs/lexer/native/Cargo.toml --all-targets -- -D warnings
+          cargo test --offline --manifest-path pkgs/lexer/native/Cargo.toml
+          python3 - <<'PY'
+          from pathlib import Path
+          paths = sorted(Path('pkgs/lexer/native/src').glob('*.rs'))
+          count = sum(bool(line.strip()) and not line.lstrip().startswith('//')
+                      for path in paths for line in path.read_text().splitlines())
+          print('Native source lines, excluding blanks and line comments:', count)
+          if count < 1000:
+              raise RuntimeError('Native implementation must exceed 1000 substantive source lines')
+          PY
+      - name: Build Linux x64 and ARM64 release executables
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/lexer-build
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --offline --release --manifest-path pkgs/lexer/native/Cargo.toml --target x86_64-unknown-linux-gnu
+          cargo build --offline --release --manifest-path pkgs/lexer/native/Cargo.toml --target aarch64-unknown-linux-gnu
+      - name: Verify, stage, optionally publish and test anonymous install
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          NXC_TOKEN: ${{ inputs.publish && secrets.NXC_TOKEN || '' }}
+        run: |
+          args=(--x64 "$RUNNER_TEMP/lexer-build/x86_64-unknown-linux-gnu/release/mozhi-lexer"
+                --arm64 "$RUNNER_TEMP/lexer-build/aarch64-unknown-linux-gnu/release/mozhi-lexer"
+                --output "$RUNNER_TEMP/lexer-release")
+          if [ "$PUBLISH" = true ]; then args+=(--publish); fi
+          python3 scripts/lexer_release.py "${args[@]}"
+      - name: Summarize release verification
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/lexer-release/lexer-release.json" ]; then
+            { echo '### Native lexer release'; echo '```json'; cat "$RUNNER_TEMP/lexer-release/lexer-release.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload binary packages and verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mozhi-lexer-linux-x64-arm64
+          path: ${{ runner.temp }}/lexer-release/
+          if-no-files-found: ignore

@@ -36,3 +36,6 @@ release-assets/
 
 # NxMirror installed dependencies
 nx_modules/
+
+# Standalone native lexer compiler outputs (release staging is explicit)
+/pkgs/lexer/native/target/

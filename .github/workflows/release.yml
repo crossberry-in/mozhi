@@ -25,6 +25,8 @@ on:
           - nxc-publish
           - pkgs-check
           - pkgs-publish
+          - lexer-check
+          - lexer-publish
       packages:
         description: 'Package folder for pkgs-check or pkgs-publish'
         type: choice
@@ -35,6 +37,13 @@ env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  native-lexer:
+    if: inputs.component == 'lexer-check' || inputs.component == 'lexer-publish'
+    uses: ./.github/workflows/lexer-release.yml
+    with:
+      publish: ${{ inputs.component == 'lexer-publish' }}
+    secrets: inherit
+
   collection:
     if: inputs.component == 'pkgs-check' || inputs.component == 'pkgs-publish'
     uses: ./.github/workflows/packages.yml
@@ -61,7 +70,7 @@ jobs:
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -146,7 +155,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -194,7 +203,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' }}
+    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:
