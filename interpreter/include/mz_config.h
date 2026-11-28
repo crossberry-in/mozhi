@@ -10,6 +10,7 @@ typedef struct {
     char build_mode[32];       /* interpreter (bundle) or native (machine code) */
     char build_output[512];    /* project-relative output file */
     int build_release;
+    char build_profile[32];    /* empty: legacy release boolean; otherwise explicit profile */
     char server_host[128];
     int server_port;
     int server_read_timeout;

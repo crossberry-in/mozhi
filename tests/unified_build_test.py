@@ -67,7 +67,7 @@ class UnifiedBuildTests(unittest.TestCase):
     def test_failed_build_preserves_previous_executable(self):
         self.cli('build', '--mode', 'native', '-o', 'dist/tool')
         old = (self.root / 'dist/tool').read_bytes()
-        for unsupported in ('import math', 'let a = [1, 2]', 'echo(9007199254740993)'):
+        for unsupported in ('import math', 'let a = [1, 2]', 'echo(unknown())'):
             self.source.write_text(unsupported + '\n')
             self.cli('build', '--mode', 'native', '-o', 'dist/tool', ok=False)
             self.assertEqual((self.root / 'dist/tool').read_bytes(), old)

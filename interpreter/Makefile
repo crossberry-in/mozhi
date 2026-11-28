@@ -53,14 +53,14 @@ endif
 CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
 CFLAGS   += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 
-.PHONY: all debug test clean
+.PHONY: all debug test test-native-integers clean
 
 all: $(BIN)
 
 $(BIN): $(OBJS) $(NATIVE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(NATIVE_LDLIBS)
 
-$(NATIVE_LIB): $(wildcard ../mozhi-fast/src/*.rs)
+$(NATIVE_LIB): $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
 	@mkdir -p $(dir $@)
 	$(RUSTC) --edition=2021 --crate-name mozhi_compiler --crate-type staticlib $(RUSTFLAGS) $(RUST_TARGET_FLAGS) ../mozhi-fast/src/embedded.rs -o $@
 
@@ -72,7 +72,19 @@ debug: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undef
 debug: clean
 debug: $(BIN)
 
-test: $(BIN)
+# Contributor-only emitters are test tools, never installed public commands.
+$(BUILD_DIR)/native-emit: ../benchmarks/native/emit.rs $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
+	@mkdir -p $(dir $@)
+	$(RUSTC) --edition=2021 -O $< -o $@
+
+$(BUILD_DIR)/native-emit-before: ../benchmarks/native/emit.rs ../benchmarks/native/baseline_native_build.rs $(wildcard ../mozhi-fast/src/*.rs)
+	@mkdir -p $(dir $@)
+	$(RUSTC) --edition=2021 -O --cfg mozhi_baseline $< -o $@
+
+test-native-integers: $(BIN) $(BUILD_DIR)/native-emit $(BUILD_DIR)/native-emit-before
+	MOZHI_BIN="$(abspath $(BIN))" MOZHI_NATIVE_EMITTER="$(abspath $(BUILD_DIR)/native-emit)" MOZHI_NATIVE_BASELINE_EMITTER="$(abspath $(BUILD_DIR)/native-emit-before)" python3 ../tests/native_integer_test.py
+
+test: $(BIN) test-native-integers
 	python3 ../tests/unified_build_test.py
 	python3 ../tests/pkg_resolve_test.py
 	python3 ../tests/native_build_test.py

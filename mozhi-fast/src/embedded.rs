@@ -40,6 +40,30 @@ pub unsafe extern "C" fn mz_compile_native(
     error: *mut c_char,
     capacity: usize,
 ) -> c_int {
+    compile_request(input, output, if release != 0 { native_build::BuildProfile::Release }
+                    else { native_build::BuildProfile::Debug }, error, capacity)
+}
+
+/// Additive profile-aware ABI; the original boolean ABI above is unchanged.
+/// Safety requirements are the same as mz_compile_native, with `profile`
+/// additionally pointing to a readable NUL-terminated UTF-8 profile name.
+#[no_mangle]
+pub unsafe extern "C" fn mz_compile_native_profile(
+    input: *const c_char, output: *const c_char, profile: *const c_char,
+    error: *mut c_char, capacity: usize,
+) -> c_int {
+    let parsed = if profile.is_null() { Err("missing native profile".to_owned()) }
+                 else { CStr::from_ptr(profile).to_str().map_err(|_| "profile must be UTF-8".to_owned())
+                     .and_then(native_build::BuildProfile::parse) };
+    match parsed {
+        Ok(profile) => compile_request(input, output, profile, error, capacity),
+        Err(message) => { diagnostic(error, capacity, &message); 1 }
+    }
+}
+
+unsafe fn compile_request(input: *const c_char, output: *const c_char,
+                          profile: native_build::BuildProfile,
+                          error: *mut c_char, capacity: usize) -> c_int {
     diagnostic(error, capacity, "");
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         if input.is_null() || output.is_null() {
@@ -62,7 +86,7 @@ pub unsafe extern "C" fn mz_compile_native(
         }
         let source = std::fs::read_to_string(&input_path)
             .map_err(|e| format!("cannot read UTF-8 input: {e}"))?;
-        native_build::build(&source, Path::new(output), release != 0)
+        native_build::build_with_profile(&source, Path::new(output), profile)
     }));
     match result {
         Ok(Ok(())) => 0,
@@ -102,6 +126,16 @@ mod tests {
         let mut one = [99 as c_char; 1];
         unsafe { diagnostic(one.as_mut_ptr(), 1, "anything") };
         assert_eq!(one[0], 0);
+    }
+
+    #[test]
+    fn invalid_profiles_are_recoverable() {
+        let mut buffer = [0 as c_char; 128];
+        assert_eq!(unsafe { mz_compile_native_profile(std::ptr::null(), std::ptr::null(),
+            std::ptr::null(), buffer.as_mut_ptr(), buffer.len()) }, 1);
+        let bad = CString::new("turbo").unwrap();
+        assert_eq!(unsafe { mz_compile_native_profile(std::ptr::null(), std::ptr::null(),
+            bad.as_ptr(), buffer.as_mut_ptr(), buffer.len()) }, 1);
     }
 
     #[test]

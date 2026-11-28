@@ -1,0 +1,86 @@
+{
+  "iterations": 500000000,
+  "expected": "3673082389",
+  "warmups": 1,
+  "repetitions": 5,
+  "architecture": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+  "timing": "wall-clock process time; startup/printing included; compilation excluded",
+  "cc": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "c_flags": [
+    "-std=c11",
+    "-O3",
+    "-ffp-contract=off"
+  ],
+  "rust_flags": [
+    "--edition=2021",
+    "-C",
+    "opt-level=3"
+  ],
+  "host_specific_flags": false,
+  "source_sha256": {
+    "mozhi-fast/src/native_build.rs": "5f975e8b30cd1de87474f1e1d1ae6e5aaf1c1e91200114e326ae3047e695e16a",
+    "mozhi-fast/src/native_build/integer.rs": "eb32f7c7ff5e41fe20126ee2fde41e80e62eb4973e578a705bd62bd2b65e7d0c",
+    "benchmarks/native/baseline_native_build.rs": "b52394384033d2cb393ee12f5435577739865456417d9f1f38c22b52b311a822",
+    "mozhi-fast/src/parser.rs": "23a8968fef9489a647a53118c7dda00e712bda834d7706ec6a8eb7fd8ef02be0",
+    "mozhi-fast/src/lexer.rs": "657a5496ca96e1a03e757192b141f9a94be6b42dc593fb4253513119aaeae168",
+    "mozhi-fast/src/token.rs": "797a57ce68f9e58bb0a0f4555111fe1c70283e141472891e4e6c86e4f4fd0422",
+    "mozhi-fast/src/ast.rs": "670f8a59e867424b9dcc7b9b678d399b9cc8e5dc61954af2ea6051eb5e8eb206"
+  },
+  "engines": {
+    "before": {
+      "compile_seconds": 0.05080591600005846,
+      "binary_bytes": 16104,
+      "binary_sha256": "87fb6e6f12996431c7a1a07c7510128a938291af7c51247f1feacab85c16f5f4",
+      "samples_seconds": [
+        44.92649275300005,
+        45.02595588200006,
+        45.923856187999945,
+        45.26508679699987,
+        44.903780236999864
+      ]
+    },
+    "after": {
+      "compile_seconds": 0.03982798799995635,
+      "binary_bytes": 16056,
+      "binary_sha256": "3c67ea9825681675287c4fd433253b70bf8e0a38167877b312d65e278133a9a9",
+      "samples_seconds": [
+        0.6079677330000095,
+        0.6058923530000584,
+        0.6079099180000185,
+        0.6062872979999838,
+        0.6117779820001488
+      ]
+    },
+    "c": {
+      "compile_seconds": 0.03964192600005845,
+      "binary_bytes": 15968,
+      "binary_sha256": "209becf668259df692ef2322c10db40cb2875a91bdb149f480385896a6ecc710",
+      "samples_seconds": [
+        0.6075524700000869,
+        0.6057310830000233,
+        0.6087278140000763,
+        0.6129511579999871,
+        0.6086693330000799
+      ]
+    },
+    "rust": {
+      "compile_seconds": 0.13528397699997186,
+      "binary_bytes": 3974544,
+      "binary_sha256": "dcde5eea3e0e7df65e676f689f5b2f6fa1c37e5fb2189e9b6d4f7348428b83dd",
+      "samples_seconds": [
+        0.07771947800006274,
+        0.0774872189999769,
+        0.07751384900006997,
+        0.07736318299998857,
+        0.07767686600004708
+      ]
+    }
+  },
+  "emitter_build_seconds": {
+    "before": 1.4725283430000218,
+    "after": 2.1884935949999544
+  }
+}

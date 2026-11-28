@@ -852,12 +852,15 @@ static int prepare_build_output(const char* output, const char* entry) {
 #ifdef MZ_EMBEDDED_NATIVE
 /* Rust owns its allocations; only caller-owned strings cross this ABI. */
 extern int mz_compile_native(const char*, const char*, int, char*, size_t);
+extern int mz_compile_native_profile(const char*, const char*, const char*, char*, size_t);
 #endif
 
 static int native_build(const MzConfig* cfg, const char* entry, const char* output) {
 #ifdef MZ_EMBEDDED_NATIVE
     char error[2048] = {0};
-    int status = mz_compile_native(entry, output, cfg->build_release, error, sizeof(error));
+    int status = cfg->build_profile[0]
+        ? mz_compile_native_profile(entry, output, cfg->build_profile, error, sizeof(error))
+        : mz_compile_native(entry, output, cfg->build_release, error, sizeof(error));
     if (status != 0) fprintf(stderr, "mozhi build: %s\n", error);
     return status;
 #else
@@ -878,15 +881,23 @@ static int cmd_build(int argc, char** argv) {
         }
     }
     for (int i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "--release") == 0) cfg.build_release = 1;
-        else if (strcmp(argv[i], "--debug") == 0) cfg.build_release = 0;
-        else if ((strcmp(argv[i], "--mode") == 0 || strcmp(argv[i], "-o") == 0) && i + 1 < argc) {
+        if (strcmp(argv[i], "--release") == 0) { cfg.build_release = 1; cfg.build_profile[0] = 0; }
+        else if (strcmp(argv[i], "--debug") == 0) { cfg.build_release = 0; cfg.build_profile[0] = 0; }
+        else if ((strcmp(argv[i], "--mode") == 0 || strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--profile") == 0) && i + 1 < argc) {
             int mode = strcmp(argv[i], "--mode") == 0;
+            int profile = strcmp(argv[i], "--profile") == 0;
             const char* value = argv[++i];
             if (mode && strcmp(value, "native") != 0 && strcmp(value, "interpreter") != 0) {
                 fprintf(stderr, "mozhi build: mode must be interpreter or native\n"); return 1;
             }
-            if (mode) snprintf(cfg.build_mode, sizeof(cfg.build_mode), "%s", value);
+            if (profile) {
+                if (strcmp(value, "debug") != 0 && strcmp(value, "release") != 0 &&
+                    strcmp(value, "performance") != 0 && strcmp(value, "portable") != 0) {
+                    fprintf(stderr, "mozhi build: profile must be debug, release, performance or portable\n"); return 1;
+                }
+                snprintf(cfg.build_profile, sizeof(cfg.build_profile), "%s", value);
+            }
+            else if (mode) snprintf(cfg.build_mode, sizeof(cfg.build_mode), "%s", value);
             else if (strlen(value) < sizeof(cfg.build_output)) snprintf(cfg.build_output, sizeof(cfg.build_output), "%s", value);
             else { fprintf(stderr, "mozhi build: output path too long\n"); return 1; }
         } else { fprintf(stderr, "mozhi build: unknown or incomplete option '%s'\n", argv[i]); return 1; }
@@ -1167,7 +1178,7 @@ static void print_usage(void) {
     printf("  mozhi test [dir]            run *.test.mz files (default tests/)\n");
     printf("  mozhi fmt [path]            re-indent .mz files\n");
     printf("  mozhi lint [path]           parse checks + basic warnings\n");
-    printf("  mozhi build [--mode interpreter|native] [-o path] [--release|--debug]\n");
+    printf("  mozhi build [--mode interpreter|native] [-o path] [--release|--debug] [--profile name]\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");

@@ -148,6 +148,10 @@ int mz_config_load(MzConfig* cfg, const char* path, char* errbuf, size_t errlen)
                 snprintf(cfg->build_mode, sizeof(cfg->build_mode), "%.31s", sval);
             } else if (strcmp(key, "output") == 0 && is_str && sval[0]) {
                 snprintf(cfg->build_output, sizeof(cfg->build_output), "%s", sval);
+            } else if (strcmp(key, "profile") == 0 && is_str &&
+                       (strcmp(sval, "debug") == 0 || strcmp(sval, "release") == 0 ||
+                        strcmp(sval, "performance") == 0 || strcmp(sval, "portable") == 0)) {
+                snprintf(cfg->build_profile, sizeof(cfg->build_profile), "%.31s", sval);
             } else if (strcmp(key, "release") == 0 && is_bool) {
                 cfg->build_release = bool_val;
             } else {
