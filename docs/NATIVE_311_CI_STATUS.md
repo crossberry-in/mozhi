@@ -71,3 +71,34 @@ These CI sanitizer passes are stronger evidence than the local uninstrumented-st
 runs, but do not instrument generated native instructions or prove all races absent.
 The corrected ARM test must now pass the actual native runner before platform
 validation is claimed. No publication was attempted.
+
+## Verified green native run
+
+After pushing the C-char test correction as `27a7346`, dispatched:
+https://github.com/crossberry-in/mozhi/actions/runs/46128807463
+GitHub reports **completed / success** for all four jobs:
+- actual Linux x64 native build, unit/integration/docs/npm install tests, trace,
+  benchmark/mutations, native npm/deb artifact build: PASS;
+- actual Linux ARM64 equivalent job, including execution of emitted ARM code,
+  shared ABI, standalone, installed tarballs and RW→RX tracing: PASS;
+- rebuilt-standard-library address sanitizer: PASS;
+- rebuilt-standard-library thread sanitizer: PASS (no suppressions).
+
+The passing source commit is `27a7346e9c40e54b39d8ce4000925e873dee67eb`.
+This establishes actual ARM64 runtime validation for the implemented scalar
+profile, not just cross compilation. It supersedes the earlier "ARM unexecuted"
+checkpoint in the historical implementation/manual text. Both platform npm/deb
+artifacts and sanitizer diagnostic logs are attached to the successful run
+(retention 14 days). API evidence is retained under
+`benchmarks/results/native-311-exact/actions*-46128807463.json`.
+
+Local uninstrumented-std TSan warnings remain historical failed results; the clean
+rebuilt-std CI run must not be misreported as a suppression or proof of every
+possible race. Hand-emitted instructions still lack sanitizer instrumentation.
+
+All jobs in this **native conformance workflow** are green, not every master-spec
+release gate. npm publication remains blocked by missing full-language/stdlib
+compatibility and complete security/SBOM/provenance/RC requirements. No registry
+publish or GitHub release was performed, and private:true was not removed.
+The /bin sandbox installation is still the tested local native 3.11.0 executable;
+no installation on the user's own machine or registry install is claimed.
