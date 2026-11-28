@@ -1,0 +1,7 @@
+[package]
+name = "mozhi-mzx"
+version = "3.11.0-dev.1"
+edition = "2021"
+license = "MIT"
+[dependencies]
+mozhi-mir = { path = "../mir" }

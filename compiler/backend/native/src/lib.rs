@@ -1,13 +1,418 @@
-//! Native backend — direct machine code generation
-//!
-//! Part of the Mozhi programming language.
-//! https://github.com/crossberry-in/mozhi
-
-#![allow(dead_code)]
-#![allow(unused_imports)]
-
-// TODO: Implement mozhi-backend-native
-// This is a stub crate — implementation will be added in upcoming versions.
-
-/// Crate version
-pub const VERSION: &str = "0.1.0";
+//! Experimental spill-everything native emitter, no assembler/compiler process.
+//! ABI and proof obligations: docs/NATIVE_311_DESIGN.md. Arithmetic helpers are
+//! distinct native intrinsics; no instruction-fetch/bytecode-dispatch runtime.
+use mozhi_mir::*;
+#[derive(Clone)]
+pub struct Imports {
+    pub binary: [usize; 11],
+    pub truthy: usize,
+    pub not: usize,
+    pub neg: usize,
+    pub print: usize,
+    pub call: usize,
+    pub tick: usize,
+}
+#[derive(Clone, Copy)]
+pub enum Target {
+    LinuxX64,
+    LinuxArm64,
+}
+fn bits(c: &Constant) -> (u64, u64) {
+    match c {
+        Constant::Int(v) => (*v as u64, 0),
+        Constant::Float(v) => (*v, 1),
+        Constant::Bool(v) => (*v as u64, 2),
+        Constant::String(v) => (*v as u64, 3),
+    }
+}
+pub fn emit(f: &Function, imports: &Imports, target: Target) -> Result<Vec<u8>, String> {
+    if f.slots.len() > MAX_SLOTS || f.params as usize > MAX_PARAMS || f.blocks.len() > MAX_BLOCKS {
+        return Err("JIT001: function budget exceeded".into());
+    }
+    match target {
+        Target::LinuxX64 => x64::emit(f, imports),
+        Target::LinuxArm64 => arm64::emit(f, imports),
+    }
+}
+mod x64 {
+    use super::*;
+    struct E {
+        b: Vec<u8>,
+        fix: Vec<(usize, Option<usize>)>,
+    }
+    impl E {
+        fn bytes(&mut self, b: &[u8]) {
+            self.b.extend(b)
+        }
+        fn imm32(&mut self, n: usize) {
+            self.b.extend((n as u32).to_le_bytes());
+        }
+        fn movabs(&mut self, n: u64) {
+            self.bytes(&[0x48, 0xb8]);
+            self.b.extend(n.to_le_bytes());
+        }
+        fn load(&mut self, off: usize) {
+            self.bytes(&[0x49, 0x8b, 0x85]);
+            self.imm32(off);
+        }
+        fn store(&mut self, off: usize) {
+            self.bytes(&[0x49, 0x89, 0x85]);
+            self.imm32(off);
+        }
+        fn copy(&mut self, d: usize, s: usize) {
+            self.load(s);
+            self.store(d);
+            self.load(s + 8);
+            self.store(d + 8);
+        }
+        fn arg(&mut self, reg: u8, off: usize) {
+            self.bytes(&[0x49, 0x8d, 0x85 | (reg << 3)]);
+            self.imm32(off);
+        }
+        fn ctx(&mut self) {
+            self.bytes(&[0x4c, 0x89, 0xe7]);
+        }
+        fn jmp(&mut self, target: Option<usize>) {
+            self.bytes(&[0xe9]);
+            let p = self.b.len();
+            self.imm32(0);
+            self.fix.push((p, target));
+        }
+        fn call(&mut self, p: usize) {
+            self.movabs(p as u64);
+            self.bytes(&[0xff, 0xd0, 0x85, 0xc0, 0x0f, 0x84]);
+            let at = self.b.len();
+            self.imm32(0);
+            self.fix.push((at, None));
+        }
+    }
+    pub fn emit(f: &Function, i: &Imports) -> Result<Vec<u8>, String> {
+        let mut e = E {
+            b: vec![],
+            fix: vec![],
+        };
+        let scratch = f.slots.len() * 16;
+        let frame = (scratch + MAX_PARAMS * 16 + 15) / 16 * 16 + 8;
+        // SysV: entry rsp%16=8; rbp/r12/r13/r14 are preserved; calls use rsp%16=0.
+        e.bytes(&[
+            0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+        ]);
+        let mut remain = frame;
+        while remain > 0 {
+            let n = remain.min(4096);
+            e.bytes(&[0x48, 0x81, 0xec]);
+            e.imm32(n);
+            e.bytes(&[0xc6, 0x04, 0x24, 0]);
+            remain -= n;
+        }
+        e.bytes(&[0x49, 0x89, 0xfc, 0x49, 0x89, 0xd6, 0x49, 0x89, 0xe5]);
+        for p in 0..f.params as usize {
+            for off in [p * 16, p * 16 + 8] {
+                e.bytes(&[0x48, 0x8b, 0x86]);
+                e.imm32(off);
+                e.store(off);
+            }
+        }
+        let mut labels = Vec::new();
+        for block in &f.blocks {
+            labels.push(e.b.len());
+            e.ctx();
+            e.call(i.tick);
+            for ins in &block.instructions {
+                match ins {
+                    Inst::Const(d, c) => {
+                        let (b, t) = bits(c);
+                        e.movabs(b);
+                        e.store(*d as usize * 16);
+                        e.movabs(t);
+                        e.store(*d as usize * 16 + 8);
+                    }
+                    Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
+                    Inst::Binary(d, op, a, b) => {
+                        e.ctx();
+                        e.arg(6, *a as usize * 16);
+                        e.arg(2, *b as usize * 16);
+                        e.arg(1, *d as usize * 16);
+                        e.call(i.binary[*op as usize]);
+                    }
+                    Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
+                        e.ctx();
+                        e.arg(6, *s as usize * 16);
+                        e.arg(2, *s as usize * 16);
+                        e.arg(1, *d as usize * 16);
+                        e.call(match ins {
+                            Inst::Truthy(..) => i.truthy,
+                            Inst::Not(..) => i.not,
+                            _ => i.neg,
+                        });
+                    }
+                    Inst::Print(s) => {
+                        e.ctx();
+                        e.arg(6, *s as usize * 16);
+                        e.arg(2, *s as usize * 16);
+                        e.arg(1, *s as usize * 16);
+                        e.call(i.print);
+                    }
+                    Inst::Call {
+                        dst,
+                        function,
+                        args,
+                    } => {
+                        for (n, s) in args.iter().enumerate() {
+                            e.copy(scratch + n * 16, *s as usize * 16);
+                        }
+                        e.ctx();
+                        e.bytes(&[0xbe]);
+                        e.imm32(*function as usize);
+                        e.arg(2, scratch);
+                        e.bytes(&[0xb9]);
+                        e.imm32(args.len());
+                        e.bytes(&[0x4d, 0x8d, 0x85]);
+                        e.imm32(*dst as usize * 16);
+                        e.call(i.call);
+                    }
+                }
+            }
+            match block.term {
+                Term::Jump(t) => e.jmp(Some(t as usize)),
+                Term::Branch { cond, yes, no } => {
+                    e.load(cond as usize * 16);
+                    e.bytes(&[0x48, 0x85, 0xc0, 0x0f, 0x85]);
+                    let p = e.b.len();
+                    e.imm32(0);
+                    e.fix.push((p, Some(yes as usize)));
+                    e.jmp(Some(no as usize));
+                }
+                Term::Return(s) => {
+                    for off in [0, 8] {
+                        e.load(s as usize * 16 + off);
+                        e.bytes(&[0x49, 0x89, 0x86]);
+                        e.imm32(off);
+                    }
+                    e.bytes(&[0xb8, 1, 0, 0, 0]);
+                    e.jmp(None);
+                }
+            }
+        }
+        let end = e.b.len();
+        e.bytes(&[0x48, 0x81, 0xc4]);
+        e.imm32(frame);
+        e.bytes(&[0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0xc3]);
+        for (at, t) in e.fix {
+            let to = match t {
+                Some(t) => *labels.get(t).ok_or("JIT001: bad branch")?,
+                None => end,
+            };
+            let delta =
+                i32::try_from(to as i64 - at as i64 - 4).map_err(|_| "JIT001: relocation range")?;
+            e.b[at..at + 4].copy_from_slice(&delta.to_le_bytes());
+        }
+        Ok(e.b)
+    }
+}
+mod arm64 {
+    use super::*;
+    struct E {
+        w: Vec<u32>,
+        fix: Vec<(usize, Option<usize>)>,
+    }
+    impl E {
+        fn word(&mut self, w: u32) {
+            self.w.push(w)
+        }
+        fn imm(&mut self, r: u32, v: u64) {
+            self.word(0xd2800000 | ((v as u32 & 0xffff) << 5) | r);
+            for h in 1..4 {
+                self.word(0xf2800000 | (h << 21) | ((((v >> (h * 16)) & 0xffff) as u32) << 5) | r);
+            }
+        }
+        fn load(&mut self, r: u32, base: u32, off: usize) {
+            self.word(0xf9400000 | ((off as u32 / 8) << 10) | (base << 5) | r)
+        }
+        fn store(&mut self, r: u32, base: u32, off: usize) {
+            self.word(0xf9000000 | ((off as u32 / 8) << 10) | (base << 5) | r)
+        }
+        fn copy(&mut self, d: usize, s: usize) {
+            for x in [0, 8] {
+                self.load(9, 20, s + x);
+                self.store(9, 20, d + x);
+            }
+        }
+        fn arg(&mut self, r: u32, off: usize) {
+            self.imm(9, off as u64);
+            self.word(0x8b000000 | (9 << 16) | (20 << 5) | r);
+        }
+        fn ctx(&mut self) {
+            self.word(0xaa1303e0);
+        }
+        fn jump(&mut self, t: Option<usize>) {
+            let p = self.w.len();
+            self.word(0x14000000);
+            self.fix.push((p, t));
+        }
+        fn call(&mut self, p: usize) {
+            self.imm(16, p as u64);
+            self.word(0xd63f0200);
+            self.word(0xb5000040);
+            self.jump(None);
+        }
+        fn stack(&mut self, n: usize, sub: bool) {
+            let mut rem = n;
+            while rem > 0 {
+                let x = rem.min(4080);
+                self.word((if sub { 0xd10003ff } else { 0x910003ff }) | ((x as u32) << 10));
+                if sub {
+                    self.store(31, 31, 0);
+                }
+                rem -= x;
+            }
+        }
+    }
+    pub fn emit(f: &Function, i: &Imports) -> Result<Vec<u8>, String> {
+        let mut e = E {
+            w: vec![],
+            fix: vec![],
+        };
+        let scratch = f.slots.len() * 16;
+        let frame = (scratch + MAX_PARAMS * 16 + 15) / 16 * 16;
+        // AAPCS64 x19/x20/x21 + fp/lr preserved; stack always aligned to 16.
+        for w in [
+            0xd503245f, 0xa9bf7bfd, 0x910003fd, 0xa9bf53f3, 0xa9bf7ff5, 0xaa0003f3, 0xaa0203f5,
+        ] {
+            e.word(w);
+        }
+        e.stack(frame, true);
+        e.word(0x910003f4);
+        for p in 0..f.params as usize {
+            for x in [p * 16, p * 16 + 8] {
+                e.load(9, 1, x);
+                e.store(9, 20, x);
+            }
+        }
+        let mut labels = Vec::new();
+        for block in &f.blocks {
+            labels.push(e.w.len());
+            e.ctx();
+            e.call(i.tick);
+            for ins in &block.instructions {
+                match ins {
+                    Inst::Const(d, c) => {
+                        let (b, t) = bits(c);
+                        e.imm(9, b);
+                        e.store(9, 20, *d as usize * 16);
+                        e.imm(9, t);
+                        e.store(9, 20, *d as usize * 16 + 8);
+                    }
+                    Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
+                    Inst::Binary(d, op, a, b) => {
+                        e.ctx();
+                        e.arg(1, *a as usize * 16);
+                        e.arg(2, *b as usize * 16);
+                        e.arg(3, *d as usize * 16);
+                        e.call(i.binary[*op as usize]);
+                    }
+                    Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
+                        e.ctx();
+                        e.arg(1, *s as usize * 16);
+                        e.arg(2, *s as usize * 16);
+                        e.arg(3, *d as usize * 16);
+                        e.call(match ins {
+                            Inst::Truthy(..) => i.truthy,
+                            Inst::Not(..) => i.not,
+                            _ => i.neg,
+                        });
+                    }
+                    Inst::Print(s) => {
+                        e.ctx();
+                        e.arg(1, *s as usize * 16);
+                        e.arg(2, *s as usize * 16);
+                        e.arg(3, *s as usize * 16);
+                        e.call(i.print);
+                    }
+                    Inst::Call {
+                        dst,
+                        function,
+                        args,
+                    } => {
+                        for (n, s) in args.iter().enumerate() {
+                            e.copy(scratch + n * 16, *s as usize * 16);
+                        }
+                        e.ctx();
+                        e.imm(1, *function as u64);
+                        e.arg(2, scratch);
+                        e.imm(3, args.len() as u64);
+                        e.arg(4, *dst as usize * 16);
+                        e.call(i.call);
+                    }
+                }
+            }
+            match block.term {
+                Term::Jump(t) => e.jump(Some(t as usize)),
+                Term::Branch { cond, yes, no } => {
+                    e.load(9, 20, cond as usize * 16);
+                    e.word(0xb4000049);
+                    e.jump(Some(yes as usize));
+                    e.jump(Some(no as usize));
+                }
+                Term::Return(s) => {
+                    for x in [0, 8] {
+                        e.load(9, 20, s as usize * 16 + x);
+                        e.store(9, 21, x);
+                    }
+                    e.imm(0, 1);
+                    e.jump(None);
+                }
+            }
+        }
+        let end = e.w.len();
+        e.stack(frame, false);
+        for w in [0xa8c17ff5, 0xa8c153f3, 0xa8c17bfd, 0xd65f03c0] {
+            e.word(w);
+        }
+        for (at, t) in e.fix {
+            let to = match t {
+                Some(t) => *labels.get(t).ok_or("JIT001: bad branch")?,
+                None => end,
+            };
+            let delta = to as i64 - at as i64;
+            if !(-(1 << 25)..1 << 25).contains(&delta) {
+                return Err("JIT001: relocation range".into());
+            }
+            e.w[at] = 0x14000000 | ((delta as u32) & 0x03ffffff);
+        }
+        Ok(e.w.into_iter().flat_map(u32::to_le_bytes).collect())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn imports() -> Imports {
+        Imports {
+            binary: [0; 11],
+            truthy: 0,
+            not: 0,
+            neg: 0,
+            print: 0,
+            call: 0,
+            tick: 0,
+        }
+    }
+    #[test]
+    fn both_targets_emit_real_prologue_and_return() {
+        let f = Function {
+            name: "f".into(),
+            params: 0,
+            slots: vec![Type::Number],
+            blocks: vec![Block {
+                instructions: vec![Inst::Const(0, Constant::Int(42))],
+                term: Term::Return(0),
+            }],
+        };
+        let x = emit(&f, &imports(), Target::LinuxX64).unwrap();
+        assert_eq!(&x[..4], &[0xf3, 0x0f, 0x1e, 0xfa]);
+        assert_eq!(x.last(), Some(&0xc3));
+        let a = emit(&f, &imports(), Target::LinuxArm64).unwrap();
+        assert_eq!(&a[..4], &0xd503245fu32.to_le_bytes());
+        assert_eq!(&a[a.len() - 4..], &0xd65f03c0u32.to_le_bytes());
+    }
+}

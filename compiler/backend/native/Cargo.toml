@@ -10,3 +10,6 @@ name = "mozhi_backend_native"
 path = "src/lib.rs"
 
 # Dependencies will be added as features are implemented
+
+[dependencies]
+mozhi-mir = { path = "../../mir" }

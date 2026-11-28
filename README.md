@@ -10,6 +10,11 @@ Mozhi language · CLI · web platform · packages · apps
 
 Mozhi runs `.mz` programs, serves web applications, manages packages, and builds installable app bundles. It includes a command-line workflow for development, testing, and distribution.
 
+> **3.11 native development:** an opt-in Rust `mz` now implements experimental
+> typed MIR/MZX, lazy native JIT, shared hosting and embedded standalone execution.
+> It is **not a complete 3.11.0 release or full-language replacement**. The
+> published 3.10.0 package is unchanged. See [native development status and commands](docs/NATIVE_311.md).
+
 > **npm release 3.10.0:** one public CLI (`mozhi` / `mz`), with native
 > compilation integrated internally. No separate Mozhi compiler installation
 > is needed. A host C compiler is still required for native builds, which

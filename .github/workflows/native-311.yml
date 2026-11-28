@@ -1,0 +1,77 @@
+name: Native 3.11 development conformance (not publication)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'compiler/**'
+      - 'runtime/engine/**'
+      - 'tests/native311*'
+      - 'benchmarks/native311.py'
+      - 'tests/fixtures/native311/**'
+      - 'scripts/native311_package.py'
+      - 'npm/native-notices/**'
+      - '.github/workflows/native-311.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+          components: rustfmt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Native build and unit tests, no third-party crate downloads
+        run: |
+          cargo test --locked --offline --workspace --all-targets
+          cargo build --locked --offline --release -p mozhi -p mozhi-engine
+          cargo build --locked --offline --release -p mozhi-engine --example native311_bench
+      - name: Build existing compatibility reference
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsqlite3-dev
+          make -C interpreter -j2
+      - name: Native JIT, shared ABI, standalone and C differential tests
+        env:
+          MOZHI_311_BIN: ${{ github.workspace }}/target/release/mz
+          MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
+        run: |
+          python3 -B tests/native311_test.py
+          python3 -B tests/native311_package_test.py
+          python3 -B tests/native311_trace.py --binary target/release/mz
+      - name: Verified baseline (not a cross-machine performance gate)
+        run: |
+          python3 -B benchmarks/native311.py --output target/native311-benchmark.json
+          python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 1000
+      # No publish step and no secrets. ARM64 support is conditional on this job
+      # passing on actual ARM64 hardware; cross compilation alone is insufficient.
+  instrumented:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2025-02-20
+          components: rust-src
+      - name: Rebuild standard library with sanitizer, do not suppress reports
+        env:
+          RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Cforce-frame-pointers=yes
+        run: |
+          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu \
+            -p mozhi-mir -p mozhi-mzx -p mozhi-frontend -p mozhi-engine -p mozhi-optimizer --lib --tests

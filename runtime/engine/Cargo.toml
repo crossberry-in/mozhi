@@ -1,0 +1,16 @@
+[package]
+name = "mozhi-engine"
+version = "3.11.0-dev.1"
+edition = "2021"
+license = "MIT"
+[dependencies]
+mozhi-mir = { path = "../../compiler/mir" }
+mozhi-backend-native = { path = "../../compiler/backend/native" }
+mozhi-mzx = { path = "../../compiler/mzx" }
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dev-dependencies]
+mozhi-frontend = { path = "../../compiler/frontend" }
+mozhi-optimizer = { path = "../../compiler/optimizer" }
