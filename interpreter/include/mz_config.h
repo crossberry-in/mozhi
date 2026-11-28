@@ -7,6 +7,9 @@ typedef struct {
     char project_name[256];
     char project_version[64];
     char project_entry[512];
+    char build_mode[32];       /* interpreter (bundle) or native (machine code) */
+    char build_output[512];    /* project-relative output file */
+    int build_release;
     char server_host[128];
     int server_port;
     int server_read_timeout;

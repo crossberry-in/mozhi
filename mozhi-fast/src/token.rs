@@ -21,7 +21,7 @@ pub enum Tok {
     // brackets
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
     // keywords
-    Const, Fn, If, Else, Match, While, For, In, From, Break, Continue, Return,
+    Let, Const, Fn, If, Else, Match, While, For, In, From, Break, Continue, Return,
     Import, Public, Private, Struct, Enum, Trait, Impl, Async, Await,
     Try, Catch, Throw, Defer, True, False, Null,
 }

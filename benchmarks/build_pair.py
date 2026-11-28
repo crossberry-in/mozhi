@@ -61,7 +61,7 @@ def main():
                     (stage / name).write_bytes(source)
             destination = output / variant
             destination.mkdir()
-            command = ['make', '-C', str(stage / 'interpreter'), '-j2', 'CC=' + args.cc]
+            command = ['make', '-C', str(stage / 'interpreter'), '-j2', 'CC=' + args.cc, 'RUSTC=' + rustc]
             if args.ldlibs:
                 command.append('LDLIBS=' + args.ldlibs)
             if args.sqlite_include:

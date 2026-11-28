@@ -813,8 +813,61 @@ static int resolve_module_file(const char* name, char* out, size_t outsize) {
     return 0;
 }
 
+/* Output paths are project-relative and may not traverse symlink directories.
+ * Never pass user paths or compiler settings through a shell. */
+static int build_output_path(const MzConfig* cfg, char* out, size_t len) {
+    if (cfg->build_output[0]) snprintf(out, len, "%s", cfg->build_output);
+    else snprintf(out, len, strcmp(cfg->build_mode, "native") == 0
+                  ? "dist/release/%s" : "dist/%s.mz",
+                  cfg->project_name[0] ? cfg->project_name : "app");
+    if (!out[0] || out[0] == '/' || strchr(out, '\\') || strchr(out, ':') ||
+        out[strlen(out) - 1] == '/') return 0;
+    char copy[PATH_MAX];
+    snprintf(copy, sizeof(copy), "%s", out);
+    char* save = NULL;
+    for (char* part = strtok_r(copy, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+        if (strcmp(part, "..") == 0 || strcmp(part, ".") == 0) return 0;
+    }
+    return 1;
+}
+
+static int prepare_build_output(const char* output, const char* entry) {
+    char partial[PATH_MAX];
+    snprintf(partial, sizeof(partial), "%s", output);
+    struct stat st, src;
+    for (char* p = partial; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(partial, 0755) != 0 && errno != EEXIST) return 0;
+        if (lstat(partial, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+        *p = '/';
+    }
+    if (lstat(output, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) return 0;
+        if (stat(entry, &src) == 0 && src.st_dev == st.st_dev && src.st_ino == st.st_ino) return 0;
+    }
+    return 1;
+}
+
+#ifdef MZ_EMBEDDED_NATIVE
+/* Rust owns its allocations; only caller-owned strings cross this ABI. */
+extern int mz_compile_native(const char*, const char*, int, char*, size_t);
+#endif
+
+static int native_build(const MzConfig* cfg, const char* entry, const char* output) {
+#ifdef MZ_EMBEDDED_NATIVE
+    char error[2048] = {0};
+    int status = mz_compile_native(entry, output, cfg->build_release, error, sizeof(error));
+    if (status != 0) fprintf(stderr, "mozhi build: %s\n", error);
+    return status;
+#else
+    fprintf(stderr, "mozhi build: this source-only Mozhi build has native compilation disabled.\n"
+                    "  Rebuild Mozhi with MOZHI_NATIVE=1 and a Rust toolchain; no separate CLI is needed.\n");
+    return 1;
+#endif
+}
+
 static int cmd_build(int argc, char** argv) {
-    (void)argc; (void)argv;
     char errbuf[512];
     MzConfig cfg;
     mz_config_init(&cfg);
@@ -824,11 +877,32 @@ static int cmd_build(int argc, char** argv) {
             return 1;
         }
     }
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--release") == 0) cfg.build_release = 1;
+        else if (strcmp(argv[i], "--debug") == 0) cfg.build_release = 0;
+        else if ((strcmp(argv[i], "--mode") == 0 || strcmp(argv[i], "-o") == 0) && i + 1 < argc) {
+            int mode = strcmp(argv[i], "--mode") == 0;
+            const char* value = argv[++i];
+            if (mode && strcmp(value, "native") != 0 && strcmp(value, "interpreter") != 0) {
+                fprintf(stderr, "mozhi build: mode must be interpreter or native\n"); return 1;
+            }
+            if (mode) snprintf(cfg.build_mode, sizeof(cfg.build_mode), "%s", value);
+            else if (strlen(value) < sizeof(cfg.build_output)) snprintf(cfg.build_output, sizeof(cfg.build_output), "%s", value);
+            else { fprintf(stderr, "mozhi build: output path too long\n"); return 1; }
+        } else { fprintf(stderr, "mozhi build: unknown or incomplete option '%s'\n", argv[i]); return 1; }
+    }
     const char* entry = cfg.project_entry[0] ? cfg.project_entry : "main.mz";
     if (!path_exists(entry)) {
         fprintf(stderr, "mozhi build: entry '%s' not found (set [project] entry in mozhi.toml)\n", entry);
         return 1;
     }
+
+    char outpath[PATH_MAX];
+    if (!build_output_path(&cfg, outpath, sizeof(outpath)) || !prepare_build_output(outpath, entry)) {
+        fprintf(stderr, "mozhi build: unsafe/unwritable output path (must stay inside project and not overwrite entry)\n");
+        return 1;
+    }
+    if (strcmp(cfg.build_mode, "native") == 0) return native_build(&cfg, entry, outpath);
 
     /* resolve all imports recursively */
     char queue[128][PATH_MAX];
@@ -863,10 +937,7 @@ static int cmd_build(int argc, char** argv) {
     if (unresolved > 0) return 1;
 
     /* emit bundle: dependencies in topo-ish order (excluding entry), then entry */
-    ensure_dir("dist");
-    char outpath[PATH_MAX];
     const char* appname = cfg.project_name[0] ? cfg.project_name : "app";
-    snprintf(outpath, sizeof(outpath), "dist/%s.mz", appname);
 
     FILE* out = fopen(outpath, "wb");
     if (!out) {
@@ -916,6 +987,26 @@ static int cmd_build(int argc, char** argv) {
 
     printf("build: verified %d file(s), wrote %s\n", vn, outpath);
     return 0;
+}
+
+/* `mozhi run` with no file selects the project mode. Explicit .mz file
+ * execution remains interpreted for compatibility and tests. */
+static int cmd_run_project(void) {
+    MzConfig cfg;
+    char err[512], output[PATH_MAX];
+    mz_config_init(&cfg);
+    if (!mz_config_load(&cfg, "mozhi.toml", err, sizeof(err))) {
+        fprintf(stderr, "mozhi run: %s\n", err); return 1;
+    }
+    const char* entry = cfg.project_entry[0] ? cfg.project_entry : "main.mz";
+    if (strcmp(cfg.build_mode, "interpreter") == 0) return run_file(entry, 0);
+    if (!build_output_path(&cfg, output, sizeof(output)) || cmd_build(0, NULL) != 0) return 1;
+    char* absolute = realpath(output, NULL);
+    if (!absolute) { perror("mozhi run"); return 1; }
+    execl(absolute, absolute, (char*)NULL);
+    perror("mozhi run: cannot execute build output");
+    free(absolute);
+    return 1;
 }
 
 /* ================= mozhi dev / serve ================= */
@@ -1076,7 +1167,8 @@ static void print_usage(void) {
     printf("  mozhi test [dir]            run *.test.mz files (default tests/)\n");
     printf("  mozhi fmt [path]            re-indent .mz files\n");
     printf("  mozhi lint [path]           parse checks + basic warnings\n");
-    printf("  mozhi build [--release]     verify imports, emit dist/ bundle\n");
+    printf("  mozhi build [--mode interpreter|native] [-o path] [--release|--debug]\n");
+    printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
     printf("\nglobal options (before any command; the short alias 'mz' behaves identically):\n");
@@ -1128,6 +1220,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (strcmp(cmd, "run") == 0) {
+        if (argc == 2 && path_exists("mozhi.toml")) return cmd_run_project();
         if (argc < 3) {
             MZDiagnostics d;
             diag_setup(&d, NULL, "<cli>");
