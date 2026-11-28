@@ -5,12 +5,16 @@ wrap that built-in; they do **not** load machine code. The optional numeric
 executable prints `42`, demonstrating the binary package lifecycle independently.
 Filesystem imports are not yet supported by the numeric native compiler.
 
-Keep `package.toml` and `mozhi.toml` synchronized.
+Use Mozhi 3.10.0+ from npm and a host C compiler. The native compiler is
+embedded in `mozhi` / `mz`; do not install a separate Mozhi compiler or set
+`MOZHI_FAST_BIN`. See the [build guide](../../docs/BUILD.md).
+Keep `package.toml` and `mozhi.toml` synchronized. From the repository root:
 
 ```sh
+npm install -g @crossberryweb/mozhi@latest
+cd examples/fsdemo
 mz --no-ai test
-# Requires a separately built mozhi-fast and a host C compiler:
-export MOZHI_FAST_BIN=/absolute/path/to/mozhi-fast
+# The following native build also needs the host C compiler:
 mz pkg build . --native
 ./dist/release/fsdemo-tool
 mz install ./fsdemo.mz.pkg.zip --local
@@ -31,9 +35,13 @@ The manual **Verify nxc filesystem package** workflow installs the live
 fsdemo` in a temporary directory, overlays this example, and runs
 `tests/nxc_fs_integration.py`. It downloads the published npm CLI, builds the
 native compiler from this checkout, builds a real Linux ELF, and checks both
-source imports and installed executable execution.
+source imports and installed executable execution. **That historical workflow
+is still pinned to npm 3.9.0 and its external backend.** Its Rust-build and
+`MOZHI_FAST_BIN` setup are legacy test infrastructure, not requirements for
+users of npm 3.10.0. This documentation change does not migrate that workflow.
 
-For a local run with `nxc`, `mz`, and `MOZHI_FAST_BIN` already configured:
+For a local run from the repository root with `nxc`, Mozhi 3.10.0+ (`mz`),
+and a host C compiler already installed:
 
 ```sh
 NXC_TEST_OUTPUT="$(mktemp -d)" python3 tests/nxc_fs_integration.py
@@ -52,7 +60,7 @@ environment. Credentials are never committed. Then explicitly dispatch:
 
 ```sh
 gh workflow run release.yml --ref arena/5489fe5b-mozhi \
-  -f version=v3.9.0 -f component=nxc-publish
+  -f version=v3.10.0 -f component=nxc-publish
 ```
 
 This first builds and verifies locally, publishes `fsdemo@0.1.0` using the

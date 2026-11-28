@@ -21,7 +21,12 @@ name** — clicking it **opens the app in a full window**.
         full app window ◀────────────────────────── tap icon ───────┘
 ```
 
-This guide describes the currently supported app workflow and its behavior.
+This guide describes the app workflow available through the npm 3.10.0 CLI.
+Install or upgrade with `npm install -g @crossberryweb/mozhi@latest`.
+`mozhi` and `mz` are equivalent names for the same tool. Web apps use
+interpreter mode: the numeric native compiler does not support their imports
+or dynamic features. An app `.pkg` is not a native machine-code executable.
+See [build-mode limits](BUILD.md#current-native-language-subset).
 
 ---
 

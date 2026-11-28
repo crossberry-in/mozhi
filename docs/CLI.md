@@ -1,6 +1,17 @@
-# Mozhi CLI Reference (v3.2)
+# Mozhi CLI Reference (v3.10.0)
 
-Use the `mozhi` or `mz` command installed with the official distribution.
+Mozhi is one language with one public CLI, available as `mozhi` and the
+identical short alias `mz`.
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+mz --version                       # Mozhi 3.10.0
+mozhi --version                    # Mozhi 3.10.0
+```
+
+Use `@crossberryweb/mozhi@3.10.0` to pin this release. The npm package bundles
+Linux x64/ARM64 runtimes. Native builds need a host C compiler, not a separate
+Mozhi compiler or Rust installation. See [platform and build details](BUILD.md).
 
 ## Commands
 
@@ -8,7 +19,12 @@ Use the `mozhi` or `mz` command installed with the official distribution.
 Starts the interactive REPL with all native modules available.
 
 ### mozhi run [file.mz]  |  mozhi <file.mz>
-Executes a script. Errors are reported as structured diagnostics on
+With a file, executes it in interpreter mode, regardless of `[build] mode`.
+Without a file, `mozhi run` loads `mozhi.toml` and uses the configured project
+mode; native mode builds and runs the executable. Without a project or file,
+it reports the missing-script diagnostic.
+
+Interpreter errors are reported as structured diagnostics on
 stderr (codes, caret spans, suggested fixes, docs links — see
 "Diagnostics" below) and the process exits 1. Program output goes to
 stdout, diagnostics to stderr, so both can be piped independently.
@@ -57,8 +73,21 @@ modules are stripped; native imports stay). Fails on unresolved imports.
 
 `[build] mode = "native"` selects the native executable build mode;
 `output = "dist/release/app"` sets the executable location and `release =
-true/false` selects optimization/debug settings. Requires the supported native build tools. `mz run` with no file runs the
-configured project mode; explicit `.mz` execution stays interpreted.
+true/false` selects optimization/debug settings. In npm 3.10.0 the compiler is
+linked into the same executable: no `mozhi-fast` installation is required and
+`MOZHI_FAST_BIN` is ignored. A host `cc` (or an executable path in `CC`) and
+its development libraries are required only when creating native binaries.
+
+```sh
+mozhi build --mode native --release -o dist/release/tool
+mz build --mode native --debug -o debug/tool
+mz build --mode interpreter -o dist/tool.mz
+```
+
+`mz run` with no file runs the configured project mode; explicit `.mz`
+execution stays interpreted. Native compiler failures currently use plain
+`mozhi build:` diagnostics; do not assume the interpreter JSON schema for
+that path.
 Native mode currently supports a numeric subset and rejects imports and
 dynamic features. See **[Project builds and native releases](BUILD.md)** for
 configuration, supported features, limits and package binary publishing.
@@ -67,7 +96,7 @@ configuration, supported features, limits and package binary publishing.
 
 Handled natively by the npm launcher (no interpreter start). The full
 lifecycle — `.mz` sources -> `.pkg` release -> install -> launcher -> full
-window — is documented in **docs/APPS.md**.
+window — is documented in the **[app guide](APPS.md)**.
 
 ```
 mz app new <name> [dir]        scaffold an app project (--id, --label, --port)

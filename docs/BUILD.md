@@ -1,5 +1,29 @@
 # Project builds and native releases
 
+Mozhi 3.10.0 is published on npm with one public CLI (`mozhi`, alias `mz`).
+The Linux x64/ARM64 npm binaries include the internal compiler. A host C
+compiler and development libraries are still required for native builds;
+Rust is not a user-side requirement.
+
+## Install and build a numeric program
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+mz --version                       # Mozhi 3.10.0
+mkdir numeric-demo
+cd numeric-demo
+printf 'echo(6 * 7)\n' > main.mz
+mozhi build --mode native --release -o dist/release/demo
+./dist/release/demo                 # 42
+```
+
+`mz build` is equivalent to `mozhi build`. To use a specific compiler,
+set `CC` to its executable name/path, not a shell command with flags.
+The generated executable runs without Mozhi, Rust or a compiler installed,
+though it may depend on normal system libraries.
+
+## Configure project mode
+
 Mozhi supports two explicit `[build]` modes in `mozhi.toml`:
 
 ```toml
@@ -79,6 +103,29 @@ embedding and validating native mode in those release paths is still pending.
 Older published npm 3.9.0 and existing prebuilt artifacts are unchanged by
 these source changes. The 3.10.0 npm release distributes the unified CLI.
 
+### Unreleased source-tree integer optimization
+
+The current source tree adds a conservative, range-proved integer path with
+`uint32_t`, `uint64_t` and `int64_t` storage, exact integer output, safe modulo
+lowering, constant propagation and loop-invariant motion. This is **not** in
+the immutable npm 3.10.0 package. Unproved programs retain the general numeric
+emitter rather than receiving speculative unsigned rewrites.
+
+Source builds also accept `--profile debug|release|performance|portable`:
+
+```sh
+mz build --mode native --profile portable -o dist/release/tool
+CC=clang mozhi build --mode native --profile performance -o dist/local/tool
+```
+
+`[build] profile = "portable"` is the TOML equivalent and overrides `release`
+when both are set. CLI profile/debug/release settings override TOML; the last
+such CLI flag wins. Performance mode explicitly opts into supported host
+`-march=native` tuning after a target/flag probe; portable/release do not use
+host-specific flags. `CC` is one executable name/path, not a shell command.
+See the [proof and profile design](NATIVE_INTEGER_OPTIMIZATION.md) and
+[measured 500M-iteration results](NATIVE_OPTIMIZATION_REPORT.md).
+
 ### Current native language subset
 
 Supported: numeric scalar bindings (`let`, `var`, implicit assignment,
@@ -88,8 +135,11 @@ operators, `if`/`else`, `while`, C-style `for`, `break`/`continue`, and
 `sqrt`, `abs`, `floor`, `ceil`, `round`, `exp`, `log`/`ln`, `pow`, `min`,
 `max`, `int`, `float`.
 
-Native numeric values do not provide the full dynamic type system or exact 64-bit integer semantics. Integer literals beyond the exact
-binary64 range are rejected. Accumulated values can still lose precision.
+The published 3.10.0/general numeric path does not provide the full dynamic
+type system or exact 64-bit integer semantics. On that path, integer literals
+beyond the exact binary64 range are rejected. The unreleased proved integer
+path can preserve exact int64 values, but is not a full replacement for the
+general emitter. Accumulated values can still lose precision.
 Do not use this mode for exact large-integer arithmetic. Strings are only
 supported as literal print arguments, not variables, parameters, or returns.
 Math/domain behavior may differ from interpreter modules. Multi-argument printing concatenates values.
@@ -168,8 +218,13 @@ imported as libraries.
 
 ## Tests
 
+Run contributor commands from the repository root. C/SQLite development
+files, Rust, Python 3 and Node.js are required for the complete set.
+
 ```sh
 make -C interpreter
+make -C interpreter test-native-integers
+python3 tests/unified_build_test.py
 python3 tests/native_build_test.py
 python3 tests/npm_package_test.py
 node --test tests/nxmirror.test.js tests/native_package.test.js
@@ -177,3 +232,6 @@ cargo test --manifest-path mozhi-fast/Cargo.toml
 ```
 
 Native integration tests verify executable creation and execution, failed-build preservation, output-path protections, configuration validation, and the build → package → install workflow.
+
+See the [3.10.0 publication record](releases/3.10.0.md) for the verified
+public installation checks and the registry-propagation caveat.

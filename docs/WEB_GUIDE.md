@@ -2,6 +2,12 @@
 
 Mozhi includes an HTTP server, HTML template engine, JSON support, sandboxed filesystem access, and SQLite database integration.
 
+Use the npm 3.10.0 CLI (`npm install -g @crossberryweb/mozhi@latest`);
+`mozhi` and `mz` are equivalent commands. Web applications run in interpreter
+mode. Keep `[build] mode = "interpreter"` for source bundles: native mode is
+a numeric subset and rejects `web`, `db` and other module imports.
+See [build modes and limits](BUILD.md).
+
 > **Status:** Stable for development and internal tools. Marked experimental
 > for heavy production use until keep-alive and TLS land (see
 > "Known limitations" at the end).

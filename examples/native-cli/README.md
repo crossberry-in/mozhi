@@ -1,6 +1,16 @@
 # Native CLI + importable source
 
-Build/install `mozhi-fast` and a C compiler first (see `docs/BUILD.md`).
+Install Mozhi 3.10.0+ and a host C compiler (`cc`, or an executable path
+in `CC`). The Linux npm CLI already contains the internal compiler; no
+separate Mozhi command or Rust installation is needed.
+See the [build guide](../../docs/BUILD.md) for platform support and limits.
+
+From the repository root:
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+cd examples/native-cli
+```
 
 ```sh
 mz build                         # actual machine code: dist/release/native-demo

@@ -1,6 +1,10 @@
 //! Offline docs compiled into the native executable; no runtime path lookup.
 pub const TOPICS: &[(&str, &str)] = &[
     (
+        "arm64-integers",
+        include_str!("../../../docs/native311/arm64-integers.md"),
+    ),
+    (
         "standalone",
         include_str!("../../../docs/native311/standalone.md"),
     ),

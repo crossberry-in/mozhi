@@ -25,11 +25,28 @@ Mozhi runs `.mz` programs, serves web applications, manages packages, and builds
 Install the published CLI with **Node.js 22+**:
 
 ```sh
-npm install -g @crossberryweb/mozhi
-mz --version
+npm install -g @crossberryweb/mozhi@latest
+mz --version                         # Mozhi 3.10.0
+mozhi --version                      # same version and behavior
 ```
 
-The npm distribution provides both `mozhi` and its short alias `mz`.
+The npm distribution provides one CLI as `mozhi` and its short alias `mz`.
+To pin this release, install `@crossberryweb/mozhi@3.10.0` instead of `@latest`.
+See the [verified publication record](docs/releases/3.10.0.md).
+
+### Platform and toolchain requirements
+
+- The npm package bundles static **Linux x64 and ARM64** executables.
+- Running `.mz` scripts needs Node.js 22+ and the bundled runtime; users do
+  not need Rust or a C compiler for interpreted programs.
+- Native builds additionally need a host C compiler (`cc`, or an executable
+  path in `CC`) and its development/linker libraries. Rust is needed only
+  when building Mozhi itself from source.
+- macOS/Windows executables are not bundled in npm. The legacy raw-release
+  paths remain source-only; this release does not claim native-build parity
+  on those platforms.
+- These Linux npm binaries do not include OpenSSL. Native-module HTTPS
+  needs an OpenSSL-enabled Mozhi build; Node package-manager HTTPS is unaffected.
 
 ```mozhi
 # hello.mz
@@ -164,10 +181,10 @@ mz build --mode interpreter -o dist/calculator.mz
 
 Native builds produce standalone executables for the supported language subset. Output paths must stay inside the project; failed builds preserve the previous executable.
 
-**Requirements (native-enabled source builds):** the compiler is internal
+**Requirements (npm 3.10.0 and native-enabled source builds):** the compiler is internal
 to `mozhi`/`mz`; no second Mozhi command is needed. A host C compiler (`cc`
-or an executable path in `CC`) and development libraries are required. The built program does
-not require Mozhi, Rust, or a compiler to run, but may require normal system
+or an executable path in `CC`) and development libraries are required.
+The built program does not require Mozhi, Rust, or a compiler to run, but may require normal system
 C/math libraries. Executables are OS/architecture/ABI-specific, not universal
 or automatically static.
 

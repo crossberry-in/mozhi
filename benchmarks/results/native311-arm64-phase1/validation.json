@@ -1,0 +1,13 @@
+{
+  "version": "3.11.0",
+  "base_commit": "3ab993f1edc656f5163e6f4e0f5802908ce06805",
+  "status": "Uncommitted ARM64 Phase 1; hardware execution/timings NOT performed",
+  "before_backend_sha256": "c1e4a49935e9b636bb15ceb3f1db6cec6f99c7851627f4707d1aefbc8374102f",
+  "after_backend_sha256": "7e58ca0ff5d8905e1d617613911bb3dbecf33fdb2f90d066df901a10e7effc7f",
+  "emulator": "Unicorn 2.1.4, host x86_64; imported helpers supplied by independent Python oracle",
+  "emulated_executions_per_backend": 14112,
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "build_flags": "cargo build --offline --release; same Rust benchmark worker source before/after",
+  "cross_build": "aarch64-unknown-linux-gnu, cargo-zigbuild 0.24.1 / Zig 0.13.0; compilation only",
+  "claims": "ARM emitted sizes and emulated guard/ABI correctness only; x86_64 timings are a control, not ARM speedups"
+}

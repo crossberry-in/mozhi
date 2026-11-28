@@ -6,6 +6,11 @@ benchmark answers or invents timings. Existing `bench/` scripts are retained;
 this harness adds Rust references, stricter validation, separate compilation
 measurements, raw samples and machine-readable reports.
 
+The `mozhi-fast` binary paths below are **contributor-only VM tooling**.
+Users install one Mozhi CLI (`mozhi` / `mz`) and build through `mz build`;
+the npm 3.10.0 release does not require a separate compiler installation.
+See [the single-CLI architecture](../docs/SINGLE_CLI.md).
+
 ## Build a controlled before/after pair
 
 Requires Python 3.11+, Rust, make, a C compiler, SQLite development headers and
@@ -141,3 +146,21 @@ pre-existing VM compiler stack-growth issue. Each report records its template
 hash. Comparisons are valid **within** a report, not as cross-experiment speedup
 claims between different templates. See the final report for completed cases,
 measured speedups and remaining validation work.
+
+## Native C-emitter LCG benchmark
+
+The separate [native LCG harness](native_lcg.py) compares the captured
+pre-change native emitter, current emitter, optimized C and optimized Rust
+for the requested 500,000,000-step recurrence. It validates every output,
+keeps compilation separate and saves medians, raw samples, flags, generated
+C, binary sizes/hashes and CPU metadata.
+
+```sh
+python3 benchmarks/native_lcg.py --iterations 500000000 --warmups 1 \
+  --repetitions 5 --output benchmarks/results/native-lcg-new-run
+```
+
+The checked baseline source is a pre-change capture, not a new public CLI.
+See the [measured report](../docs/NATIVE_OPTIMIZATION_REPORT.md) and
+[optimization scope](../docs/NATIVE_INTEGER_OPTIMIZATION.md). This completed
+native benchmark does not complete the earlier mixed-runtime workload matrix.

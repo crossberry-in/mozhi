@@ -84,10 +84,13 @@ Locally verified on Linux x64:
 - An assembled npm tarball was installed locally; **both installed aliases**
   built and ran a real native executable with `MOZHI_FAST_BIN` pointing to a
   nonexistent file. The package exposes only `mozhi` and `mz`, with no
-  separate compiler executable. ARM64 execution was not tested in this turn.
+  separate compiler executable. This validation did not execute the ARM64 build.
 
-The npm 3.10.0 release packages this integration. Existing npm 3.9.0 artifacts
-are immutable and unchanged. Publication is verified separately by the release workflow;
-legacy macOS/Windows raw cross-build paths remain source-only. The pre-existing
-full-suite live HTTPS failure and partial performance matrix are not resolved
+The npm **3.10.0** release is published and was independently verified as
+`latest`, including a fresh public install and native builds through both
+aliases. See the [publication record](releases/3.10.0.md): the Actions run's
+immediate registry check timed out, but subsequent public verification passed;
+the package was not republished. Existing npm 3.9.0 artifacts are immutable
+and unchanged. Legacy macOS/Windows raw cross-build paths remain source-only.
+The pre-existing full-suite live HTTPS failure and partial performance matrix are not resolved
 or reclassified as successful by this integration.

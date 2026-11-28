@@ -1,0 +1,745 @@
+{
+  "metadata": {
+    "clock": "perf_counter_ns",
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "machine": "x86_64",
+    "python": "3.11.2",
+    "cpu_count": 2,
+    "recorded_at_utc": "2026-11-28T05:14:31.228054+00:00",
+    "source_sha256": "64759b3d0b12c65da5bbb540b7d7c9e773447153c818ec3680100160afc7a0aa",
+    "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+    "binary_sha256": {
+      "c-before": "44abedcf280c66b30753c451e12ebed17687b70ca76731a7b3a928c32957920e",
+      "c-after": "386f02dcaa67593d853fb2cfa324e77bea7befbd6a3d4988306f685f4fe58ba3",
+      "vm-before": "b9719684de67dad3a4561f0d595b318cab33d91633c405780c831a4266cc8705",
+      "vm-after": "418cad73c2f48591d3b950c7d4e9a3ddc6417b617ee55b76c36cb0180614f974"
+    },
+    "template_sha256": "38f1125980532ee7e8ebe263cd65587b667aaa63237145649bb71f685b85994d",
+    "reference_sha256": {
+      "rust": "6a0878dfd68fa4e4c33b7192c33baebbcb9cc9b4a34eaef7cdf90b7a42927886",
+      "python": "66093c148c0c47e29cbd9cbda1cc3cd4ea1d922fbef92f1725c1f54564154ee6"
+    },
+    "repetitions": 5,
+    "warmups": 2,
+    "seed": 20261127,
+    "timeout_s": 10.0
+  },
+  "compilation": {
+    "rust": 0.323162593,
+    "vm/loops/100000": 0.002231129,
+    "vm/arithmetic/100000": 0.002227087,
+    "vm/calls/100000": 0.002290445,
+    "vm/recursion/100000": 0.001936038,
+    "vm/arrays/100000": 0.002616917,
+    "vm/strings/100000": 0.002026024
+  },
+  "cases": [
+    {
+      "expected_output": "100000",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.001687202,
+            0.001768621,
+            0.001824705,
+            0.001636459,
+            0.001530442
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.001687202,
+          "min_s": 0.001530442,
+          "max_s": 0.001824705,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.10461690367071459
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.016127432,
+            0.016246966,
+            0.015660636,
+            0.015474284,
+            0.016163449
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.016127432,
+          "min_s": 0.015474284,
+          "max_s": 0.016246966,
+          "time_over_rust": 9.558684733659632,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.015642884,
+            0.017027402,
+            0.015683818,
+            0.015813882,
+            0.01516514
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.015683818,
+          "min_s": 0.01516514,
+          "max_s": 0.017027402,
+          "time_over_rust": 9.295755932010511,
+          "time_over_python": 0.9724932028856174
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.017140835,
+            0.014852827,
+            0.015654101,
+            0.014635572,
+            0.01491996
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.01491996,
+          "min_s": 0.014635572,
+          "max_s": 0.017140835,
+          "time_over_rust": 8.843019389498116,
+          "time_over_python": 0.9251293076293857
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            0.043813389,
+            0.043173482,
+            0.042534018,
+            0.043083971,
+            0.042126995
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.043083971,
+          "min_s": 0.042126995,
+          "max_s": 0.043813389,
+          "time_over_rust": 25.535751498635015,
+          "time_over_python": 2.671471254692005
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            0.021682579,
+            0.021256871,
+            0.021236056,
+            0.021293509,
+            0.023636856
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.021293509,
+          "min_s": 0.021236056,
+          "max_s": 0.023636856,
+          "time_over_rust": 12.620604408956366,
+          "time_over_python": 1.320328555717984
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 1.0511970541475981,
+        "vm": 2.023338238897121
+      },
+      "workload": "loops",
+      "n": 100000,
+      "source_sha256": "2518a2e85e14065128462b929f620d27044de013af918a7140fbbf460773b04c"
+    },
+    {
+      "expected_output": "352953045",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.002043324,
+            0.002212002,
+            0.002216858,
+            0.002034695,
+            0.002093102
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.002093102,
+          "min_s": 0.002034695,
+          "max_s": 0.002216858,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.10250230055765293
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.020817436,
+            0.020534228,
+            0.019999234,
+            0.019731605,
+            0.020420049
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.020420049,
+          "min_s": 0.019731605,
+          "max_s": 0.020817436,
+          "time_over_rust": 9.75587859550084,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.028432077,
+            0.02031271,
+            0.019933413,
+            0.019846753,
+            0.020147117
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.020147117,
+          "min_s": 0.019846753,
+          "max_s": 0.028432077,
+          "time_over_rust": 9.625482656841378,
+          "time_over_python": 0.9866341163040304
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.019036201,
+            0.026122296,
+            0.019119718,
+            0.019336607,
+            0.021007128
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.019336607,
+          "min_s": 0.019036201,
+          "max_s": 0.026122296,
+          "time_over_rust": 9.238253558593895,
+          "time_over_python": 0.9469422428907981
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            0.091740248,
+            0.056686179,
+            0.053525937,
+            0.052710247,
+            0.05269256
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.053525937,
+          "min_s": 0.05269256,
+          "max_s": 0.091740248,
+          "time_over_rust": 25.572541137507873,
+          "time_over_python": 2.6212442976997754
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            0.031629704,
+            0.036161342,
+            0.029096762,
+            0.029599917,
+            0.029236805
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.029599917,
+          "min_s": 0.029096762,
+          "max_s": 0.036161342,
+          "time_over_rust": 14.141650526347975,
+          "time_over_python": 1.4495517126330109
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 1.0419158335275678,
+        "vm": 1.8083137530419426
+      },
+      "workload": "arithmetic",
+      "n": 100000,
+      "source_sha256": "7452c741e034c5611801d110164423c390f70bff6ab72c50167349572b3b5581"
+    },
+    {
+      "expected_output": "999949972",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.002050205,
+            0.002084214,
+            0.002146822,
+            0.002269179,
+            0.002063474
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.002084214,
+          "min_s": 0.002050205,
+          "max_s": 0.002269179,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.0979031753400647
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.021867025,
+            0.021314556,
+            0.020956142,
+            0.021288523,
+            0.020735984
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.021288523,
+          "min_s": 0.020735984,
+          "max_s": 0.021867025,
+          "time_over_rust": 10.214173304660655,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.033739693,
+            0.033516963,
+            0.033605451,
+            0.034150345,
+            0.033972701
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.033739693,
+          "min_s": 0.033516963,
+          "max_s": 0.034150345,
+          "time_over_rust": 16.188209560054773,
+          "time_over_python": 1.5848771189997541
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.032656186,
+            0.032873643,
+            0.033229847,
+            0.03305317,
+            0.032765458
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.032873643,
+          "min_s": 0.032656186,
+          "max_s": 0.033229847,
+          "time_over_rust": 15.77268121219798,
+          "time_over_python": 1.544195574300763
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            0.141750057,
+            0.14350111,
+            0.142575615,
+            0.138597158,
+            0.138035283
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.141750057,
+          "min_s": 0.138035283,
+          "max_s": 0.14350111,
+          "time_over_rust": 68.0112776327191,
+          "time_over_python": 6.658520039177918
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            0.112840419,
+            0.109957585,
+            0.120451686,
+            0.111756737,
+            0.110210373
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.111756737,
+          "min_s": 0.109957585,
+          "max_s": 0.120451686,
+          "time_over_rust": 53.62056727380202,
+          "time_over_python": 5.249623799640773
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 1.0263448136855413,
+        "vm": 1.2683804198757165
+      },
+      "workload": "calls",
+      "n": 100000,
+      "source_sha256": "2609727e7d80884dc127b1ca8e6f11275cf71c17dcab2d08c82ef122e4eca005"
+    },
+    {
+      "expected_output": "8399685",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.0019619,
+            0.002078629,
+            0.002077672,
+            0.002244913,
+            0.002073536
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.002077672,
+          "min_s": 0.0019619,
+          "max_s": 0.002244913,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.028953705693662624
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.071758414,
+            0.071362318,
+            0.07170599,
+            0.073010739,
+            0.072538501
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.071758414,
+          "min_s": 0.071362318,
+          "max_s": 0.073010739,
+          "time_over_rust": 34.53789337296744,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.227884364,
+            0.248198146,
+            0.290433486,
+            0.233730127,
+            0.229150676
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.233730127,
+          "min_s": 0.227884364,
+          "max_s": 0.290433486,
+          "time_over_rust": 112.49616253191071,
+          "time_over_python": 3.2571807816153795
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.221205318,
+            0.223939031,
+            0.219750366,
+            0.219723109,
+            0.2182261
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.219750366,
+          "min_s": 0.2182261,
+          "max_s": 0.223939031,
+          "time_over_rust": 105.76759276728954,
+          "time_over_python": 3.0623637529112613
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            1.269152694,
+            1.274977571,
+            1.269763428,
+            1.260611446,
+            1.267128642
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 1.269152694,
+          "min_s": 1.260611446,
+          "max_s": 1.274977571,
+          "time_over_rust": 610.8532501761587,
+          "time_over_python": 17.686465227617767
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            1.209952691,
+            1.24159438,
+            1.240989452,
+            1.235742485,
+            1.241063882
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 1.240989452,
+          "min_s": 1.209952691,
+          "max_s": 1.24159438,
+          "time_over_rust": 597.298058596352,
+          "time_over_python": 17.293992199994833
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 1.063616553885512,
+        "vm": 1.0226941832217926
+      },
+      "workload": "recursion",
+      "n": 100000,
+      "source_sha256": "f986af78b683dcbb6fc259c0d64753653e899d5e84e5fe3956bc54f5b7d5e47a"
+    },
+    {
+      "expected_output": "50341705",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.001995353,
+            0.002700358,
+            0.002045267,
+            0.002363466,
+            0.002059927
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.002059927,
+          "min_s": 0.001995353,
+          "max_s": 0.002700358,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.07722440407639339
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.026140898,
+            0.027419502,
+            0.02667456,
+            0.028756253,
+            0.026283355
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.02667456,
+          "min_s": 0.026140898,
+          "max_s": 0.028756253,
+          "time_over_rust": 12.94927441603513,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.039022167,
+            0.039533527,
+            0.03945375,
+            0.040912979,
+            0.040731223
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.039533527,
+          "min_s": 0.039022167,
+          "max_s": 0.040912979,
+          "time_over_rust": 19.191712618942322,
+          "time_over_python": 1.48206857020322
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.037955784,
+            0.038010048,
+            0.038427769,
+            0.038257857,
+            0.038343845
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.038257857,
+          "min_s": 0.037955784,
+          "max_s": 0.038427769,
+          "time_over_rust": 18.572433392057096,
+          "time_over_python": 1.4342451009501187
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            0.103953157,
+            0.115161811,
+            0.105653276,
+            0.105854046,
+            0.105661204
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.105661204,
+          "min_s": 0.103953157,
+          "max_s": 0.115161811,
+          "time_over_rust": 51.29366429004523,
+          "time_over_python": 3.9611226576933225
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            0.054017887,
+            0.058982648,
+            0.054969396,
+            0.054351203,
+            0.052923375
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.054351203,
+          "min_s": 0.052923375,
+          "max_s": 0.058982648,
+          "time_over_rust": 26.38501412914147,
+          "time_over_python": 2.0375669926701696
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 1.0333440004232333,
+        "vm": 1.94404535995275
+      },
+      "workload": "arrays",
+      "n": 100000,
+      "source_sha256": "267b9fc4023b791bbb1e2abbae954290d6c903d4c1220f4e042c2911a7539ab1"
+    },
+    {
+      "expected_output": "100000",
+      "python_reference_status": "ok",
+      "three_language_reference_verified": true,
+      "engines": {
+        "rust": {
+          "status": "ok",
+          "samples_s": [
+            0.001875182,
+            0.001896467,
+            0.002165216,
+            0.002402089,
+            0.002034969
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.002034969,
+          "min_s": 0.001875182,
+          "max_s": 0.002402089,
+          "time_over_rust": 1.0,
+          "time_over_python": 0.09128795494729489
+        },
+        "python": {
+          "status": "ok",
+          "samples_s": [
+            0.022373451,
+            0.022870771,
+            0.021781512,
+            0.022291758,
+            0.021219864
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.022291758,
+          "min_s": 0.021219864,
+          "max_s": 0.022870771,
+          "time_over_rust": 10.954347707508074,
+          "time_over_python": 1.0
+        },
+        "c-before": {
+          "status": "ok",
+          "samples_s": [
+            0.047379997,
+            0.046843342,
+            0.050468608,
+            0.047439023,
+            0.046727012
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.047379997,
+          "min_s": 0.046727012,
+          "max_s": 0.050468608,
+          "time_over_rust": 23.282908486566622,
+          "time_over_python": 2.125449100963684
+        },
+        "c-after": {
+          "status": "ok",
+          "samples_s": [
+            0.046825669,
+            0.054658437,
+            0.047985597,
+            0.04708219,
+            0.048359776
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.047985597,
+          "min_s": 0.046825669,
+          "max_s": 0.054658437,
+          "time_over_rust": 23.58050515757242,
+          "time_over_python": 2.152616092458926
+        },
+        "vm-before": {
+          "status": "ok",
+          "samples_s": [
+            0.080017648,
+            0.12686418,
+            0.083340097,
+            0.079748698,
+            0.079816016
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.080017648,
+          "min_s": 0.079748698,
+          "max_s": 0.12686418,
+          "time_over_rust": 39.32131054576261,
+          "time_over_python": 3.589562025570168
+        },
+        "vm-after": {
+          "status": "ok",
+          "samples_s": [
+            0.061964149,
+            0.053705556,
+            0.056057769,
+            0.056261583,
+            0.057876685
+          ],
+          "verified_against_rust": true,
+          "verified_against_python": true,
+          "median_s": 0.056261583,
+          "min_s": 0.053705556,
+          "max_s": 0.061964149,
+          "time_over_rust": 27.647390697352144,
+          "time_over_python": 2.523873756390142
+        }
+      },
+      "before_over_after_speedup": {
+        "c": 0.9873795464084776,
+        "vm": 1.4222430961460861
+      },
+      "workload": "strings",
+      "n": 100000,
+      "source_sha256": "a1fe911758fdfcc57b60f765110530f4ede36b885734f266e1e36adfea5d5a43"
+    }
+  ],
+  "notes": [
+    "Shared virtualized Linux host; not isolated CPU hardware. Raw samples and hashes are retained.",
+    "Each sample is a fresh process. Page caches are warm; file I/O is not a cold-disk benchmark.",
+    "All workloads use the same algorithms, fixed positive operands, and exact decimal stdout checks.",
+    "N means loop iterations except primes (inclusive upper bound); startup always does zero work.",
+    "Rust -O may inline, remove allocations, or simplify loops; no artificial anti-optimization barriers.",
+    "Interpreter and VM are separate implementations with known compatibility gaps; do not conflate them.",
+    "Overflow is excluded from these performance inputs and tested separately; no feature-removing fast mode.",
+    "C parsing is included in execution; Rust and VM code compilation is measured separately.",
+    "Timeouts are real observations, not extrapolations. Increase --timeout to finish larger workloads."
+  ]
+}
