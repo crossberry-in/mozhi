@@ -1,0 +1,850 @@
+[
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--version"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ],
+    "writable_executable_attempts": 0,
+    "anonymous_rw_to_rx_count": 0,
+    "memory_events": [
+      {
+        "operation": "mmap",
+        "address": 140411316838400,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316822016,
+        "length": 12759,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316690944,
+        "length": 127688,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316703232,
+        "length": 94208,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316797440,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316813824,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140411315773440,
+        "length": 913680,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411315838976,
+        "length": 475136,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316314112,
+        "length": 368640,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316682752,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140411313799168,
+        "length": 1974096,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411313954816,
+        "length": 1400832,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140411315355648,
+        "length": 339968,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411315695616,
+        "length": 24576,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140411315720192,
+        "length": 53072,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140411313790976,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140411315695616,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140411316682752,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140411316813824,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 94605979435008,
+        "length": 24576,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140411317047296,
+        "length": 8192,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140411316826112,
+        "length": 12288,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140411316826112,
+        "length": 4096,
+        "protection": 0
+      }
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--help"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ],
+    "writable_executable_attempts": 0,
+    "anonymous_rw_to_rx_count": 0,
+    "memory_events": [
+      {
+        "operation": "mmap",
+        "address": 140429283311616,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283295232,
+        "length": 12759,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283164160,
+        "length": 127688,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283176448,
+        "length": 94208,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283270656,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283287040,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140429282246656,
+        "length": 913680,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429282312192,
+        "length": 475136,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140429282787328,
+        "length": 368640,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283155968,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140429280272384,
+        "length": 1974096,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429280428032,
+        "length": 1400832,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140429281828864,
+        "length": 339968,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429282168832,
+        "length": 24576,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140429282193408,
+        "length": 53072,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140429280264192,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140429282168832,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140429283155968,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140429283287040,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 94362305806336,
+        "length": 24576,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140429283520512,
+        "length": 8192,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140429283299328,
+        "length": 12288,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140429283299328,
+        "length": 4096,
+        "protection": 0
+      }
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-dcfyode3/main.mz"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ],
+    "writable_executable_attempts": 0,
+    "anonymous_rw_to_rx_count": 2,
+    "memory_events": [
+      {
+        "operation": "mmap",
+        "address": 140208760918016,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760901632,
+        "length": 12759,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760770560,
+        "length": 127688,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760782848,
+        "length": 94208,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760877056,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760893440,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140208759853056,
+        "length": 913680,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208759918592,
+        "length": 475136,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760393728,
+        "length": 368640,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760762368,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140208757878784,
+        "length": 1974096,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208758034432,
+        "length": 1400832,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140208759435264,
+        "length": 339968,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208759775232,
+        "length": 24576,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140208759799808,
+        "length": 53072,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140208757870592,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208759775232,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208760762368,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208760893440,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 93948838367232,
+        "length": 24576,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208761126912,
+        "length": 8192,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760905728,
+        "length": 12288,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208760905728,
+        "length": 4096,
+        "protection": 0
+      },
+      {
+        "operation": "mmap",
+        "address": 140208760901632,
+        "length": 359,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208760901632,
+        "length": 359,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140208757866496,
+        "length": 317,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140208757866496,
+        "length": 317,
+        "protection": 5
+      }
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-dcfyode3/main.mzx"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ],
+    "writable_executable_attempts": 0,
+    "anonymous_rw_to_rx_count": 2,
+    "memory_events": [
+      {
+        "operation": "mmap",
+        "address": 140424922779648,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922763264,
+        "length": 12759,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922632192,
+        "length": 127688,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922644480,
+        "length": 94208,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922738688,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922755072,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140424921714688,
+        "length": 913680,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424921780224,
+        "length": 475136,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922255360,
+        "length": 368640,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922624000,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140424919740416,
+        "length": 1974096,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424919896064,
+        "length": 1400832,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140424921296896,
+        "length": 339968,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424921636864,
+        "length": 24576,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140424921661440,
+        "length": 53072,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140424919732224,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424921636864,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424922624000,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424922755072,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 94356083929088,
+        "length": 24576,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424922988544,
+        "length": 8192,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922767360,
+        "length": 12288,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424922767360,
+        "length": 4096,
+        "protection": 0
+      },
+      {
+        "operation": "mmap",
+        "address": 140424922763264,
+        "length": 359,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424922763264,
+        "length": 359,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140424919728128,
+        "length": 317,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140424919728128,
+        "length": 317,
+        "protection": 5
+      }
+    ]
+  },
+  {
+    "command": [
+      "/tmp/mozhi-trace-dcfyode3/standalone"
+    ],
+    "execs": [
+      "/tmp/mozhi-trace-dcfyode3/standalone"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ],
+    "writable_executable_attempts": 0,
+    "anonymous_rw_to_rx_count": 2,
+    "memory_events": [
+      {
+        "operation": "mmap",
+        "address": 140427978760192,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978743808,
+        "length": 12759,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978612736,
+        "length": 127688,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978625024,
+        "length": 94208,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978719232,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978735616,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140427977695232,
+        "length": 913680,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427977760768,
+        "length": 475136,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978235904,
+        "length": 368640,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978604544,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140427975720960,
+        "length": 1974096,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427975876608,
+        "length": 1400832,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140427977277440,
+        "length": 339968,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427977617408,
+        "length": 24576,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140427977641984,
+        "length": 53072,
+        "protection": 3
+      },
+      {
+        "operation": "mmap",
+        "address": 140427975712768,
+        "length": 8192,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427977617408,
+        "length": 16384,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427978604544,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427978735616,
+        "length": 4096,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 94857040973824,
+        "length": 24576,
+        "protection": 1
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427978969088,
+        "length": 8192,
+        "protection": 1
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978747904,
+        "length": 12288,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427978747904,
+        "length": 4096,
+        "protection": 0
+      },
+      {
+        "operation": "mmap",
+        "address": 140427978743808,
+        "length": 359,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427978743808,
+        "length": 359,
+        "protection": 5
+      },
+      {
+        "operation": "mmap",
+        "address": 140427975708672,
+        "length": 317,
+        "protection": 3
+      },
+      {
+        "operation": "mprotect",
+        "address": 140427975708672,
+        "length": 317,
+        "protection": 5
+      }
+    ]
+  }
+]

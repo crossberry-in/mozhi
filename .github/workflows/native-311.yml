@@ -6,11 +6,14 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'compiler/**'
+      - 'docs/native311/**'
+      - 'npm/native-package.json'
       - 'runtime/engine/**'
       - 'tests/native311*'
       - 'benchmarks/native311.py'
       - 'tests/fixtures/native311/**'
       - 'scripts/native311_package.py'
+      - 'scripts/native311_ci.py'
       - 'npm/native-notices/**'
       - '.github/workflows/native-311.yml'
 permissions:
@@ -34,26 +37,50 @@ jobs:
           node-version: '22'
       - name: Native build and unit tests, no third-party crate downloads
         run: |
-          cargo test --locked --offline --workspace --all-targets
+          python3 -u scripts/native311_ci.py --log target/native311-unit.log cargo test --locked --offline --workspace --all-targets
           cargo build --locked --offline --release -p mozhi -p mozhi-engine
           cargo build --locked --offline --release -p mozhi-engine --example native311_bench
       - name: Build existing compatibility reference
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libsqlite3-dev
-          make -C interpreter -j2
+          python3 -u scripts/native311_ci.py --log target/native311-reference.log make -C interpreter -j2
       - name: Native JIT, shared ABI, standalone and C differential tests
         env:
           MOZHI_311_BIN: ${{ github.workspace }}/target/release/mz
           MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
         run: |
           python3 -B tests/native311_test.py
+          python3 -B tests/native311_docs_test.py
           python3 -B tests/native311_package_test.py
           python3 -B tests/native311_trace.py --binary target/release/mz
       - name: Verified baseline (not a cross-machine performance gate)
         run: |
           python3 -B benchmarks/native311.py --output target/native311-benchmark.json
           python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 1000
+      - name: Stage native npm tarball and Node-free Debian package (no publication)
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            x86_64) target=x86_64-unknown-linux-gnu ;;
+            aarch64) target=aarch64-unknown-linux-gnu ;;
+            *) echo "Unsupported native runner" >&2; exit 1 ;;
+          esac
+          python3 -B scripts/native311_package.py --binary target/release/mz \
+            --target "$target" --output target/native311-npm --deb
+          (cd target/native311-npm && npm pack --dry-run --json --offline --ignore-scripts && npm pack --json --offline --ignore-scripts)
+      - name: Retain native package and diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mozhi-3.11.0-${{ matrix.os }}
+          path: |
+            target/native311-npm/*.tgz
+            target/native311-npm/*.deb
+            target/native311-*.log
+            target/native311-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
       # No publish step and no secrets. ARM64 support is conditional on this job
       # passing on actual ARM64 hardware; cross compilation alone is insufficient.
   instrumented:
@@ -73,5 +100,14 @@ jobs:
         env:
           RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Cforce-frame-pointers=yes
         run: |
-          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu \
+          python3 -u scripts/native311_ci.py --log target/native311-${{ matrix.sanitizer }}.log \
+            cargo test -Zbuild-std --target x86_64-unknown-linux-gnu \
             -p mozhi-mir -p mozhi-mzx -p mozhi-frontend -p mozhi-engine -p mozhi-optimizer --lib --tests
+      - name: Retain sanitizer diagnostic log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mozhi-3.11.0-sanitizer-${{ matrix.sanitizer }}
+          path: target/native311-${{ matrix.sanitizer }}.log
+          if-no-files-found: error
+          retention-days: 14

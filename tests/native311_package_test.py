@@ -45,7 +45,14 @@ class PackageTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('npm'), 'npm needed at installation time')
     def test_pack_dry_run_real_tarball_and_offline_install(self):
-        package.stage(BIN, TARGET, self.stage)
+        self._pack_and_install()
+
+    @unittest.skipUnless(shutil.which('npm'), 'npm needed at installation time')
+    def test_primary_name_tarball_clean_install_and_offline_help(self):
+        self._pack_and_install(primary=True)
+
+    def _pack_and_install(self, primary=False):
+        package.stage(BIN, TARGET, self.stage, primary=primary)
         cache = self.root / 'npm-cache'
         env = {**os.environ, 'npm_config_cache': str(cache), 'npm_config_update_notifier': 'false',
                'npm_config_registry': 'http://127.0.0.1:9'}
@@ -57,6 +64,9 @@ class PackageTests(unittest.TestCase):
         r = npm('pack', '--dry-run', '--json', '--ignore-scripts', '--offline')
         files = [p['path'] for p in json.loads(r.stdout)[0]['files']]
         self.assertIn('bin/mz', files)
+        self.assertIn('docs/index.md', files)
+        self.assertIn('docs/control-flow.md', files)
+        self.assertEqual(json.loads((self.stage / 'package.json').read_text())['version'], '3.11.0')
         self.assertFalse(any(p.endswith(('.js', '.rs', '.c', '.sh')) for p in files))
         tar_name = json.loads(npm('pack', '--json', '--ignore-scripts', '--offline').stdout)[0]['filename']
         tar = self.stage / tar_name
@@ -73,6 +83,24 @@ class PackageTests(unittest.TestCase):
             r = subprocess.run([str(installed), 'run', str(self.source)], env={'PATH': ''}, capture_output=True, timeout=5)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout, b'42\n')
+            def installed_run(*args):
+                r = subprocess.run([str(installed), *map(str,args)], cwd=self.root,
+                                   env={'PATH':''},capture_output=True,timeout=5)
+                self.assertEqual(r.returncode,0,r.stderr)
+                return r
+            self.assertIn(b'3.11.0',installed_run('--version').stdout)
+            self.assertIn(b'Usage:',installed_run('--help').stdout)
+            for topic in ['language','compiler','runtime','jit','mzx','build','run','install','examples']:
+                self.assertEqual(installed_run('help',topic).stdout,
+                                 (self.stage/'docs'/f'{topic}.md').read_bytes())
+            artifact = self.root / f'{alias}.mzx'
+            installed_run('build',self.source,'-o',artifact)
+            self.assertEqual(installed_run('run',artifact).stdout,b'42\n')
+            # Bare project workflow from outside the source checkout.
+            (self.root/'main.mz').write_text('echo(42)')
+            installed_run('build')
+            self.assertEqual(installed_run('run',self.root/'main.mzx').stdout,b'42\n')
+
         gp = self.root / 'global'
         npm('install', '--global', '--prefix', str(gp), '--ignore-scripts', '--offline',
             '--no-audit', '--no-fund', str(tar))
@@ -87,6 +115,33 @@ class PackageTests(unittest.TestCase):
         npm('ci', '--prefix', str(prefix), '--ignore-scripts', '--offline', '--no-audit', '--no-fund')
         r = subprocess.run([str(prefix / 'node_modules/.bin/mz'), '--version'], env={'PATH': ''}, capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # npm must refuse a mismatched native platform instead of linking wrong ELF.
+        metadata_path = self.stage / 'package.json'
+        metadata = json.loads(metadata_path.read_text())
+        metadata['os'] = ['win32']
+        metadata_path.write_text(json.dumps(metadata))
+        unsupported = subprocess.run(['npm','install','--prefix',str(self.root/'unsupported'),
+                                      '--offline','--ignore-scripts','--no-audit','--no-fund',str(self.stage)],
+                                     env=env,capture_output=True,text=True,timeout=30)
+        self.assertNotEqual(unsupported.returncode,0)
+        self.assertIn('EBADPLATFORM',unsupported.stderr)
+        # A missing native executable yields a broken link, not hidden JS execution.
+        installed_binary = prefix / 'node_modules' / metadata['name'] / 'bin/mz'
+        installed_binary.unlink()
+        with self.assertRaises(FileNotFoundError):
+            subprocess.run([str(prefix/'node_modules/.bin/mz'),'--version'],
+                           env={'PATH':''},capture_output=True,timeout=5)
+
+    def test_primary_native_candidate_has_exact_version_and_release_guard(self):
+        package.stage(BIN,TARGET,self.stage,primary=True)
+        m=json.loads((self.stage/'package.json').read_text())
+        self.assertEqual(m['name'],'@crossberryweb/mozhi')
+        self.assertEqual(m['version'],'3.11.0')
+        self.assertTrue(m['private'])  # cannot accidentally publish incomplete release
+        self.assertEqual(m['cpu'],['x64'] if platform.machine()=='x86_64' else ['arm64'])
+        self.assertEqual(m['bin']['mz'],'bin/mz')
+        self.assertFalse((self.stage/'bin/mozhi.js').exists())
+        self.assertTrue((self.stage/'docs/index.md').is_file())
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb unavailable')
     def test_deb_extract_and_node_free_execution(self):

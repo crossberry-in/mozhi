@@ -50,7 +50,9 @@ NATIVE_DEPS := $(NATIVE_LIB)
 NATIVE_LDLIBS ?= $(if $(filter Linux,$(shell uname -s)),-ldl -lrt -lutil,)
 endif
 
-CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
+# Keep includes when native mode marks CPPFLAGS as override above. Without the
+# matching override GNU make silently drops this append on clean native builds.
+override CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
 CFLAGS   += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 
 .PHONY: all debug test test-native-integers clean

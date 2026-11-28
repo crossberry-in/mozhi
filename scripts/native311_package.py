@@ -20,7 +20,7 @@ TARGETS = {
     'x86_64-unknown-linux-gnu': ('x64', 62, 'amd64'),
     'aarch64-unknown-linux-gnu': ('arm64', 183, 'arm64'),
 }
-VERSION = '3.11.0-dev.1'
+VERSION = '3.11.0'
 
 
 def inspect(binary, target):
@@ -44,7 +44,7 @@ def inspect(binary, target):
     return libs, '.'.join(map(str, glibc))
 
 
-def stage(binary, target, output, make_deb=False):
+def stage(binary, target, output, make_deb=False, primary=False):
     if target not in TARGETS:
         raise ValueError('unsupported/unvalidated target tuple')
     binary, output = Path(binary).resolve(), Path(output).absolute()
@@ -58,6 +58,9 @@ def stage(binary, target, output, make_deb=False):
                            timeout=10, env={'PATH': ''})
     if smoke.returncode or smoke.stdout != f'Mozhi {VERSION} (experimental native)\n'.encode():
         raise ValueError('binary version/product does not match native development package')
+    template = json.loads((ROOT / 'npm/native-package.json').read_text())
+    if template['version'] != VERSION or template['private'] is not True:
+        raise ValueError('native candidate version/release guard mismatch')
     cpu, _, deb_arch = TARGETS[target]
     output.parent.mkdir(parents=True, exist_ok=True)
     # Stage beside destination, then atomically rename only a complete package.
@@ -69,14 +72,11 @@ def stage(binary, target, output, make_deb=False):
         shutil.copyfile(ROOT / 'LICENSE', package / 'LICENSE')
         for p in (ROOT / 'npm/native-notices').glob('RUST-*'):
             shutil.copyfile(p, package / p.name)
-        metadata = {
-            'name': f'@crossberryweb/mozhi-linux-{cpu}-gnu', 'version': VERSION,
-            'description': 'Experimental native Mozhi scalar MIR/MZX toolchain, not full 3.11',
-            'license': 'MIT', 'os': ['linux'], 'cpu': [cpu], 'libc': ['glibc'],
-            'bin': {'mz': 'bin/mz', 'mozhi': 'bin/mz'},
-            'files': ['bin/mz', 'LICENSE', 'RUST-*', 'README.md', 'checksums-sha256.txt', 'sbom.cdx.json'],
-            'repository': {'type': 'git', 'url': 'git+https://github.com/crossberry-in/mozhi.git'},
+        metadata = {**template,
+            'name': template['name'] if primary else f'@crossberryweb/mozhi-linux-{cpu}-gnu',
+            'os': ['linux'], 'cpu': [cpu], 'libc': ['glibc'],
         }
+        shutil.copytree(ROOT / 'docs/native311', package / 'docs')
         (package / 'package.json').write_text(json.dumps(metadata, indent=2) + '\n')
         (package / 'README.md').write_text(
             f'# Experimental native Mozhi {VERSION}\n\n'
@@ -84,13 +84,14 @@ def stage(binary, target, output, make_deb=False):
             'npm/Node is needed only to install with npm, not to run the binary.\n'
             'No lifecycle scripts or downloaders. Install this target package directly;\n'
             'there is no untested meta-package bin-forwarding assumption.\n\n'
-            'Scalar numbers/booleans/string literals, functions, if/while, MIR-only MZX,\n'
+            'Scalar numbers/booleans/string literals, functions, if/else-if/while/for, MIR-only MZX,\n'
             'lazy JIT, verify/inspect and embedded standalone are experimental.\n'
             'Collections, closures, modules/packages/apps, GC, AOT and full-language\n'
             'compatibility are NOT implemented in this development toolchain.\n'
             'Do not replace a working 3.10 installation without assessing these limits.\n'
             'Code runs natively, NOT in an OS security sandbox. No security certification.\n'
-            'See https://github.com/crossberry-in/mozhi/blob/main/docs/NATIVE_311.md\n')
+            'Offline manual: `mz help` or the bundled docs/index.md.\n'
+            'This candidate is private:true: release gates are not complete.\n')
         lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())
         wanted = {'mozhi', 'mozhi-mir', 'mozhi-mzx', 'mozhi-frontend', 'mozhi-engine', 'mozhi-backend-native', 'mozhi-optimizer'}
         components = [dict(type='library', name=p['name'], version=p['version'],
@@ -120,9 +121,10 @@ def stage(binary, target, output, make_deb=False):
             for f in package.iterdir():
                 if f.is_file() and f.name not in ('package.json', 'checksums-sha256.txt'):
                     shutil.copyfile(f, doc / f.name)
+            shutil.copytree(package / 'docs', doc / 'docs')
             depends = f'libc6 (>= {glibc})' + (', libgcc-s1' if 'libgcc_s.so.1' in libs else '')
             (deb / 'DEBIAN/control').write_text(
-                f'Package: mozhi-native-dev\nVersion: 3.11.0~dev.1\nArchitecture: {deb_arch}\n'
+                f'Package: mozhi-native-dev\nVersion: {VERSION}\nArchitecture: {deb_arch}\n'
                 f'Maintainer: Mozhi contributors\nDepends: {depends}\n'
                 'Section: devel\nPriority: optional\n'
                 'Description: Experimental Mozhi scalar native toolchain, not full 3.11\n')
@@ -145,9 +147,10 @@ def main():
     ap.add_argument('--target', choices=TARGETS, required=True)
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--deb', action='store_true')
+    ap.add_argument('--primary', action='store_true', help='stage main-name native candidate, restricted to this tested tuple; not publishable')
     a = ap.parse_args()
     try:
-        print(stage(a.binary, a.target, a.output, a.deb))
+        print(stage(a.binary, a.target, a.output, a.deb, a.primary))
     except (ValueError, OSError, subprocess.CalledProcessError) as e:
         ap.exit(1, f'package staging failed: {e}\n')
 

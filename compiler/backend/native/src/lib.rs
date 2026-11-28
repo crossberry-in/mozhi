@@ -1,4 +1,5 @@
-//! Experimental spill-everything native emitter, no assembler/compiler process.
+//! Experimental stack-slot native emitter, no assembler/compiler process.
+//! x64 has guarded integer fast paths, NOT global register allocation.
 //! ABI and proof obligations: docs/NATIVE_311_DESIGN.md. Arithmetic helpers are
 //! distinct native intrinsics; no instruction-fetch/bytecode-dispatch runtime.
 use mozhi_mir::*;
@@ -78,6 +79,84 @@ mod x64 {
             self.imm32(0);
             self.fix.push((p, target));
         }
+        fn local_jump(&mut self, condition: Option<u8>) -> usize {
+            if let Some(c) = condition {
+                self.bytes(&[0x0f, c]);
+            } else {
+                self.bytes(&[0xe9]);
+            }
+            let at = self.b.len();
+            self.imm32(0);
+            at
+        }
+        fn local_patch(&mut self, at: usize, target: usize) {
+            // Each local diamond is <256 bytes; never a whole-function relocation.
+            let delta = i32::try_from(target as i64 - at as i64 - 4).expect("local branch range");
+            self.b[at..at + 4].copy_from_slice(&delta.to_le_bytes());
+        }
+        fn binary(&mut self, d: Slot, op: Bin, a: Slot, b: Slot, imports: &Imports) {
+            let native = !matches!(op, Bin::Div | Bin::Rem);
+            let mut slow = Vec::new();
+            let mut done = None;
+            if native {
+                // Guard both Number tags before reading bits as signed integers.
+                // All inputs are read before any destination write, including aliases.
+                self.load(a as usize * 16 + 8);
+                self.bytes(&[0x49, 0x0b, 0x85]);
+                self.imm32(b as usize * 16 + 8);
+                self.bytes(&[0x48, 0x85, 0xc0]);
+                slow.push(self.local_jump(Some(0x85)));
+                self.load(a as usize * 16);
+                let comparison = match op {
+                    Bin::Add => {
+                        self.bytes(&[0x49, 0x03, 0x85]);
+                        None
+                    }
+                    Bin::Sub => {
+                        self.bytes(&[0x49, 0x2b, 0x85]);
+                        None
+                    }
+                    Bin::Mul => {
+                        self.bytes(&[0x49, 0x0f, 0xaf, 0x85]);
+                        None
+                    }
+                    Bin::Eq => Some(0x94),
+                    Bin::Ne => Some(0x95),
+                    Bin::Lt => Some(0x9c),
+                    Bin::Le => Some(0x9e),
+                    Bin::Gt => Some(0x9f),
+                    Bin::Ge => Some(0x9d),
+                    _ => unreachable!(),
+                };
+                if comparison.is_some() {
+                    self.bytes(&[0x49, 0x3b, 0x85]);
+                }
+                self.imm32(b as usize * 16);
+                if let Some(condition) = comparison {
+                    self.bytes(&[0x0f, condition, 0xc0, 0x0f, 0xb6, 0xc0]);
+                } else {
+                    // OF promotes to binary64 through the existing checked helper.
+                    // Do not overwrite aliased operands until after this branch.
+                    slow.push(self.local_jump(Some(0x80)));
+                }
+                self.store(d as usize * 16);
+                self.movabs(if comparison.is_some() { 2 } else { 0 });
+                self.store(d as usize * 16 + 8);
+                done = Some(self.local_jump(None));
+                let target = self.b.len();
+                for at in slow {
+                    self.local_patch(at, target);
+                }
+            }
+            self.ctx();
+            self.arg(6, a as usize * 16);
+            self.arg(2, b as usize * 16);
+            self.arg(1, d as usize * 16);
+            self.call(imports.binary[op as usize]);
+            if let Some(at) = done {
+                self.local_patch(at, self.b.len());
+            }
+        }
         fn call(&mut self, p: usize) {
             self.movabs(p as u64);
             self.bytes(&[0xff, 0xd0, 0x85, 0xc0, 0x0f, 0x84]);
@@ -129,11 +208,7 @@ mod x64 {
                     }
                     Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
                     Inst::Binary(d, op, a, b) => {
-                        e.ctx();
-                        e.arg(6, *a as usize * 16);
-                        e.arg(2, *b as usize * 16);
-                        e.arg(1, *d as usize * 16);
-                        e.call(i.binary[*op as usize]);
+                        e.binary(*d, *op, *a, *b, i);
                     }
                     Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
                         e.ctx();

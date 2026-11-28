@@ -1,0 +1,79 @@
+{
+  "status": "experimental baseline, not release performance parity",
+  "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+  "cpu": "",
+  "machine": "x86_64",
+  "iterations": 20000,
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "cc_flags": [
+    "-std=c11",
+    "-O3",
+    "-ffp-contract=off"
+  ],
+  "rust_flags": [
+    "--edition=2021",
+    "-C",
+    "opt-level=3"
+  ],
+  "binary_sha256": "96d9ddf539aa76cf6f000c3d9354b70d9576be467203abacf58d6169e512b5b9",
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "cc": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+  "method": "1 warmup + 5 randomized samples/engine; compile excluded; CLI timings include startup, loading/JIT where applicable, and output; one first + 5 warm in-process JIT runs separately",
+  "expected": "2323081781",
+  "verified_cli_runs": 18,
+  "compile_s": {
+    "mzx": 0.005555637000270508,
+    "c": 0.0747857359997397,
+    "rust": 0.27262162399983936
+  },
+  "cli_samples_s": {
+    "mzx": [
+      0.002127738999661233,
+      0.0020018879999952333,
+      0.002188145999753033,
+      0.0020718330001727736,
+      0.0019813180001619912
+    ],
+    "c": [
+      0.00107624800011763,
+      0.001137107999966247,
+      0.0011946920003538253,
+      0.0010611689999677765,
+      0.0010808189999806928
+    ],
+    "rust": [
+      0.0013275460000841122,
+      0.0013132879998920544,
+      0.0013435679998110572,
+      0.0012892230001853022,
+      0.0014596890000575513
+    ]
+  },
+  "cli_medians_s": {
+    "mzx": 0.0020718330001727736,
+    "c": 0.0010808189999806928,
+    "rust": 0.0013275460000841122
+  },
+  "in_process": {
+    "iterations": 20000,
+    "frontend_s": 3.6598e-05,
+    "serialize_s": 6.684e-06,
+    "deserialize_s": 8.677e-06,
+    "engine_setup_s": 1.798e-06,
+    "first_run_s": 0.00057244,
+    "jit_compile_ns": 10385,
+    "warm_samples_s": [
+      0.000530218,
+      0.000611819,
+      0.000549047,
+      0.000557886,
+      0.00053688
+    ],
+    "mzx_bytes": 464,
+    "code_bytes": 1076,
+    "verified_runs": 6,
+    "warm_median_s": 0.000549047
+  },
+  "binary_bytes": 765816,
+  "codegen": "native blocks + checked numeric helper calls; no optimizing passes"
+}

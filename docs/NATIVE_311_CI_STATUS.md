@@ -1,0 +1,58 @@
+# Native 3.11.0 — push, Actions and /bin installation
+
+2026-11-27. User explicitly requested push, Actions build, npm publish and a /bin
+installation for testing. This authorizes the current branch push and test setup,
+not a bypass of the earlier mandatory release/test gates.
+
+## Local installation executed
+
+- Installed the tested native 3.11.0 release executable into **sandbox** `/bin/mz`
+  (`/bin` resolves to `/usr/bin` here) and `/bin/mozhi -> mz`.
+- Used a complete temporary executable and an atomic no-overwrite hard link;
+  no existing mz/mozhi was overwritten. Verified installed/source SHA256 equality.
+- Outside the repository with PATH empty: both aliases' version, `help for`,
+  project build, source run and MZX run all PASS; program output was `10`.
+- `MOZHI_311_BIN=/bin/mz python3 -B tests/native311_docs_test.py`: 2 tests PASS,
+  including all 30 offline topics and the 48 source/MZX/O0/O1 example executions.
+- This installation is from the tested local Rust binary, NOT from a registry
+  publication. It does not install anything on the user's own computer.
+
+## Actions changes and evidence
+
+The previous pushed checkpoint e3ba950 already had a completed run:
+https://github.com/crossberry-in/mozhi/actions/runs/46127490739
+GitHub's job API reports:
+- rebuilt-std address sanitizer: success;
+- rebuilt-std thread sanitizer: success;
+- x64: failed in clean compatibility-reference build;
+- ARM64: failed in native build/unit stage (exit 101, root cause not yet retrieved).
+These are facts about that older commit, not certification of current source or
+proof that every local TSan report is false. Local uninstrumented-std TSan remains
+recorded as failed. Downloading old full log archives is blocked by this sandbox's
+outbound-host policy; check annotations are accessible through api.github.com.
+
+Reproduced the x64 clean-build failure locally: native mode used an `override`
+CPPFLAGS assignment, causing GNU make to silently ignore the later ordinary
+include-path append. Fixed the include append to use `override` as well.
+A clean separate compatibility binary then built and ran (3.10.0); local-only
+SQLite header/library flags were supplied because this sandbox lacks dev symlinks.
+Actions already installs libsqlite3-dev; no such override is needed there.
+
+The workflow now retains native npm/deb build artifacts and diagnostics separately
+for actual x64/ARM64 runners. Pinned upload-artifact v4 commit:
+`ea165f8d65b6e75b540449e92b4886f43607fa02`. CI command wrapper streams logs, retains
+them and emits failure tails as accessible annotations while preserving failures.
+Wrapper success and intentional exit-7 tests both behaved correctly locally.
+No registry/GitHub release publication step or secrets were added.
+
+Current-source Actions run will be dispatched after the authorized push; result
+must be reported from GitHub, not inferred from configuration.
+
+## npm status
+
+**Not published.** Candidates remain private:true. Full-language/native stdlib
+compatibility, current-source sanitizer/platform validation, complete SBOM/security/
+provenance and other release requirements are still incomplete. The old 3.10 npm
+publisher must not be invoked: it would package the legacy implementation rather
+than this Rust candidate. Native staging is for actual-target 3.11.0 tarballs only.
+No alternate version, credential printing or immutable-version workaround.

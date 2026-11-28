@@ -6,6 +6,7 @@ Rust example separately measures in-process first JIT and retained-code warm run
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -35,9 +36,10 @@ def main():
     ap.add_argument('--cc', default='cc')
     ap.add_argument('--iterations', type=int, default=20000)
     ap.add_argument('--output', type=Path, required=True)
+    ap.add_argument('--samples', type=int, default=5)
     a = ap.parse_args()
-    if not 1 <= a.iterations <= 1_000_000 or a.output.exists():
-        ap.error('requires 1..1000000 iterations and a fresh output path')
+    if not 1 <= a.iterations <= 1_000_000 or not 1 <= a.samples <= 100 or a.output.exists():
+        ap.error('requires 1..1000000 iterations, 1..100 samples and a fresh output path')
     a.binary, a.runner = a.binary.resolve(), a.runner.resolve()
     # Independent Python integer oracle; not an output used by timed programs.
     x = 123456789
@@ -60,7 +62,7 @@ def main():
             invoke(cmd, expected)
         samples = {k: [] for k in commands}
         rng = random.Random(311)
-        for _ in range(5):
+        for _ in range(a.samples):
             order = list(commands)
             rng.shuffle(order)
             for key in order:
@@ -78,12 +80,14 @@ def main():
                   'binary_sha256': hashlib.sha256(a.binary.read_bytes()).hexdigest(),
                   'rustc': invoke([a.rustc, '--version'])[1].decode().strip(),
                   'cc': invoke([a.cc, '--version'])[1].decode().splitlines()[0],
-                  'method': '1 warmup + 5 randomized samples/engine; compile excluded; CLI timings include startup, loading/JIT where applicable, and output; one first + 5 warm in-process JIT runs separately',
-                  'expected': expected.decode().strip(), 'verified_cli_runs': 18,
+                  'method': f'1 warmup + {a.samples} randomized CLI samples/engine; compile excluded; CLI includes startup/loading/JIT/output; one first + 5 warm in-process runs separately',
+                  'expected': expected.decode().strip(), 'verified_cli_runs': 3*(a.samples+1),
+                  'cli_p95_s': {k: sorted(v)[math.ceil(0.95*len(v))-1] if len(v)>=20 else None for k,v in samples.items()},
+                  'p95_note': 'nearest rank, only for >=20 samples; warm has only 5 samples',
                   'compile_s': build_times, 'cli_samples_s': samples,
                   'cli_medians_s': {k: statistics.median(v) for k, v in samples.items()},
                   'in_process': in_process, 'binary_bytes': a.binary.stat().st_size,
-                  'codegen': 'native blocks + checked numeric helper calls; no optimizing passes'}
+                  'codegen': 'O0 MIR; x64 guarded integer add/sub/mul/comparisons, checked helper slow paths; ARM helper baseline'}
         a.output.parent.mkdir(parents=True, exist_ok=True)
         a.output.write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(report, indent=2))

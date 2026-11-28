@@ -26,6 +26,9 @@ C++/FFI and still requires frontend/runtime integration. Hand encoding has the
 highest correctness burden. This first dependency-free baseline uses a deliberately
 small stack-slot emitter: native control flow calls individual checked Rust numeric
 intrinsics. It is not a performance backend, and must not be advertised as one.
+The x64 backend now uses checked integer arithmetic/comparison fast paths with
+float/overflow helper slow paths. Values still spill to stack between operations;
+there is no register allocator. ARM retains the original helper baseline.
 A backend interface separates encoding from verified MIR and runtime semantics.
 No third-party backend has been adopted. Dependency acquisition is restricted in
 this environment; all native-slice crates build offline without third-party crates.
@@ -109,8 +112,9 @@ parameters   := identifier ("," identifier)*
 block        := "{" (statement ";"? | ";")* "}"
 statement    := ("let" | "const") identifier "=" expression
               | "return" expression
-              | "if" expression block ("else" block)?
+              | "if" expression block ("else" (block | if-statement))?
               | "while" expression block
+              | "for" expression? ";" expression? ";" expression? block
               | "break" | "continue" | block | expression
 primary      := integer | float | string | "true" | "false"
               | identifier | "(" expression ")"
@@ -131,7 +135,7 @@ uninitialized reads at branch/loop joins. No implicit capture of entry locals.
 A variable's static scalar type cannot change; Number's integer/float tag can.
 
 Reserved names in declaration positions: `let const fn if else while return true
-false null break continue and or`. Additional constructs are explicitly rejected
+false null break continue and or for in`. Additional constructs are explicitly rejected
 when encountered as statements/expressions. Intrinsic `echo`/`print` calls are
 special-cased; this scalar profile is not a complete name-resolution contract.
 `null` is reserved but unimplemented. No parser recovery: first error ends the
@@ -142,7 +146,7 @@ UTF-8-invalid CLI arguments exit 1 with a diagnostic instead of a Rust panic.
 
 ## Versions, cache and unresolved native metadata
 
-The development compiler/package currently identify as `3.11.0-dev.1`; MZX is draft
+The development compiler/package currently identify as `3.11.0`; MZX is draft
 1.0 and runtime ABI is independently 1. There is no native standard library beyond
 scalar intrinsics and no package dependency resolver in this slice. Separate
 serialized language/compiler/stdlib compatibility declarations are **not yet in
@@ -167,3 +171,9 @@ cannot instrument handwritten generated instructions merely by instrumenting the
 Rust host. These limitations remain release blockers. See
 [NATIVE_311_IMPLEMENTATION.md](NATIVE_311_IMPLEMENTATION.md) for the unsuppressed
 local TSan failure and unexecuted instrumented-std/ARM CI gates.
+
+C-style for has a loop-local initializer and explicit condition/body/increment/exit
+MIR blocks. Continue targets increment; break targets exit. Omitted condition is
+true; an explicit condition must be Bool in the typed native profile. For-in and
+range values remain unsupported. Else-if chains count against parser statement
+depth even without nested braces. See the offline control-flow manual for examples.

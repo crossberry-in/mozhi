@@ -1,4 +1,5 @@
 //! Native development CLI. The 3.10 distribution is intentionally not replaced yet.
+mod help;
 mod project;
 use mozhi_engine::{Engine, Limits};
 use mozhi_mir::Module;
@@ -129,7 +130,7 @@ Usage: mz [--json] <command> <file> [options]\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
   --version | --help\n\
 Standalone means embedded lazy JIT, NOT AOT. --native/AOT is not implemented.\n\
-Supported scalar syntax and remaining release gates: docs/NATIVE_311_DESIGN.md",
+Offline documentation: mz help [topic]; try language, compiler, runtime, jit, mzx, build, run, install, examples.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -139,6 +140,16 @@ fn cli(args: &[String]) -> Result<(), String> {
     }
     if args.is_empty() {
         help();
+        return Ok(());
+    }
+    if args[0] == "help" {
+        if args.len() > 2 {
+            return Err("CLI004: usage: mz help [topic]".into());
+        }
+        print!(
+            "{}",
+            help::topic(args.get(1).map(String::as_str).unwrap_or("index"))?
+        );
         return Ok(());
     }
     match args[0].as_str() {

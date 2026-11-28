@@ -118,3 +118,55 @@ fn seeded_mutable_slot_mir_matches_independent_integer_oracle() {
         }
     }
 }
+
+#[test]
+fn native_arithmetic_aliases_overflow_and_float_guards_match_checked_helpers() {
+    // The independent small-integer oracle above tests semantics. This test
+    // specifically tests machine-code selection/guards against the prior helper
+    // path, including slow-path operands that must not have been overwritten.
+    let values = [
+        Constant::Int(i64::MIN),
+        Constant::Int(i64::MAX),
+        Constant::Int(-1),
+        Constant::Int(0),
+        Constant::Int(1),
+        Constant::Int(3037000500),
+        Constant::Float((-0.0f64).to_bits()),
+        Constant::Float(1.5f64.to_bits()),
+        Constant::Float(f64::NAN.to_bits()),
+    ];
+    let value = |c: &Constant| match c {
+        Constant::Int(n) => Value::int(*n),
+        Constant::Float(n) => Value::float(f64::from_bits(*n)),
+        _ => unreachable!(),
+    };
+    for a in &values {
+        for b in &values {
+            for op in [Bin::Add, Bin::Sub, Bin::Mul, Bin::Div, Bin::Rem] {
+                for dst in [0, 1] {
+                    let expected = mozhi_engine::arithmetic(op, value(a), value(b));
+                    let module = Module {
+                        entry: 0,
+                        strings: vec![],
+                        functions: vec![Function {
+                            name: "aliases".into(),
+                            params: 0,
+                            slots: vec![Type::Number; 2],
+                            blocks: vec![Block {
+                                instructions: vec![
+                                    Inst::Const(0, a.clone()),
+                                    Inst::Const(1, b.clone()),
+                                    Inst::Binary(dst, op, 0, 1),
+                                ],
+                                term: Term::Return(dst),
+                            }],
+                        }],
+                    };
+                    let engine = Engine::new(module).unwrap();
+                    let result = engine.run(Limits::default()).map(|r| r.value);
+                    assert_eq!(result, expected, "a={a:?} b={b:?} op={op:?} dst={dst}");
+                }
+            }
+        }
+    }
+}
