@@ -1,0 +1,91 @@
+name: Runtime correctness and benchmark smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'interpreter/**'
+      - 'mozhi-fast/**'
+      - 'benchmarks/**'
+      - 'tests/runtime_perf_test.py'
+      - 'tests/benchmark_runner_test.py'
+      - '.github/workflows/runtime-performance.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  portable-vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rust tests
+        run: cargo test --manifest-path mozhi-fast/Cargo.toml
+      - name: Build VM
+        run: cargo build --release --manifest-path mozhi-fast/Cargo.toml
+      - name: VM regression tests
+        run: |
+          export MOZHI_FAST_BIN="$(python3 -c 'import os,pathlib; print((pathlib.Path("mozhi-fast/target/release") / ("mozhi-fast.exe" if os.name == "nt" else "mozhi-fast")).resolve())')"
+          python3 -c 'import os,pathlib; assert pathlib.Path(os.environ["MOZHI_FAST_BIN"]).is_file()'
+          python3 tests/runtime_perf_test.py
+      - name: Runner verification tests
+        run: python3 tests/benchmark_runner_test.py
+
+  linux-integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and run existing tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsqlite3-dev libssl-dev pkg-config
+          cargo build --release --manifest-path mozhi-fast/Cargo.toml
+          make -C interpreter -j2
+          make -C interpreter test
+          # Additional feature suites exist in some development checkouts.
+          if [ -f tests/nxmirror.test.js ] && [ -f tests/native_package.test.js ]; then
+            node --test tests/nxmirror.test.js tests/native_package.test.js
+          fi
+          if [ -f tests/npm_package_test.py ]; then python3 tests/npm_package_test.py; fi
+          python3 tests/runtime_perf_test.py
+      - name: Verified benchmark smoke (not a performance threshold)
+        run: |
+          benchmarks/run.sh --c-after interpreter/build/mozhi \
+            --vm-after mozhi-fast/target/release/mozhi-fast \
+            --sizes 1000 --warmups 1 --repetitions 3 --timeout 30 \
+            --output benchmarks/results/ci-smoke
+      - name: Build sanitizers and run units
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          make -C interpreter debug
+          for file in tests/*.test.mz; do ./interpreter/build/mozhi --no-ai "$file"; done
+          python3 tests/runtime_perf_test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-benchmark-${{ matrix.os }}
+          path: benchmarks/results/ci-smoke.*
+          if-no-files-found: ignore

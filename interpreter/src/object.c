@@ -40,7 +40,10 @@ static Object g_null_singleton  = { OBJ_NULL,     { 0 }, 1 };
 static Object g_true_singleton  = { OBJ_BOOLEAN,  { .bool_val = 1 }, 1 };
 static Object g_false_singleton = { OBJ_BOOLEAN,  { .bool_val = 0 }, 1 };
 
-Object* object_new(ObjectType type) {
+/* Allocate a shell without touching its payload. Only constructors that
+ * initialize every active payload member may use this helper. The public
+ * object_new contract still zero-initializes the entire union. */
+static Object* object_alloc_shell(ObjectType type) {
     Object* obj;
     if (g_obj_pool) {
         obj = g_obj_pool;
@@ -49,20 +52,25 @@ Object* object_new(ObjectType type) {
     } else {
         obj = malloc(sizeof(Object));
     }
-    memset(&obj->as, 0, sizeof(obj->as));
     obj->type = type;
     obj->ref_count = 1;
     return obj;
 }
 
+Object* object_new(ObjectType type) {
+    Object* obj = object_alloc_shell(type);
+    memset(&obj->as, 0, sizeof(obj->as));
+    return obj;
+}
+
 Object* object_int_new(long long value) {
-    Object* obj = object_new(OBJ_INT);
+    Object* obj = object_alloc_shell(OBJ_INT);
     obj->as.int_val = value;
     return obj;
 }
 
 Object* object_float_new(double value) {
-    Object* obj = object_new(OBJ_FLOAT);
+    Object* obj = object_alloc_shell(OBJ_FLOAT);
     obj->as.float_val = value;
     return obj;
 }

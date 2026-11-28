@@ -1,0 +1,81 @@
+# Input is instantiated by compare.py; all timings still execute the algorithm.
+let workload = "__WORKLOAD__"
+let n = __N__
+fn add(a, b) { return (a + b) % 1000000007 }
+fn recurse(depth, seed) {
+    if depth <= 0 { return seed }
+    return recurse(depth - 1, (seed + depth) % 65521)
+}
+let i = 0
+let total = 0
+if workload == "startup" {
+    total = 0
+} else if workload == "loops" {
+    while i < n { total = total + 1 i = i + 1 }
+} else if workload == "arithmetic" {
+    while i < n { total = (total * 33 + i) % 1000000007 i = i + 1 }
+} else if workload == "calls" {
+    while i < n { total = add(total, i) i = i + 1 }
+} else if workload == "recursion" {
+    while i < n { total = (total + recurse(8, i % 97)) % 1000000007 i = i + 1 }
+} else if workload == "arrays" {
+    let data = []
+    while i < 256 { push(data, 0) i = i + 1 }
+    i = 0
+    while i < n {
+        j = i % 256
+        data[j] = (data[j] + i) % 1009
+        total = (total + data[j]) % 1000000007
+        i = i + 1
+    }
+} else if workload == "objects" {
+    let data = {x: 1, y: 2}
+    while i < n {
+        data["x"] = (data["x"] + data["y"] + i) % 1009
+        total = (total + data["x"]) % 1000000007
+        i = i + 1
+    }
+} else if workload == "strings" {
+    let text = ""
+    while i < n {
+        text = text + "x"
+        if len(text) == 64 { total = total + len(text) text = "" }
+        i = i + 1
+    }
+    total = total + len(text)
+} else if workload == "fibonacci" {
+    let a = 0
+    let b = 1
+    while i < n {
+        next_value = (a + b) % 1000000007
+        a = b
+        b = next_value
+        i = i + 1
+    }
+    total = a
+} else if workload == "primes" {
+    let candidate = 2
+    while candidate <= n {
+        let prime = true
+        let divisor = 2
+        while divisor * divisor <= candidate {
+            if candidate % divisor == 0 { prime = false break }
+            divisor = divisor + 1
+        }
+        if prime { total = total + 1 }
+        candidate = candidate + 1
+    }
+} else if workload == "allocation" {
+    while i < n {
+        data = [i % 97, i % 89, i % 83]
+        total = (total + data[0] + data[1] + data[2]) % 1000000007
+        i = i + 1
+    }
+} else if workload == "fileio" {
+    while i < n {
+        write_file("workload-io.txt", "abcdefghij")
+        total = total + len(read_file("workload-io.txt"))
+        i = i + 1
+    }
+}
+echo(total)
