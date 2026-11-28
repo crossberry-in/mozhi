@@ -62,8 +62,8 @@ and exit 0. This output text does **not** establish ARM execution.
 A real AArch64 ELF was cross-compiled with Rust/zigbuild; its container round
 trip decoded the expected program on the x86_64 host. ELF is AArch64 PIE with
 RW/non-executable GNU_STACK, GNU_RELRO and BIND_NOW. This is compilation/layout
-verification only, **not ARM execution**. Actual native ARM CI is pending at
-this report revision; old green ARM CI predates this fix.
+verification only, **not ARM execution**. Actual native ARM CI now passes on the exact fix commit (see below), independently
+of this host-side layout check.
 
 ## Limits and unsuccessful checks
 
@@ -79,3 +79,47 @@ executable and JIT memory permission. ELF section deletion/sstrip, explicit
 payload removal and arbitrary packers are unsupported. CRC is not authentication.
 Already stripped old overlays have lost their program and must be rebuilt.
 No npm publication or GitHub release has been performed for this fix.
+
+## Native CI evidence and installation
+
+Tested source commit: `fab6ce83afac905a8572b8b11e79bb835ed02245`.
+[Actions run 46165782466](https://github.com/crossberry-in/mozhi/actions/runs/46165782466)
+completed successfully. GitHub's job/step API reports:
+
+| Job | Job ID | Result |
+| --- | --- | --- |
+| Native Ubuntu 24.04 x86_64 | 141042873434 | success |
+| Native Ubuntu 24.04 ARM64 | 141042873607 | success |
+| Rebuilt-stdlib ThreadSanitizer engine/library suite | 141042873570 | success |
+| Rebuilt-stdlib AddressSanitizer engine/library suite | 141042873704 | success |
+
+Both native jobs passed the build/unit-test step and the integration step that
+runs the six new standalone tests, integration, docs, packages and runtime trace.
+The standalone suite executes no-argument Hello/42, deleted-source, GNU stripping,
+repeated stripping, stripped-CLI builds and invalid-payload rejection on the
+native target. Thus ARM execution is established by the new ARM runner, not by
+the cross build or historical runs. Native job package staging also passed.
+The sanitizer CI jobs cover engine/libraries, not the new CLI container; the CLI
+ASan results above are separately executed local tests.
+
+Job/step conclusions and artifact metadata were retrieved through the GitHub API.
+Raw log downloads redirect to hosts blocked by this sandbox's outbound allowlist;
+full CI test counts/console text were therefore not independently downloaded.
+Consult the linked job output for raw logs. Published run artifacts (not npm
+publication), with 14-day retention:
+
+- `mozhi-3.11.0-ubuntu-24.04-arm`: artifact `15270934956`.
+- `mozhi-3.11.0-ubuntu-24.04`: artifact `15270864993`.
+
+For the user's ARM64 installation, use the ARM artifact from **this** run; older
+3.11.0 artifacts predate the fix. Rebuild old standalone executables after
+installing the fixed CLI. This does not change the npm registry package.
+
+Installed the locally tested fixed x86_64 release binary as sandbox `/usr/bin/mz`
+(also accessible as `/bin/mz`). Outside the repository and with PATH empty, an
+installed-CLI build ran with source deleted and again after default GNU strip;
+both printed the exact two expected lines and exited 0. Installed version and
+embedded standalone help also passed. This does not install on the user's ARM
+computer. npm publication remains withheld because the previously documented
+full-release compatibility/security/provenance gates remain incomplete; no
+version workaround or GitHub release was performed.

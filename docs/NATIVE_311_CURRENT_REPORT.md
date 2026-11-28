@@ -1,5 +1,9 @@
 # Mozhi 3.11.0 — current implementation and release status
 
+> Standalone stripping update: see [the new fix report](NATIVE_311_STANDALONE_REPORT.md).
+> Commit `fab6ce8` passed native x86_64/ARM64 CI run `46165782466`;
+> earlier evidence below predates that fix.
+
 2026-11-27. Version target and active native crates/CLI/npm candidate: **3.11.0**.
 **Unpublished, experimental, not a completed full-native language release.**
 This report supersedes the historical `e3ba950` checkpoint, without rewriting its

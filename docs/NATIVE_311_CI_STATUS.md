@@ -1,5 +1,9 @@
 # Native 3.11.0 — push, Actions and /bin installation
 
+> Standalone stripping update: see [the new fix report](NATIVE_311_STANDALONE_REPORT.md).
+> Commit `fab6ce8` passed native x86_64/ARM64 CI run `46165782466`;
+> earlier evidence below predates that fix.
+
 2026-11-27. User explicitly requested push, Actions build, npm publish and a /bin
 installation for testing. This authorizes the current branch push and test setup,
 not a bypass of the earlier mandatory release/test gates.
