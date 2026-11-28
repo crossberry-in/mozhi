@@ -9,7 +9,7 @@ No environment path or current-directory document can override built-in help.
 
 Beginner: getting-started, install, language, variables, types, functions, strings.
 Intermediate: control-flow (if/else-if, while, C-style for), errors, build, run, examples.
-Advanced: compiler, mir, mzx, jit, runtime, security, benchmarking.
+Advanced: compiler, mir, mzx, jit, runtime, standalone (including strip), security, benchmarking.
 Reference: cli, troubleshooting, stdlib, collections, modules, objects, closures,
 generics, iterators, async. Unsupported topics explain limitations, not fake APIs.
 

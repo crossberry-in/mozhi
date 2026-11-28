@@ -1,15 +1,15 @@
 //! Native development CLI. The 3.10 distribution is intentionally not replaced yet.
 mod help;
 mod project;
+mod standalone;
 use mozhi_engine::{Engine, Limits};
 use mozhi_mir::Module;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-const EMBED: &[u8; 8] = b"MZEMBED\0";
 fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let f = File::open(path).map_err(|e| format!("CLI001: {}: {e}", path.display()))?;
     let mut b = vec![];
@@ -73,33 +73,6 @@ fn output(path: &Path, input: &Path, bytes: &[u8], executable: bool) -> Result<(
     drop(f);
     fs::rename(&tmp, path).map_err(|e| format!("CLI002: {e}"))
 }
-fn embedded() -> Result<Option<Module>, String> {
-    let mut f = File::open(std::env::current_exe().map_err(|e| format!("CLI001: {e}"))?)
-        .map_err(|e| format!("CLI001: {e}"))?;
-    let n = f.metadata().map_err(|e| format!("CLI001: {e}"))?.len();
-    if n < 24 {
-        return Ok(None);
-    }
-    f.seek(SeekFrom::End(-24)).map_err(|e| e.to_string())?;
-    let mut footer = [0; 24];
-    f.read_exact(&mut footer).map_err(|e| e.to_string())?;
-    if &footer[..8] != EMBED {
-        return Ok(None);
-    }
-    let len = u64::from_le_bytes(footer[8..16].try_into().unwrap());
-    if footer[16..20] != 1u32.to_le_bytes()
-        || footer[20..] != [0; 4]
-        || len > mozhi_mzx::MAX_FILE as u64
-        || len > n - 24
-    {
-        return Err("MZX001: malformed embedded trailer".into());
-    }
-    f.seek(SeekFrom::Start(n - 24 - len))
-        .map_err(|e| e.to_string())?;
-    let mut b = vec![0; len as usize];
-    f.read_exact(&mut b).map_err(|e| e.to_string())?;
-    Ok(Some(mozhi_mzx::decode(&b)?))
-}
 fn run(m: Module, limits: Limits, stats: bool) -> Result<(), String> {
     let e = Engine::new(m)?;
     let r = e.run(limits)?;
@@ -129,15 +102,12 @@ Usage: mz [--json] <command> <file> [options]\n\
   verify <file.mzx>  validate the MZX format and MIR, without executing\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
   --version | --help\n\
-Standalone means embedded lazy JIT, NOT AOT. --native/AOT is not implemented.\n\
+Standalone means embedded lazy JIT, NOT AOT. See mz help standalone for startup/stripping. --native/AOT is not implemented.\n\
 Offline documentation: mz help [topic]; try language, compiler, runtime, jit, mzx, build, run, install, examples.",
         env!("CARGO_PKG_VERSION")
     );
 }
 fn cli(args: &[String]) -> Result<(), String> {
-    if let Some(m) = embedded()? {
-        return run(m, Limits::default(), false);
-    }
     if args.is_empty() {
         help();
         return Ok(());
@@ -282,13 +252,7 @@ fn cli(args: &[String]) -> Result<(), String> {
                     return Err("CLI003: standalone target unsupported".into());
                 }
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                let mut b = read_bounded(&exe, 128 << 20)?;
-                b.extend(&data);
-                b.extend(EMBED);
-                b.extend((data.len() as u64).to_le_bytes());
-                b.extend(1u32.to_le_bytes());
-                b.extend(0u32.to_le_bytes());
-                b
+                standalone::build(read_bounded(&exe, 128 << 20)?, &data)?
             } else {
                 data
             };
@@ -316,6 +280,22 @@ fn json_escape(s: &str) -> String {
     out
 }
 fn main() {
+    // Select program startup before argument decoding, project lookup or CLI help.
+    // Marked executables fail closed if the embedded program is damaged/missing.
+    match standalone::is_standalone() {
+        Ok(true) => {
+            if let Err(e) = standalone::entry() {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     let mut args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(|s| s.into_string())

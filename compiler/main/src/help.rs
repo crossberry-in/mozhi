@@ -1,5 +1,9 @@
 //! Offline docs compiled into the native executable; no runtime path lookup.
 pub const TOPICS: &[(&str, &str)] = &[
+    (
+        "standalone",
+        include_str!("../../../docs/native311/standalone.md"),
+    ),
     ("index", include_str!("../../../docs/native311/index.md")),
     (
         "getting-started",
@@ -95,6 +99,7 @@ pub fn topic(name: &str) -> Result<&'static str, String> {
         "unicode" => "strings",
         "exceptions" => "errors",
         "concurrency" => "async",
+        "strip" => "standalone",
         "for" | "while" | "if" | "else-if" => "control-flow",
         _ => name,
     };

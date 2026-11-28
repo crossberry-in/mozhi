@@ -290,14 +290,17 @@ class NativeTests(unittest.TestCase):
             r = subprocess.run([str(BIN), 'verify', str(self.artifact)], capture_output=True, timeout=2)
             self.assertIn(r.returncode, (0, 1), (i, r.stderr))
 
-    def test_corrupt_embedded_trailer_rejected(self):
+    def test_corrupt_embedded_payload_rejected(self):
         p = self.build('echo(42)', standalone=True)
         b = bytearray(p.read_bytes())
-        b[-16:-8] = (2**64 - 1).to_bytes(8, 'little')
+        payload = b.rfind(b'MZX\0')
+        self.assertGreater(payload, 0)
+        b[payload + 40] ^= 1  # invalidate MZX CRC, not executable instructions
         p.write_bytes(b)
         r = subprocess.run([str(p)], capture_output=True, timeout=3)
         self.assertEqual(r.returncode, 1)
-        self.assertIn(b'malformed embedded trailer', r.stderr)
+        self.assertIn(b'standalone embedded program invalid', r.stderr)
+        self.assertNotIn(b'Usage:', r.stdout + r.stderr)
 
     def test_lcg_integer_regression(self):
         n = 20000

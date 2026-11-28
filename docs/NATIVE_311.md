@@ -44,9 +44,14 @@ OS/system libraries. `--native` fails explicitly: AOT is not implemented.
 Direct `./file.mzx` is not an OS executable and has no binfmt registration; use
 `mz run file.mzx`. The standalone launcher executes its embedded entry, not CLI args.
 
-The standalone trailer is 24 bytes: `MZEMBED\0` (8), payload length u64 LE,
-embedding format u32 LE=1, reserved u32=0. Bounded MZX immediately precedes it.
-This is an embedding container, not signing, encryption or anti-tamper protection.
+Standalone container v2 stores raw MZX in the ELF `.mozhi.mzx` section and a
+read-only/loadable `.mozhi.mode` marker. A dedicated startup entry executes it
+before CLI argument/project processing. Normal GNU strip variants preserve both;
+missing/invalid payloads produce an error, not CLI help. Program arguments are
+currently ignored. See [offline standalone help](native311/standalone.md).
+The earlier EOF-trailer container did not survive stripping: rebuild old outputs
+with the fixed compiler; deleted payloads cannot be recovered from stripped files.
+MZX 1.0 and runtime ABI 1 do not change. This is not signing or encryption.
 
 ### Project configuration and flags
 
@@ -209,6 +214,7 @@ MOZHI_311_BIN="$PWD/target/release/mz" \
 MOZHI_311_LIB="$PWD/target/release/libmozhi_engine.so" python3 -B tests/native311_test.py
 python3 -B tests/native311_package_test.py
 python3 -B tests/native311_docs_test.py
+python3 -B tests/native311_standalone_test.py
 python3 -B tests/native311_trace.py --binary target/release/mz
 python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 2000
 cargo build --locked --offline --release -p mozhi-engine --example native311_bench
