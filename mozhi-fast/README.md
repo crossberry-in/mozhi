@@ -1,93 +1,43 @@
-# mozhi-fast — Mozhi bytecode VM in Rust
+# Mozhi internal compiler and VM
 
-A fast bytecode-VM implementation of the Mozhi interpreter, written in Rust.
-The C interpreter (`interpreter/`) is a tree-walking interpreter; this Rust
-VM compiles Mozhi source to bytecode and executes it on a stack-based VM, which
-is faster and safer.
+This directory is part of **Mozhi**, not a separate language or public CLI.
+Users run `mozhi` or its alias `mz`; project builds use `mozhi build` /
+`mz build`. See [project builds](../docs/BUILD.md) and
+[the single-CLI architecture](../docs/SINGLE_CLI.md).
 
-## Build
+## Embedded compiler
 
-```bash
-cd mozhi-fast
-cargo build --release
-# binary at target/release/mozhi-fast
+`src/embedded.rs` exposes a small C ABI for the native emitter. The default
+interpreter Makefile links it into the public executable as a private static
+library. Rust allocations stay internal, diagnostics are copied into
+caller-owned buffers, and unwind-enabled builds catch Rust panics before
+returning to C. No separate Mozhi compiler executable is launched.
+A host C compiler is still required for AOT code generation.
+
+The native emitter currently supports only numeric scalar functions, control
+flow, math calls and literal printing. It does not provide full interpreter
+parity or exact 64-bit integer semantics. Unsupported features fail rather
+than being silently dropped. See the build documentation for limitations.
+
+## Contributor-only VM tool
+
+The standalone Cargo binary remains for VM development, benchmarks and
+regression tests. It is **not** installed as an npm bin or required by users.
+The directory and Cargo binary retain their historical names to avoid
+breaking contributor automation.
+
+```sh
+cargo test --manifest-path mozhi-fast/Cargo.toml
+cargo build --release --manifest-path mozhi-fast/Cargo.toml
+# Internal VM regression checks, not a second language installation:
+MOZHI_FAST_BIN="$PWD/mozhi-fast/target/release/mozhi-fast" \
+  python3 tests/runtime_perf_test.py
 ```
 
-## Run
+Do not direct users to install this developer binary for project builds.
+The public `mozhi` command intentionally ignores `MOZHI_FAST_BIN`; the
+variable above configures only the contributor test/benchmark harness.
 
-```bash
-./target/release/mozhi-fast path/to/file.mz        # bytecode VM
-./target/release/mozhi-fast --native file.mz       # native codegen (JIT)
-```
-
-The `--native` flag compiles the Mozhi program to C and runs it with a C
-compiler (`CC`, default `gcc`), giving near-native execution speed for
-compute-heavy programs.
-
-## Native code generation (JIT)
-
-`mozhi-fast --native` transpiles the AST to C and compiles it with gcc `-O2`.
-For compute-heavy scalar programs (fibonacci, loops, math) this approaches C
-speed:
-
-| Benchmark | bytecode VM | native (--native) | speedup |
-|-----------|-------------|-------------------|---------|
-| `fib(30)` | 1562 ms | ~0.08 s (incl. gcc) | **~20×** |
-| loop 10M  | 4269 ms | ~0.08 s (incl. gcc) | **~50×** |
-
-> Note: the execution itself is microseconds; the ~80 ms is gcc compilation
-> overhead. Native codegen currently supports scalar programs, functions,
-> arithmetic, loops, `if`, string `echo`, and basic arrays. Complex features
-> (functions returning arrays, `push`, string params) are not yet supported —
-> use the bytecode VM for those.
-
-## Architecture
-
-| File | Role |
-|------|------|
-| `src/token.rs` | Token types |
-| `src/lexer.rs` | Lexer (source → tokens) |
-| `src/ast.rs` | Abstract syntax tree |
-| `src/parser.rs` | Pratt parser (tokens → AST) |
-| `src/opcode.rs` | Bytecode opcodes + chunk (constant pool) |
-| `src/compiler.rs` | AST → bytecode chunks (one chunk per function) |
-| `src/value.rs` | Runtime values (int, float, string, array, map, closure) |
-| `src/vm.rs`         | Stack-based bytecode VM |
-| `src/codegen.rs`    | Native code generator (AST → C, JIT via gcc) |
-| `src/builtins.rs`   | Built-in functions (echo, len, push, math, ...) |
-
-## Supported
-
-- Variables & assignment (incl. `a[i] = v`, `m[i][j] = v`, compound `a[i] += v`)
-- Functions, recursion, closures
-- Arrays (reference semantics via `Rc<RefCell>`), maps, for-in
-- Control flow: `if`/`else`, `while`, c-style `for`, `match` (value arms)
-- String/array methods: `len`, `upper`, `split`, `join`, `push`, ...
-- Math builtins: `exp`, `log`, `pow`, `sqrt`, `min`, `max`, `round`, `clamp`, ...
-- Multi-line / trailing-comma array literals
-
-## Benchmark
-
-On `fib(30)` and tight `while` loops the Rust bytecode VM is faster than the C
-tree-walking interpreter and avoids C's 32-bit int overflow (correct 64-bit
-arithmetic).
-
-## Notes
-
-- `match` arms using `=> return X` (as in the `enums` example) are not yet
-  supported; value arms (`0 => "a"`) work.
-- `enum`/`struct` declarations are skipped (parsed as no-ops) like the C
-  interpreter's current behavior.
-
-## Configured ahead-of-time release builds
-
-`mozhi-fast build main.mz --target native -o dist/release/app --release`
-uses the fail-closed scalar AOT compiler. `--debug` uses `-O0 -g`; release
-uses `-O3`. Unsupported features (especially imports, collections, closures
-and large exact integers) produce errors instead of silently disappearing.
-`--target c` emits the same validated generated C. This is distinct from
-the older experimental `--native` JIT path described above.
-
-The C CLI integrates this with `[build] mode = "native"`, `output`, and
-`release` in `mozhi.toml`. See [../docs/BUILD.md](../docs/BUILD.md) for
-configuration, actual language limits, packaging, and performance caveats.
+For measured results, methodology and current VM limitations, see
+[runtime performance](../docs/RUNTIME_PERFORMANCE.md). Historical speed
+claims for experimental backends are not release guarantees.

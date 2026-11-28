@@ -3,10 +3,11 @@ name = "mozhi-optimizer"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Optimization passes — dead code, constant folding, inlining"
+description = "Verified local constant propagation and unreachable CFG pruning"
 
 [lib]
 name = "mozhi_optimizer"
 path = "src/lib.rs"
 
-# Dependencies will be added as features are implemented
+[dependencies]
+mozhi-mir = { path = "../mir" }

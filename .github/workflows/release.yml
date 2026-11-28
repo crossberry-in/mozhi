@@ -12,7 +12,7 @@ on:
       version:
         description: 'Version tag matching npm/package.json for npm releases'
         required: true
-        default: 'v3.9.0'
+        default: 'v3.10.0'
       component:
         description: 'Choose release component or non-publishing nxc package verification'
         type: choice
@@ -79,12 +79,16 @@ jobs:
         include:
           - target: linux-x86_64
             zig_target: x86_64-linux-gnu
+            rust_target: x86_64-unknown-linux-gnu
           - target: linux-arm64
             zig_target: aarch64-linux-gnu
+            rust_target: aarch64-unknown-linux-gnu
           - target: alpine-x86_64
             zig_target: x86_64-linux-musl
+            rust_target: x86_64-unknown-linux-musl
           - target: alpine-arm64
             zig_target: aarch64-linux-musl
+            rust_target: aarch64-unknown-linux-musl
           - target: macos-x86_64
             zig_target: x86_64-macos
           - target: macos-arm64
@@ -94,6 +98,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # The Linux release assets, like npm, contain one executable with the
+      # compiler linked in. Legacy macOS/Windows cross builds remain source-only.
+      - name: Install internal compiler toolchain
+        if: matrix.rust_target != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build internal compiler library
+        if: matrix.rust_target != ''
+        run: |
+          mkdir -p interpreter/build
+          rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
+            --target '${{ matrix.rust_target }}' mozhi-fast/src/embedded.rs \
+            -o interpreter/build/libmozhi_compiler.a
 
       - name: Install Zig
         run: |
@@ -122,6 +142,10 @@ jobs:
           SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c interpreter/vendor/sha-rfc6234/*.c)
           EXTRA_DEFS="-D _GNU_SOURCE"
           LINK_LIBS="-lm -lpthread"
+          if [ -n '${{ matrix.rust_target }}' ]; then
+            EXTRA_DEFS="$EXTRA_DEFS -DMZ_EMBEDDED_NATIVE"
+            LINK_LIBS="interpreter/build/libmozhi_compiler.a $LINK_LIBS -lunwind -ldl -lrt -lutil"
+          fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             EXTRA_DEFS="-D MOZHI_NO_DB"
             LINK_LIBS="-lm -lws2_32"
@@ -134,9 +158,12 @@ jobs:
           if [ ! -f interpreter/build/object.o ]; then
             # Fallback: minimal build without networking and without SQLite
             for f in $SRCS; do
-              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234 -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234  $EXTRA_DEFS -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
             done
             LINK_LIBS="-lm"
+            if [ -n '${{ matrix.rust_target }}' ]; then
+              LINK_LIBS="interpreter/build/libmozhi_compiler.a -lm -lpthread -lunwind -ldl -lrt -lutil"
+            fi
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe $LINK_LIBS

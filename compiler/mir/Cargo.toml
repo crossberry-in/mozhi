@@ -1,0 +1,5 @@
+[package]
+name = "mozhi-mir"
+version = "3.11.0-dev.1"
+edition = "2021"
+license = "MIT"

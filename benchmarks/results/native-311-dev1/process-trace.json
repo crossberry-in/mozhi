@@ -1,0 +1,68 @@
+[
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--version"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--help"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-oit3srum/main.mz"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-oit3srum/main.mzx"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/tmp/mozhi-trace-oit3srum/standalone"
+    ],
+    "execs": [
+      "/tmp/mozhi-trace-oit3srum/standalone"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  }
+]

@@ -1,0 +1,8 @@
+# Golden format fixture; changing canonical bytes requires a version review.
+fn f(n) {
+    if n < 1 { return -9223372036854775808 }
+    return (n * 2 + 1) / 3
+}
+echo(f(9))
+echo(true)
+echo("தமிழ்")

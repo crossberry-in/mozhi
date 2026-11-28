@@ -4,6 +4,11 @@ version = "2.7.0"
 edition = "2021"
 description = "Mozhi bytecode VM in Rust — a fast interpreter for the Mozhi language"
 
+[lib]
+name = "mozhi_compiler"
+path = "src/embedded.rs"
+crate-type = ["staticlib"]
+
 [[bin]]
 name = "mozhi-fast"
 path = "src/main.rs"

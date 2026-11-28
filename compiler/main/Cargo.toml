@@ -1,31 +1,15 @@
 [package]
 name = "mozhi"
-version = "0.1.0"
+version = "3.11.0-dev.1"
 edition = "2021"
 license = "MIT"
-description = "Mozhi Programming Language — Compiler, Runtime, and Tooling"
-
-[lib]
-name = "mozhi"
-path = "src/lib.rs"
-
+description = "Experimental native Mozhi MIR/MZX toolchain"
 [[bin]]
-name = "mozhi"
+name = "mz"
 path = "src/main.rs"
-
 [dependencies]
-mozhi-lexer = { workspace = true }
-mozhi-parser = { workspace = true }
-mozhi-ast = { workspace = true }
-mozhi-semantic = { workspace = true }
-mozhi-optimizer = { workspace = true }
-mozhi-codegen = { workspace = true }
-mozhi-diagnostics = { workspace = true }
-mozhi-memory = { workspace = true }
-mozhi-gc = { workspace = true }
-mozhi-io = { workspace = true }
-mozhi-fs = { workspace = true }
-mozhi-time = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-toml = { workspace = true }
+mozhi-mir = { path = "../mir" }
+mozhi-mzx = { path = "../mzx" }
+mozhi-frontend = { path = "../frontend" }
+mozhi-engine = { path = "../../runtime/engine" }
+mozhi-optimizer = { path = "../optimizer" }

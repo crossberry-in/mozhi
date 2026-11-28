@@ -1,5 +1,8 @@
 //! Ahead-of-time scalar compiler. Unsupported language features fail closed;
 //! unlike the older experimental JIT, this path never silently drops imports.
+#[path = "native_build/integer.rs"]
+mod integer;
+
 use crate::ast::{Expr, Stmt};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
@@ -180,6 +183,7 @@ pub fn generate(source: &str) -> Result<String, String> {
         }
     }
     let program = Parser::new(source).parse()?;
+    if let Some(c) = integer::generate(&program.statements) { return Ok(c); }
     let mut emitter = Emitter { functions: HashMap::new(), scopes: vec![HashMap::new()], loops: 0, in_function: false };
     let mut out = String::from("#include <stdio.h>\n#include <math.h>\nstatic double mz_identity(double x) { return x; }\n");
     for stmt in &program.statements {
@@ -216,7 +220,31 @@ pub fn generate(source: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Explicit CPU tuning is opt-in; Portable and Release have identical flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildProfile { Debug, Release, Performance, Portable }
+impl BuildProfile {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "debug" => Ok(Self::Debug), "release" => Ok(Self::Release),
+            "performance" => Ok(Self::Performance), "portable" => Ok(Self::Portable),
+            _ => Err("profile must be debug, release, performance or portable".into()),
+        }
+    }
+    pub fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Debug => &["-O0", "-g", "-ffp-contract=off"],
+            Self::Release | Self::Portable => &["-O3", "-ffp-contract=off"],
+            Self::Performance => &["-O3", "-ffp-contract=off", "-march=native"],
+        }
+    }
+}
+
 pub fn build(source: &str, output: &Path, release: bool) -> Result<(), String> {
+    build_with_profile(source, output, if release { BuildProfile::Release } else { BuildProfile::Debug })
+}
+
+pub fn build_with_profile(source: &str, output: &Path, profile: BuildProfile) -> Result<(), String> {
     let c = generate(source)?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -236,9 +264,29 @@ pub fn build(source: &str, output: &Path, release: bool) -> Result<(), String> {
         let binary = temp.join("program");
         std::fs::write(&input, c).map_err(|e| e.to_string())?;
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        if profile == BuildProfile::Performance {
+            // Never silently apply host flags to a cross compiler. Wrappers
+            // must report their actual target through -dumpmachine.
+            let target = Command::new(&cc).arg("-dumpmachine").output()
+                .map_err(|e| format!("cannot inspect performance compiler '{}': {}", cc, e))?;
+            let target = String::from_utf8_lossy(&target.stdout).to_ascii_lowercase();
+            let arch = std::env::consts::ARCH;
+            let os = std::env::consts::OS;
+            let same_os = match os { "macos" => target.contains("darwin"), "windows" => target.contains("mingw") || target.contains("windows"), _ => target.contains(os) };
+            if !target.starts_with(arch) || !same_os || !matches!(arch, "x86_64" | "aarch64") {
+                return Err("performance profile requires a supported host-target GCC/Clang compiler; use portable for cross-compilation".into());
+            }
+            // An explicit profile is not permission to force an unsupported
+            // flag. Probe it without involving the user's program.
+            let probe = temp.join("probe.c");
+            std::fs::write(&probe, "int mozhi_profile_probe;\n").map_err(|e| e.to_string())?;
+            let status = Command::new(&cc).args(profile.flags()).arg("-std=c11")
+                .arg("-c").arg(&probe).arg("-o").arg(temp.join("probe.o")).status()
+                .map_err(|e| format!("cannot probe performance compiler: {}", e))?;
+            if !status.success() { return Err("C compiler does not support the performance profile; use portable".into()); }
+        }
         let mut cmd = Command::new(&cc);
-        cmd.arg("-std=c11").arg(if release { "-O3" } else { "-O0" });
-        if !release { cmd.arg("-g"); }
+        cmd.arg("-std=c11").args(profile.flags());
         let status = cmd.arg(&input).arg("-o").arg(&binary).arg("-lm").status()
             .map_err(|e| format!("cannot start C compiler '{}': {}", cc, e))?;
         if !status.success() { return Err(format!("native compiler failed: {}", status)); }
@@ -262,6 +310,19 @@ mod tests {
         let c = generate("fn twice(n) { return n * 2 } let x = 0 while x < 3 { x = x + 1 } echo(twice(x))").unwrap();
         assert!(c.contains("mzf_twice"));
         assert!(c.contains("while"));
+    }
+    #[test]
+    fn profiles_are_explicit_and_portable_by_default() {
+        assert_eq!(BuildProfile::parse("portable").unwrap(), BuildProfile::Portable);
+        assert!(BuildProfile::parse("turbo").is_err());
+        assert!(!BuildProfile::Release.flags().contains(&"-march=native"));
+        assert!(!BuildProfile::Portable.flags().contains(&"-march=native"));
+        assert!(BuildProfile::Performance.flags().contains(&"-march=native"));
+    }
+    #[test]
+    fn oversized_literals_fail_closed_instead_of_becoming_zero() {
+        assert!(generate("echo(18446744073709551615)").is_err());
+        assert!(generate("echo(+1)").is_err());
     }
     #[test]
     fn strings_are_escaped() {

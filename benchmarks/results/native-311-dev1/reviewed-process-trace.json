@@ -1,0 +1,68 @@
+[
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--version"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "--help"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-s_hi_84u/main.mz"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/home/user/mozhi/target/release/mz",
+      "run",
+      "/tmp/mozhi-trace-s_hi_84u/main.mzx"
+    ],
+    "execs": [
+      "/home/user/mozhi/target/release/mz"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  },
+  {
+    "command": [
+      "/tmp/mozhi-trace-s_hi_84u/standalone"
+    ],
+    "execs": [
+      "/tmp/mozhi-trace-s_hi_84u/standalone"
+    ],
+    "child_count": 0,
+    "exit_codes": [
+      0
+    ]
+  }
+]

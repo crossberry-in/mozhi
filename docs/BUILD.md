@@ -41,21 +41,43 @@ feature switches. Existing projects without `[build]` retain source bundling.
 
 Native mode creates an executable from the supported Mozhi language subset. It does not bundle the full interpreter. Cross-compilation and compiled-module imports are not currently supported.
 
-Install the native build tools once:
+There is one language and one public CLI: `mozhi`, also available as `mz`.
+Native-enabled builds link the internal Rust compiler into that executable;
+there is no separate compiler command to install or put on `PATH`.
+`MOZHI_FAST_BIN` is not used by the public CLI.
 
 ```sh
-Install the `mozhi-fast` build utility and make it available on `PATH`, or set `MOZHI_FAST_BIN` to its location.
+mozhi build --mode native --release -o dist/release/calculator
+mz build --mode native --debug -o debug/calculator
 ```
 
-The native build toolchain is required only when creating executables, not when running them. On Linux, normal system libraries may still be required. Build separate artifacts for each supported OS/architecture/ABI.
+A **host C compiler** (`cc`, or an executable path in `CC`) and its normal
+linker/development libraries are still required when building machine code.
+Rust is needed only to build Mozhi itself from source, not by users of the
+prebuilt native-enabled CLI. The resulting program needs neither Mozhi nor
+a compiler to run. Normal system libraries may still be required; build
+separate artifacts for each OS/architecture/ABI.
 
-Advanced build commands:
+### Building the unified CLI from source
 
 ```sh
-mozhi-fast build main.mz --target native -o calculator --release
-mozhi-fast build main.mz --target native -o calculator --debug
-mozhi-fast build main.mz --target c -o calculator.c
+make -C interpreter                 # C toolchain, SQLite headers, Rust toolchain
+# Optional source-only runtime, with native compilation explicitly disabled:
+make -C interpreter clean
+make -C interpreter MOZHI_NATIVE=0
 ```
+
+The default Makefile links `mozhi-fast/src/embedded.rs` as a private static
+library. That directory is an implementation detail, not another language
+or user-facing product. Clean before changing `MOZHI_NATIVE` or target flags.
+The npm release workflow links this library into both Linux x64 and ARM64
+assets and smoke-tests native builds through both installed command aliases.
+The raw release workflow also embeds the compiler for its Linux targets.
+Its legacy macOS/Windows cross-build paths remain source-only (they report
+native mode as disabled rather than requiring another Mozhi command);
+embedding and validating native mode in those release paths is still pending.
+Older published npm 3.9.0 and existing prebuilt artifacts are unchanged by
+these source changes. The 3.10.0 npm release distributes the unified CLI.
 
 ### Current native language subset
 
@@ -147,7 +169,11 @@ imported as libraries.
 ## Tests
 
 ```sh
-Run the project's native build and package test suites using the commands supplied with your installation.
+make -C interpreter
+python3 tests/native_build_test.py
+python3 tests/npm_package_test.py
+node --test tests/nxmirror.test.js tests/native_package.test.js
+cargo test --manifest-path mozhi-fast/Cargo.toml
 ```
 
 Native integration tests verify executable creation and execution, failed-build preservation, output-path protections, configuration validation, and the build → package → install workflow.

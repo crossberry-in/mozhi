@@ -73,7 +73,7 @@ jobs:
       - name: Test and build Rust compiler
         run: |
           cargo test --manifest-path mozhi-fast/Cargo.toml
-          cargo build --release --manifest-path mozhi-fast/Cargo.toml
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
       - name: Install cross compiler
         run: |
@@ -102,14 +102,20 @@ jobs:
       - name: Build static Linux interpreters from this checkout
         run: |
           mkdir -p npm/dist/release-assets interpreter/build
-          for spec in x86_64:x86_64-linux-musl arm64:aarch64-linux-musl; do
+          for spec in x86_64:x86_64-linux-musl:x86_64-unknown-linux-musl arm64:aarch64-linux-musl:aarch64-unknown-linux-musl; do
             arch="${spec%%:*}"
-            target="${spec#*:}"
+            rest="${spec#*:}"
+            target="${rest%%:*}"
+            rust_target="${rest#*:}"
+            rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
+              --target "$rust_target" mozhi-fast/src/embedded.rs \
+              -o "interpreter/build/libmozhi_compiler-$arch.a"
             zig cc -target "$target" -static -O2 -D_GNU_SOURCE \
-              -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
+              -DMZ_EMBEDDED_NATIVE -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
               -Iinterpreter/include -Iinterpreter/vendor -Iinterpreter/vendor/sha-rfc6234 \
               interpreter/src/*.c interpreter/src/modules/*.c \
               interpreter/vendor/sha-rfc6234/*.c interpreter/vendor/sqlite3.c \
+              "interpreter/build/libmozhi_compiler-$arch.a" -lunwind -ldl -lrt -lutil \
               -lm -lpthread -o "npm/dist/release-assets/mozhi-interpreter-linux-$arch"
           done
           cp npm/dist/release-assets/mozhi-interpreter-linux-x86_64 interpreter/build/mozhi
@@ -120,6 +126,7 @@ jobs:
           python3 tests/npm_package_test.py
           python3 tests/pkg_resolve_test.py
           python3 tests/native_build_test.py
+          python3 tests/unified_build_test.py
           for suite in math json map fs_sandbox shadow hash closure shortcircuit retref; do
             interpreter/build/mozhi "tests/$suite.test.mz"
           done
@@ -143,6 +150,15 @@ jobs:
             "$PWD/npm/dist/crossberryweb-mozhi-$VERSION.tgz"
           test "$("$sandbox/node_modules/.bin/mz" --version)" = "Mozhi $VERSION"
           test "$("$sandbox/node_modules/.bin/mozhi" --version)" = "Mozhi $VERSION"
+          cd "$sandbox"
+          mkdir native-smoke
+          cd native-smoke
+          printf 'echo(42)\n' > main.mz
+          for command in mozhi mz; do
+            MOZHI_FAST_BIN=/does/not/exist "$sandbox/node_modules/.bin/$command" \
+              build --mode native --release -o "dist/$command"
+            test "$("dist/$command")" = 42
+          done
           cd "$sandbox"
           "$sandbox/node_modules/.bin/mz" app new smoke --id in.mozhi.smoke --label Smoke
           test -s smoke/public/icon.png
@@ -184,7 +200,7 @@ jobs:
             exit 1
           fi
           if npm publish "npm/dist/crossberryweb-mozhi-$VERSION.tgz" \
-            --access public --ignore-scripts --registry=https://registry.npmjs.org > "$RUNNER_TEMP/npm-publish.log" 2>&1; then
+            --access public --tag latest --ignore-scripts --registry=https://registry.npmjs.org > "$RUNNER_TEMP/npm-publish.log" 2>&1; then
             cat "$RUNNER_TEMP/npm-publish.log"
           else
             cat "$RUNNER_TEMP/npm-publish.log"
@@ -203,19 +219,22 @@ jobs:
           (async () => {
             const name = process.env.PACKAGE_NAME;
             const version = process.env.VERSION;
-            for (let attempt = 0; attempt < 12; attempt++) {
+            for (let attempt = 0; attempt < 36; attempt++) {
               try {
-                const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/' +
-                  encodeURIComponent(version) + '?verify=' + Date.now();
+                const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) +
+                  '?verify=' + Date.now();
                 const response = await fetch(url, {
                   headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(10000),
                 });
-                if (response.ok && (await response.json()).version === version) {
-                  console.log('Verified npm publication: ' + name + '@' + version);
-                  return;
+                if (response.ok) {
+                  const metadata = await response.json();
+                  if (metadata.versions?.[version] && metadata['dist-tags']?.latest === version) {
+                    console.log('Verified npm publication and latest tag: ' + name + '@' + version);
+                    return;
+                  }
                 }
               } catch { /* retry public registry verification only */ }
-              if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 10000));
+              if (attempt < 35) await new Promise(resolve => setTimeout(resolve, 10000));
             }
             console.error('::error::npm publish succeeded, but public registry verification is delayed. Check the registry before retrying publication.');
             process.exitCode = 1;

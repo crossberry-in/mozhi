@@ -2,7 +2,7 @@
 # Assemble the npm tarball without publishing it.
 #
 #   bash npm/build-package.sh [v<version>]
-#   MOZHI_BINARY_DIR=/path/to/built/assets bash npm/build-package.sh v3.9.0
+#   MOZHI_BINARY_DIR=/path/to/built/assets bash npm/build-package.sh v3.10.0
 #
 # Default: download checksum-verified interpreter assets from mozhi-doc.
 # Local assets: mozhi-interpreter-linux-{x86_64,arm64} (or mozhi-linux-*).

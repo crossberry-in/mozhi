@@ -21,16 +21,18 @@ always in sync: same version, same flags, same exit codes.
   works (it only uses `child_process`, `fs` and `path`) but prints a one-time
   end-of-life notice. The launcher starts the Mozhi runtime included with the distribution.
 
-## New in 3.9.0
+## New in 3.10.0
 
 - `mz install <name>` falls back to NxMirror when a name is absent from the
   existing registry. Use `mz install nx:<name>[@version]` explicitly.
 - The interpreter imports manifest-based packages directly from `nx_modules/`,
   including sibling dependencies installed by `nxc install`.
 - `[build] mode = "native"`, `output`, and `release` configure numeric
-  machine-code builds. This requires a separately installed `mozhi-fast`
-  Rust compiler and a host C compiler; those tools are **not bundled** in
-  this npm package. Set `MOZHI_FAST_BIN` or put `mozhi-fast` on PATH.
+  machine-code builds through `mozhi build` or `mz build`. This release of
+  the package links the internal compiler into Mozhi; no separate Mozhi
+  compiler is installed or required on PATH. A host C compiler (`cc`, or
+  the executable named by `CC`) and development libraries are still needed.
+  Previously published 3.9.0 artifacts do not contain this integration.
 - `mz pkg build/publish --native` can include an optional manifest-declared
   executable alongside importable source. Installation never builds or
   executes downloaded tools automatically.
@@ -42,7 +44,7 @@ Executables are host-specific, and source remains required for package
 imports. See [native build documentation](https://github.com/crossberry-in/mozhi/blob/main/docs/BUILD.md).
 
 The npm build includes the app scaffold's nested templates and icon assets.
-Both bundled interpreters report 3.9.0 and are statically linked Linux
+Both bundled interpreters report 3.10.0 and are statically linked Linux
 executables for x86-64 and ARM64. These builds do not include OpenSSL;
 the interpreter's native HTTPS client needs an OpenSSL-enabled build.
 Node.js package-manager HTTPS requests are unaffected.

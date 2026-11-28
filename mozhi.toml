@@ -11,7 +11,7 @@ edition = "2021"
 license = "MIT"
 
 # Project build mode. Native project builds require a numeric .mz entry,
-# mozhi-fast (Rust compiler), and a C compiler; see docs/BUILD.md.
+# the embedded native compiler, and a host C compiler; see docs/BUILD.md.
 [build]
 mode = "interpreter"
 output = "dist/mozhi.mz"

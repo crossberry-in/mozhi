@@ -1,7 +1,8 @@
 # Rust
 /target/
 **/*.rs.bk
-Cargo.lock
+**/Cargo.lock
+!/Cargo.lock
 
 # Build artifacts
 *.o
@@ -39,3 +40,6 @@ nx_modules/
 
 # Standalone native lexer compiler outputs (release staging is explicit)
 /pkgs/lexer/native/target/
+
+# Internal compiler/VM build outputs
+/mozhi-fast/target/

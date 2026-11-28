@@ -36,15 +36,33 @@ DEPS := $(OBJS:.o=.d)
 
 BIN := $(BUILD_DIR)/mozhi
 
+# One public executable: link the internal compiler, never search PATH for a
+# second Mozhi command. MOZHI_NATIVE=0 explicitly builds a source-only runtime.
+MOZHI_NATIVE ?= 1
+RUSTC ?= rustc
+RUSTFLAGS ?= -O
+RUST_TARGET_FLAGS ?=
+NATIVE_LIB := $(BUILD_DIR)/libmozhi_compiler.a
+ifeq ($(MOZHI_NATIVE),1)
+override CPPFLAGS += -DMZ_EMBEDDED_NATIVE
+NATIVE_DEPS := $(NATIVE_LIB)
+# Rust std's system dependencies on Linux; Darwin uses libSystem instead.
+NATIVE_LDLIBS ?= $(if $(filter Linux,$(shell uname -s)),-ldl -lrt -lutil,)
+endif
+
 CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
 CFLAGS   += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 
-.PHONY: all debug test clean
+.PHONY: all debug test test-native-integers clean
 
 all: $(BIN)
 
-$(BIN): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDLIBS)
+$(BIN): $(OBJS) $(NATIVE_DEPS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(NATIVE_LDLIBS)
+
+$(NATIVE_LIB): $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
+	@mkdir -p $(dir $@)
+	$(RUSTC) --edition=2021 --crate-name mozhi_compiler --crate-type staticlib $(RUSTFLAGS) $(RUST_TARGET_FLAGS) ../mozhi-fast/src/embedded.rs -o $@
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -54,7 +72,20 @@ debug: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undef
 debug: clean
 debug: $(BIN)
 
-test: $(BIN)
+# Contributor-only emitters are test tools, never installed public commands.
+$(BUILD_DIR)/native-emit: ../benchmarks/native/emit.rs $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
+	@mkdir -p $(dir $@)
+	$(RUSTC) --edition=2021 -O $< -o $@
+
+$(BUILD_DIR)/native-emit-before: ../benchmarks/native/emit.rs ../benchmarks/native/baseline_native_build.rs $(wildcard ../mozhi-fast/src/*.rs)
+	@mkdir -p $(dir $@)
+	$(RUSTC) --edition=2021 -O --cfg mozhi_baseline $< -o $@
+
+test-native-integers: $(BIN) $(BUILD_DIR)/native-emit $(BUILD_DIR)/native-emit-before
+	MOZHI_BIN="$(abspath $(BIN))" MOZHI_NATIVE_EMITTER="$(abspath $(BUILD_DIR)/native-emit)" MOZHI_NATIVE_BASELINE_EMITTER="$(abspath $(BUILD_DIR)/native-emit-before)" python3 ../tests/native_integer_test.py
+
+test: $(BIN) test-native-integers
+	python3 ../tests/unified_build_test.py
 	python3 ../tests/pkg_resolve_test.py
 	python3 ../tests/native_build_test.py
 	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && $(BIN) ../tests/hash.test.mz && $(BIN) ../tests/closure.test.mz && $(BIN) ../tests/shortcircuit.test.mz && $(BIN) ../tests/retref.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/lang_features_test.sh && bash ../tests/http_client_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && bash ../tests/app_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")

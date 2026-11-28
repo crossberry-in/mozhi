@@ -10,10 +10,15 @@ Mozhi language · CLI · web platform · packages · apps
 
 Mozhi runs `.mz` programs, serves web applications, manages packages, and builds installable app bundles. It includes a command-line workflow for development, testing, and distribution.
 
-> **Available on npm:** version **3.9.0** includes NxMirror fallback,
-> `nx_modules/` discovery, and configured native builds. Upgrade with
-> `npm install -g @crossberryweb/mozhi@latest`. Native compilation still
-> requires the separate Rust compiler and host C compiler described below.
+> **3.11 native development:** an opt-in Rust `mz` now implements experimental
+> typed MIR/MZX, lazy native JIT, shared hosting and embedded standalone execution.
+> It is **not a complete 3.11.0 release or full-language replacement**. The
+> published 3.10.0 package is unchanged. See [native development status and commands](docs/NATIVE_311.md).
+
+> **npm release 3.10.0:** one public CLI (`mozhi` / `mz`), with native
+> compilation integrated internally. No separate Mozhi compiler installation
+> is needed. A host C compiler is still required for native builds, which
+> support the numeric subset documented below.
 
 ## Quick start
 
@@ -159,8 +164,9 @@ mz build --mode interpreter -o dist/calculator.mz
 
 Native builds produce standalone executables for the supported language subset. Output paths must stay inside the project; failed builds preserve the previous executable.
 
-**Requirements:** `mozhi-fast` on `PATH` or `MOZHI_FAST_BIN` set to its path,
-plus the supported native build tools. The built program does
+**Requirements (native-enabled source builds):** the compiler is internal
+to `mozhi`/`mz`; no second Mozhi command is needed. A host C compiler (`cc`
+or an executable path in `CC`) and development libraries are required. The built program does
 not require Mozhi, Rust, or a compiler to run, but may require normal system
 C/math libraries. Executables are OS/architecture/ABI-specific, not universal
 or automatically static.

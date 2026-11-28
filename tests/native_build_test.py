@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline TOML/native build + package lifecycle tests (Rust compiler + cc)."""
+"""Offline TOML/native build + package lifecycle tests (embedded compiler + cc)."""
 import os
 from pathlib import Path
 import subprocess
@@ -7,10 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / 'interpreter/build/mozhi'
-FAST = Path(os.environ.get('MOZHI_FAST_BIN', ROOT / 'mozhi-fast/target/release/mozhi-fast'))
-if not FAST.is_file() and (ROOT / 'interpreter/build/mozhi-fast').is_file():
-    FAST = ROOT / 'interpreter/build/mozhi-fast'
+BIN = Path(os.environ.get('MOZHI_BIN', ROOT / 'interpreter/build/mozhi')).resolve()
 LAUNCHER = ROOT / 'npm/bin/mozhi.js'
 
 
@@ -18,7 +15,7 @@ class BuildFixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='mozhi-native-test-')
         self.root = Path(self.tmp.name)
-        self.env = dict(os.environ, MOZHI_FAST_BIN=str(FAST), MOZHI_BIN=str(BIN),
+        self.env = dict(os.environ, MOZHI_BIN=str(BIN),
                         MOZHI_NO_AI='1', HOME=str(self.root / 'home'))
         (self.root / 'main.mz').write_text('echo(42)\n')
 
@@ -69,18 +66,40 @@ class BuildConfigTests(BuildFixture, unittest.TestCase):
         self.run_cli('build', ok=False)
         self.assertFalse((self.root / 'elsewhere/tool').exists())
 
-    def test_missing_compiler_is_actionable(self):
+    def test_missing_system_compiler_is_actionable(self):
         self.config()
-        env = dict(self.env, MOZHI_FAST_BIN=str(self.root / 'missing'))
-        self.assertIn('MOZHI_FAST_BIN', self.run_cli('build', ok=False, env=env).stderr)
+        env = dict(self.env, CC=str(self.root / 'missing-cc'))
+        self.assertIn('cannot start C compiler', self.run_cli('build', ok=False, env=env).stderr)
 
     def test_cli_rejects_unknown_options(self):
         for args in [('build', '--mode', 'rust'), ('build', '--mode'), ('build', '--typo')]:
             self.run_cli(*args, ok=False)
 
 
-@unittest.skipUnless(BIN.is_file() and FAST.is_file(), 'build mozhi-fast and interpreter for native tests')
+@unittest.skipUnless(BIN.is_file(), 'build unified Mozhi CLI for native tests')
 class NativeBuildTests(BuildFixture, unittest.TestCase):
+    def test_both_public_commands_use_embedded_compiler(self):
+        self.config()
+        # A separate backend must never be executed, even if PATH or the old
+        # environment override supplies one. Keep the host cc/linker on PATH.
+        tools = self.root / 'tools'
+        tools.mkdir()
+        trap = tools / 'mozhi-fast'
+        trap.write_text('#!/bin/sh\necho forbidden-separate-compiler >&2\nexit 93\n')
+        trap.chmod(0o755)
+        env = dict(self.env, PATH=str(tools) + os.pathsep + os.environ['PATH'],
+                   MOZHI_FAST_BIN=str(trap))
+        for name in ('mozhi', 'mz'):
+            alias = tools / name
+            alias.symlink_to(BIN)
+            result = subprocess.run([str(alias), 'build'], cwd=self.root, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('forbidden-separate-compiler', result.stderr)
+            binary = self.root / 'dist/release/tool'
+            self.assertEqual(subprocess.check_output([str(binary)], text=True).strip(), '42')
+            binary.unlink()
+
     def test_real_executable_without_source_or_interpreter(self):
         self.config()
         (self.root / 'main.mz').write_text(

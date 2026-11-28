@@ -79,7 +79,7 @@ impl Lexer {
         if is_float {
             Tok::Float(text.parse().unwrap_or(0.0))
         } else {
-            Tok::Int(text.parse().unwrap_or(0))
+            text.parse::<i64>().map(Tok::Int).unwrap_or(Tok::Illegal)
         }
     }
 

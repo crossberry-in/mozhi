@@ -4,6 +4,27 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.10.0] — 2026-11-27 — One Mozhi CLI
+
+### Changed
+- Link the internal native compiler into both Linux x64 and ARM64 npm
+  executables. Build through `mozhi build` or `mz build`; no separate
+  `mozhi-fast` command or Rust installation is required by package users.
+- Keep a single TOML `build.mode` setting, configurable output and release
+  settings, and the interpreter as the full-language compatibility default.
+- Ignore the legacy `MOZHI_FAST_BIN` variable in the public CLI.
+- Improve VM variable access in loop-bearing frames and reduce C scalar
+  initialization overhead; add verified benchmarks and regression coverage.
+
+### Validation and limits
+- Installed-package smoke tests exercise both aliases and native output.
+- A host C compiler remains necessary for native builds. The native emitter
+  remains a numeric subset using binary64, not full interpreter parity.
+- The npm executables are static Linux x64/ARM64 builds without OpenSSL.
+  Source-only macOS/Windows raw release paths are unchanged.
+- Performance reports include timeouts and partial results, not guaranteed
+  Rust-level speed or a fixed execution time.
+
 ## [3.9.0] — 2026-11-27 — Registry interoperability and numeric native builds
 
 ### Added

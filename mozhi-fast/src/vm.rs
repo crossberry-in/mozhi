@@ -22,6 +22,7 @@ pub struct Vm {
     // active module env (set when calling a module function) so do_call can
     // bind module members during recursion / mutual recursion
     cur_module: Option<Rc<Env>>,
+    slot_frames: Vec<bool>,
 }
 
 #[derive(PartialEq)]
@@ -35,7 +36,13 @@ pub enum Flow {
 impl Vm {
     pub fn new(chunks: Vec<Chunk>) -> Self {
         let env = Rc::new(Env::new(None));
-        Vm { chunks, env, run_result: None, cur_module: None }
+        // Only amortize a slot vector for chunks that can execute a loop.
+        // Tiny/recursive straight-line functions retain the allocation-free
+        // frame setup they had before indexed locals were introduced.
+        let slot_frames = chunks.iter().map(|chunk| chunk.code.iter().any(|op|
+            matches!(op, Op::Jump(offset) | Op::JumpIfFalse(offset) if *offset < 0)
+        )).collect();
+        Vm { chunks, env, run_result: None, cur_module: None, slot_frames }
     }
 
     fn chunk(&self, i: usize) -> &Chunk { &self.chunks[i] }
@@ -53,7 +60,32 @@ impl Vm {
         }
     }
 
+    // Bytecode already interns variable names. Keep local values in those
+    // indexed slots instead of hashing and allocating names on every loop
+    // iteration. The Env remains the capture/export representation.
     fn exec(&mut self, ci: &usize, ip0: usize, env: &mut Env) -> Result<Flow, String> {
+        if !self.slot_frames[*ci] {
+            return self.exec_frame(ci, ip0, env, &mut []);
+        }
+        let mut locals: Vec<Option<Value>> = self.chunks[*ci].names.iter()
+            .map(|name| env.vars.get(name).cloned()).collect();
+        let result = self.exec_frame(ci, ip0, env, &mut locals);
+        // Flush on normal return AND error: module loading historically exports
+        // even a partially evaluated environment. Do not change that behavior.
+        Self::flush_locals(&self.chunks[*ci].names, &locals, env);
+        result
+    }
+
+    fn flush_locals(names: &[String], locals: &[Option<Value>], env: &mut Env) {
+        for (name, value) in names.iter().zip(locals) {
+            if let Some(value) = value {
+                env.set_local(name, value.clone());
+            }
+        }
+    }
+
+    fn exec_frame(&mut self, ci: &usize, ip0: usize, env: &mut Env,
+                  locals: &mut [Option<Value>]) -> Result<Flow, String> {
         let mut stack: Vec<Value> = Vec::new();
         let mut ip = ip0;
         let chunk_len = self.chunks[*ci].code.len();
@@ -72,20 +104,23 @@ impl Vm {
                 }
                 Op::GetVar(ni) => {
                     let n = &self.chunks[*ci].names[ni];
-                    let v = match env.get(n) {
-                        Some(x) => x,
-                        None => {
-                            // builtin function?
-                            if is_builtin(n) { Value::Builtin(n.clone()) }
-                            else { Value::Null }
-                        }
+                    let v = match locals.get(ni).and_then(Option::as_ref) {
+                        Some(value) => value.clone(),
+                        None => match env.get(n) {
+                            Some(value) => value,
+                            None if is_builtin(n) => Value::Builtin(n.clone()),
+                            None => Value::Null,
+                        },
                     };
                     stack.push(v);
                 }
                 Op::SetVar(ni) => {
                     let v = stack.pop().unwrap_or(Value::Null);
-                    let n = self.chunks[*ci].names[ni].clone();
-                    env.set_local(&n, v.clone());
+                    if let Some(slot) = locals.get_mut(ni) {
+                        *slot = Some(v.clone());
+                    } else {
+                        env.set_local(&self.chunks[*ci].names[ni], v.clone());
+                    }
                     stack.push(v);
                 }
                 Op::GetIndex => {
@@ -190,6 +225,9 @@ impl Vm {
                     stack.push(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(map))));
                 }
                 Op::Closure(cidx) => {
+                    // Captures are snapshots in this VM; synchronize immediately
+                    // before taking the snapshot, not on every assignment.
+                    Self::flush_locals(&self.chunks[*ci].names, locals, env);
                     let c = Closure {
                         name: self.chunks[cidx].name.clone(),
                         params: self.chunks[cidx].params.clone(),
@@ -199,6 +237,7 @@ impl Vm {
                     stack.push(Value::Func(c));
                 }
                 Op::LoadModule(alias_idx, module_chunk) => {
+                    Self::flush_locals(&self.chunks[*ci].names, locals, env);
                     let alias = match &self.chunks[*ci].consts[alias_idx] {
                         Value::Str(s) => s.clone(),
                         _ => String::new(),
@@ -227,6 +266,11 @@ impl Vm {
                     }
                     // bind alias to a Module value wrapping the module env
                     env.set_local(&alias, Value::Module(Rc::new(modenv)));
+                    // An import can overwrite a previously assigned alias.
+                    // Rebuild slots so no stale cached binding survives it.
+                    for (slot, name) in locals.iter_mut().zip(&self.chunks[*ci].names) {
+                        *slot = env.vars.get(name).cloned();
+                    }
                 }
                 Op::Dup => {
                     let v = stack.last().unwrap_or(&Value::Null).clone();
@@ -471,5 +515,55 @@ fn values_eq(l: &Value, r: &Value) -> bool {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, w)| values_eq(u, w))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod slot_frame_tests {
+    use super::*;
+
+    #[test]
+    fn locals_flush_after_errors_as_well_as_returns() {
+        let mut chunk = Chunk::new();
+        chunk.names = vec!["x".to_owned()];
+        chunk.consts = vec![Value::Int(42),
+            Value::Array(Rc::new(std::cell::RefCell::new(vec![Value::Int(1)]))),
+            Value::Int(99)];
+        chunk.code = vec![Op::Const(0), Op::SetVar(0), Op::Pop, Op::Const(1),
+            Op::Const(2), Op::GetIndex, Op::Halt, Op::Jump(-1)];
+        let mut vm = Vm::new(vec![chunk]);
+        let mut env = Env::new(None);
+        assert!(vm.exec(&0, 0, &mut env).is_err());
+        assert!(matches!(env.get("x"), Some(Value::Int(42))));
+    }
+
+    #[test]
+    fn imports_invalidate_existing_alias_slots() {
+        let mut main = Chunk::new();
+        main.names = vec!["lib".to_owned()];
+        main.consts = vec![Value::Int(7), Value::Str("lib".to_owned())];
+        main.code = vec![Op::Const(0), Op::SetVar(0), Op::Pop,
+            Op::LoadModule(1, 1), Op::GetVar(0), Op::Return, Op::Jump(-1)];
+        let module = Chunk::new();
+        let mut vm = Vm::new(vec![main, module]);
+        assert!(matches!(vm.run_main().unwrap(), Some(Value::Module(_))));
+    }
+
+    #[test]
+    fn closures_capture_synchronized_slots() {
+        let mut main = Chunk::new();
+        main.names = vec!["x".to_owned(), "f".to_owned()];
+        main.consts = vec![Value::Int(17)];
+        main.code = vec![Op::Const(0), Op::SetVar(0), Op::Pop,
+            Op::Closure(1), Op::Return, Op::Jump(-1)];
+        let mut function = Chunk::new();
+        function.names = vec!["x".to_owned()];
+        function.code = vec![Op::GetVar(0), Op::Return];
+        let mut vm = Vm::new(vec![main, function]);
+        let value = vm.run_main().unwrap().unwrap();
+        match value {
+            Value::Func(closure) => assert!(matches!(closure.env.get("x"), Some(Value::Int(17)))),
+            _ => panic!("expected a closure"),
+        }
     }
 }
