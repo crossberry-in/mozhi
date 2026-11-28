@@ -1,7 +1,10 @@
 # mz-installer 0.1.0 — Mozhi 3.11.0 native installer
 
-**Local implementation / publishing candidate. NOT published or confirmed usable
-through `nxc install` yet.** The requested public UX is:
+**Installer publishing candidate. `admin/mz-installer` is NOT published or confirmed
+usable through `nxc install` yet.** Runtime `admin/mozhi@3.11.0` was published by
+[Actions run 46174633899](https://github.com/crossberry-in/mozhi/actions/runs/46174633899)
+after native x64 and ARM64 validation. This does not publish the installer or prove
+the requested public UX:
 
 ```sh
 nxc install admin/mz-installer

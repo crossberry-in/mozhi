@@ -1,0 +1,97 @@
+{
+  "run_id": 46174633899,
+  "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899",
+  "head_sha": "99628b96b045c9288ab07fb76376893bf871cfb0",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "native-installer / native (ubuntu-24.04, linux-x86_64)",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070459357"
+    },
+    {
+      "name": "native-installer / native (ubuntu-24.04-arm, linux-aarch64)",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070459701"
+    },
+    {
+      "name": "native-lexer",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070460572"
+    },
+    {
+      "name": "collection",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070460686"
+    },
+    {
+      "name": "publish-npm",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070460774"
+    },
+    {
+      "name": "Push Binaries to Doc Repo",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070461297"
+    },
+    {
+      "name": "TUI ${{ matrix.goos }}/${{ matrix.goarch }}",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070485537"
+    },
+    {
+      "name": "Interpreter ${{ matrix.target }}",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070493102"
+    },
+    {
+      "name": "verify-nxc-fs",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141070499148"
+    },
+    {
+      "name": "native-installer / stage",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141071110814"
+    },
+    {
+      "name": "native-installer / publish-runtime",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46174633899/job/141071355355"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 15275281346,
+      "name": "mz-installer-linux-x86_64",
+      "size_in_bytes": 3076758,
+      "expired": false
+    },
+    {
+      "id": 15275078017,
+      "name": "mozhi-nxc-runtime-publication-receipt",
+      "size_in_bytes": 390,
+      "expired": false
+    },
+    {
+      "id": 15274648594,
+      "name": "mz-installer-linux-aarch64",
+      "size_in_bytes": 2848757,
+      "expired": false
+    },
+    {
+      "id": 15274279292,
+      "name": "mz-installer-candidates-not-published",
+      "size_in_bytes": 5813716,
+      "expired": false
+    }
+  ],
+  "runtime_reference": "admin/mozhi@3.11.0",
+  "runtime_publication_job": "success; exact authenticated publish response and anonymous metadata checked by scripts/mz_nxc_publish.py",
+  "installer_published": false,
+  "limitations": [
+    "No anonymous end-user nxc install verified.",
+    "NXC native installer package format remains unverified.",
+    "Artifact/log downloads from this sandbox were blocked by outbound host restrictions; the publication receipt is retained in Actions, not reproduced here."
+  ]
+}

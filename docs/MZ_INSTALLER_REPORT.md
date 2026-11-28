@@ -4,7 +4,7 @@
 
 Implemented native **mz-installer 0.1.0** for Linux x86_64 and AArch64, with a separately packaged **Mozhi 3.11.0** runtime. Language version, runtime ABI and language behavior are unchanged by this installer work.
 
-**Not published. The requested `nxc install admin/mz-installer` entry point remains unverified and incomplete.** At initial local handoff, no workflow had been dispatched, no release created, and no commit or push made. The subsequent user instruction authorizes push and publication; see the publication follow-up below for its outcome. Pre-existing ARM64/compiler/documentation/results work was preserved. The existing `/bin/mz` was not replaced; installation tests use temporary destinations.
+**Runtime `admin/mozhi@3.11.0` published successfully after authorization (see follow-up). Installer `admin/mz-installer` is NOT published; the requested `nxc install admin/mz-installer` entry point remains unverified and incomplete.** At initial local handoff, no workflow had been dispatched, no release created, and no commit or push made. The subsequent user instruction authorizes push and publication; see the publication follow-up below for its outcome. Pre-existing ARM64/compiler/documentation/results work was preserved. The existing `/bin/mz` was not replaced; installation tests use temporary destinations.
 
 ## Files added
 
@@ -46,7 +46,7 @@ Only stable compatible version **3.11.0** is currently allowlisted. `update` can
 
 Fresh generation staging, version/program execution checks, receipts, exclusive flock, atomic current links and a synced transaction journal support rollback/recovery. Uninstall validates owned content before removal and retains `.owner`/`.lock`. Modified files and unowned stores fail closed. No claim of exhaustive power-loss or hostile-same-UID safety is made; a crash-abandoned incomplete generation can require manual inspection.
 
-## Executed validation
+## Initial local validation (before authorized publication)
 
 | Check | Result and scope |
 | --- | --- |
@@ -89,10 +89,25 @@ Source: <https://github.com/crossberry-in/NxMirror-Android/tree/3e731379e25986e2
 
 This proves a documented opaque artifact API, **not the native NXC client's binary-selection/PATH package format**. The sandbox had no `nxc` executable; NxMirror live TLS access failed, Demoapi source access returned 403, and `gh secret list --env Mz` returned 403. No secret values were retrieved or logged. The workflow references the existing secret without embedding it in binaries or passing it to end users.
 
-The publisher intentionally handles only `admin/mozhi`, refuses wrong ownership/tampered staging/immutable conflicts, and checks exact server and anonymous metadata responses. It does not publish `admin/mz-installer`, overwrite releases or imply anonymous installation success. Its behavior against the live service remains unverified.
+The publisher intentionally handles only `admin/mozhi`, refuses wrong ownership/tampered staging/immutable conflicts, and checks exact server and anonymous metadata responses. It does not publish `admin/mz-installer`, overwrite releases or imply anonymous installation success. At initial handoff its live behavior was unverified; the successful authorized Actions publication below supersedes that limitation.
 
-To complete the official delivery: obtain the actual native NXC packaging contract/client, establish a supported architecture selection strategy within registry limits, verify access to the existing Actions secret, run the native workflow on both architectures, publish the verified immutable packages, and demonstrate anonymous `nxc install admin/mz-installer` followed by real installer/runtime execution on both targets. Until then, the requested public install command is a target UX, not a completed acceptance criterion.
+The initial delivery blockers included native NXC packaging, architecture selection within registry limits, Actions secret access, native workflow execution and live publication. The follow-up below resolves native CI, secret use and runtime publication, but not installer packaging/publication or anonymous end-to-end NXC installation. The requested public install command remains a target UX, not a completed acceptance criterion.
 
 ## Publication follow-up
 
-After the user authorized push and publication, the release dispatcher gained explicit `mz-installer-check` and `mz-runtime-publish` components calling the native installer workflow. Both are excluded from all legacy interpreter/TUI/doc-repo release jobs. Runtime publication remains gated by both native jobs and exact staged-payload validation, and cannot publish the unverified installer transports. Workflow YAML was parsed locally and all six Python packaging/publisher tests passed again. The existing remote branch history is preserved; no force push is used. Publication outcome will be recorded after the authorized dispatch attempt.
+After the user authorized push and publication, the release dispatcher gained explicit `mz-installer-check` and `mz-runtime-publish` components calling the native installer workflow. Both are excluded from all legacy interpreter/TUI/doc-repo release jobs. Runtime publication remains gated by both native jobs and exact staged-payload validation, and cannot publish the unverified installer transports. Workflow YAML was parsed locally and all six Python packaging/publisher tests passed again. The existing remote branch history is preserved; no force push is used. **Push and runtime publication succeeded.** Commit `99628b96b045c9288ab07fb76376893bf871cfb0` was pushed to `arena/5489fe5b-mozhi`, preserving parent `3ab993f` without force-pushing.
+
+[Actions run 46174633899](https://github.com/crossberry-in/mozhi/actions/runs/46174633899) completed successfully for that exact commit:
+
+- Native x86_64 job: passed on `ubuntu-24.04`.
+- Native ARM64 job: passed on `ubuntu-24.04-arm`, including the real runtime installer fixture, Rust regression suite and native integration/package tests. This supersedes the initial cross-build-only installer validation limitation; it is not a performance benchmark or validation on the user's own ARM device.
+- Staging and verification of the exact staged universal runtime: passed.
+- Runtime publication through environment `Mz` and existing `NXC_TOKEN`: passed. The publisher requires exact publication response fields and an anonymous registry metadata checksum match before succeeding. Thus **`admin/mozhi@3.11.0` publication is confirmed by the successful job**.
+- Installer publication: deliberately absent; **`admin/mz-installer` remains unpublished**.
+- npm, legacy binary/TUI and doc-repo release jobs: skipped. No GitHub release was created.
+
+The earlier inability to list secrets did not prevent the Actions runner from using the existing secret. The earlier TLS restriction is a local sandbox limitation, not evidence that the Actions publisher could not reach the service.
+
+The run uploaded `mozhi-nxc-runtime-publication-receipt` and `mz-installer-candidates-not-published` artifacts. Downloading artifacts/logs into this sandbox failed because GitHub redirects them to hosts outside its outbound allowlist; therefore the CI payload checksum is not copied from a receipt here and the initial local staging checksums above must NOT be presented as the published artifact's identity. The successful run/job/artifact metadata is preserved in `docs/releases/mozhi-nxc-3.11.0-actions.json`. The receipt remains available through the Actions run. Anonymous end-user download/install/execution against NXC is still not verified.
+
+Remaining completion work is now limited to verifying the actual native NXC executable-selection/PATH contract, packaging/publishing `admin/mz-installer` accordingly, and demonstrating anonymous end-to-end NXC installation on both targets. Do not rerun the runtime publication to change immutable `3.11.0`; the publisher intentionally stops on version conflicts.
