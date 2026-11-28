@@ -1,0 +1,4 @@
+import tool from "../src/mod.mz"
+echo(tool.ascii_lower("HELLO MOZHI"))
+echo(tool.repeat_text("=", 12))
+assert_eq(tool.ends_with("demo.mz", ".mz"), true)

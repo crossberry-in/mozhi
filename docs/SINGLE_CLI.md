@@ -86,8 +86,8 @@ Locally verified on Linux x64:
   nonexistent file. The package exposes only `mozhi` and `mz`, with no
   separate compiler executable. ARM64 execution was not tested in this turn.
 
-These are source-tree changes, not a publication. Existing npm 3.9.0 artifacts
-are immutable and unchanged. Release workflow changes require a future CI run;
+The npm 3.10.0 release packages this integration. Existing npm 3.9.0 artifacts
+are immutable and unchanged. Publication is verified separately by the release workflow;
 legacy macOS/Windows raw cross-build paths remain source-only. The pre-existing
 full-suite live HTTPS failure and partial performance matrix are not resolved
 or reclassified as successful by this integration.

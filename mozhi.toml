@@ -10,9 +10,9 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+# Project build mode. Native project builds require a numeric .mz entry,
+# the embedded native compiler, and a host C compiler; see docs/BUILD.md.
 [build]
-rust = true
-mozhi = true
-
-[build.output]
-type = "binary"
+mode = "interpreter"
+output = "dist/mozhi.mz"
+release = true

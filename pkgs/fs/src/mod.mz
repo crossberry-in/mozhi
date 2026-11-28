@@ -1,0 +1,13 @@
+# Sandbox-aware wrappers; built-in fs errors propagate to the caller.
+import fs
+
+fn read_text(path) { return fs.read(path) }
+fn write_text(path, content) { return fs.write(path, content) }
+fn append_line(path, line) { return fs.append(path, line + "\n") }
+fn exists(path) { return fs.exists(path) }
+fn ensure_dir(path) { return fs.mkdir(path) }
+fn remove_file(path) { return fs.remove(path) }
+fn read_or(path, fallback) {
+    if fs.exists(path) { return fs.read(path) }
+    return fallback
+}

@@ -1,0 +1,17 @@
+[package]
+name = "mozhi-lexer"
+version = "0.1.0"
+category = "general"
+description = "Native source-tooling lexer with JSON tokens and diagnostics"
+license = "Proprietary"
+edition = "2024"
+entry = "src/mod.mz"
+binary = "bin/linux-x64/mozhi-lexer"
+
+[modules]
+mod = "Version, schema and binary location metadata (not tokenization)"
+
+[exports]
+version = "mod.version"
+schema_version = "mod.schema_version"
+binary_path = "mod.binary_path"

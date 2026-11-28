@@ -34,5 +34,11 @@ interpreter/vendor/*
 !interpreter/vendor/sha-rfc6234
 release-assets/
 
+# NxMirror installed dependencies
+nx_modules/
+
+# Standalone native lexer compiler outputs (release staging is explicit)
+/pkgs/lexer/native/target/
+
 # Internal compiler/VM build outputs
 /mozhi-fast/target/

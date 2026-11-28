@@ -21,10 +21,12 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { readZip, writeZip } = require('./zip');
+const { readZip, writeZip, safeEntryName } = require('./zip');
 const reg = require('./registry');
 const gh = require('./gh');
 const semver = require('./semver');
+const nx = require('./nxmirror');
+const { readTarGz } = require('./tar');
 
 /* mozhi.toml is the canonical manifest name; package.toml remains
  * accepted for compatibility with packages published before v3.6. */
@@ -122,6 +124,15 @@ function readManifestFrom(files, prefix) {
   return null;
 }
 
+/* Shared by author-side build requests and archive validation. */
+function validateBinaryPath(binary) {
+  const safe = safeEntryName(binary);
+  if (!safe || safe !== binary || safe === ORIGIN_FILE || /\.(mz|mozhi|toml)$/.test(safe)) {
+    throw new Error('package binary must be a canonical relative artifact path, not a source/manifest file');
+  }
+  return safe;
+}
+
 /* Verify a zip's package structure. Returns {manifestFile, manifest, prefix, entry, files}. */
 function verifyZip(files, expectedName) {
   const prefix = findManifestPrefix(files);
@@ -129,6 +140,9 @@ function verifyZip(files, expectedName) {
   const manifest = parseManifest(mf.text);
   if (!manifest.name) {
     throw new Error('package structure invalid: ' + mf.name + ' has no "name" field');
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(manifest.name)) {
+    throw new Error('invalid package name: ' + manifest.name);
   }
   if (expectedName && manifest.name !== expectedName) {
     throw new Error(
@@ -142,6 +156,12 @@ function verifyZip(files, expectedName) {
       [manifest.entry, 'src/mod.mz', 'src/' + manifest.name + '.mz', manifest.name + '.mz']
         .filter(Boolean).join(', ') + ')'
     );
+  }
+  if (manifest.binary) {
+    const binary = validateBinaryPath(manifest.binary);
+    if (binary === entry || !files.has(prefix + binary)) {
+      throw new Error('package binary must be an existing, canonical relative artifact path, not a source/manifest file');
+    }
   }
   return { manifestFile: mf.name, manifest, prefix, entry, files };
 }
@@ -171,6 +191,9 @@ function extractTo(pkg, root, origin) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, data);
   }
+  // Only the manifest-declared optional tool gets execute permission.
+  // Never run package binaries or build hooks during installation.
+  if (pkg.manifest.binary) fs.chmodSync(path.join(staging, pkg.manifest.binary), 0o755);
   writeOrigin(staging, origin);
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -353,6 +376,33 @@ async function installFromRegistry(entry, nameSpec, opts = {}) {
   };
 }
 
+async function installFromNxMirror(name, version, opts) {
+  const record = await nx.resolve(name, version);
+  if (opts.constraint && !semver.satisfies(record.version, opts.constraint)) {
+    throw new Error('NxMirror version of "' + name + '" does not satisfy ' + opts.constraint);
+  }
+  const buf = await nx.download(record);
+  assertChecksum(buf, record.sha256, name + ' archive');
+  const pkg = verifyZip(readTarGz(buf), name);
+  if (pkg.manifest.version !== record.version) throw new Error('NxMirror manifest version mismatch');
+  if (record.modSha256) {
+    if (!/^[a-f0-9]{64}$/i.test(record.modSha256)) throw new Error('invalid NxMirror module checksum');
+    const mod = pkg.files.get(pkg.prefix + 'src/mod.mz');
+    if (!mod) throw new Error('NxMirror package has no src/mod.mz');
+    assertChecksum(mod, record.modSha256, name + ' module');
+  }
+  const deps = { ...pkg.manifest.dependencies };
+  for (const dep of record.dependencies || []) {
+    if (!Object.hasOwn(deps, dep)) deps[dep] = '*';
+  }
+  pkg.manifest.dependencies = deps;
+  const dest = extractTo(pkg, pkgRoot(opts.local !== true), {
+    kind: 'nxmirror', name, version: record.version, registry: nx.baseUrl(),
+    sha256: record.sha256, local: !!opts.local, installed_at: new Date().toISOString(),
+  });
+  return { manifest: pkg.manifest, dest, manifestFile: pkg.manifestFile };
+}
+
 async function installFromLocalZip(file, opts = {}) {
   const buf = fs.readFileSync(file);
   const res = await installFromZipBuffer(buf, {
@@ -410,6 +460,15 @@ async function install(spec, opts = {}) {
     const res = await installFromGit(m[1] + '/' + m[2], m[3] || null, { local });
     return finishInstall(res, { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen });
   }
+  // nx:name[@version] explicitly selects NxMirror; bare names fall back
+  // only when absent from the existing registry (never on integrity failures).
+  const nxSpec = spec.startsWith('nx:') ? spec.slice(3) : null;
+  if (nxSpec !== null || opts.nxmirror) {
+    const match = (nxSpec === null ? spec : nxSpec).match(/^([A-Za-z_][A-Za-z0-9_-]*)(?:@([^@/]+))?$/);
+    if (!match) throw new Error('invalid NxMirror spec: ' + spec);
+    const res = await installFromNxMirror(match[1], match[2] || null, { ...opts, local });
+    return finishInstall(res, { ...opts, local, nxmirror: true, depth: opts.depth || 0 });
+  }
   // registry name[@tag]
   const nm = spec.match(/^([^@]+)(?:@(.+))?$/);
   if (!nm) throw new Error('invalid package spec: ' + spec);
@@ -418,11 +477,14 @@ async function install(spec, opts = {}) {
   const { registry, source } = await reg.fetchRegistry();
   const entry = reg.findPackage(registry, name);
   if (!entry) {
-    throw new Error(
-      'package "' + name + '" is not in the Mozhi registry.\n' +
-      '  install from any Git repo:  mz install @username/repo\n' +
-      '  search the registry:        mz search ' + name
-    );
+    let res;
+    try {
+      res = await installFromNxMirror(name, tag, { ...opts, local });
+    } catch (e) {
+      throw new Error(e.message + '\n  install from any Git repo:  mz install @username/repo\n' +
+        '  search the registry:        mz search ' + name);
+    }
+    return finishInstall(res, { ...opts, local, nxmirror: true, depth: opts.depth || 0 });
   }
   const res = await installFromRegistry(entry, name, { local, tag, constraint: opts.constraint });
   return finishInstall(res, { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen, registrySource: source });
@@ -443,13 +505,14 @@ async function finishInstall(res, ctx) {
   const installed = [];
   for (const depName of names) {
     const constraint = deps[depName];
-    const have = listInstalled().find((p) => p.name === depName);
+    const depDir = path.join(pkgRoot(ctx.local !== true), depName);
+    const have = readManifestDir(depDir);
     if (have && have.version && semver.satisfies(have.version, constraint)) {
       installed.push({ name: depName, version: have.version, skipped: true });
       continue;
     }
     const sub = await install(depName, {
-      local: ctx.local, constraint, noDeps: false,
+      local: ctx.local, constraint, noDeps: false, nxmirror: ctx.nxmirror,
       depth: ctx.depth + 1,
       seen: ctx.seen,
     });
@@ -524,6 +587,7 @@ function listInstalled() {
         name: m.name || e.name,
         version: m.version || null,
         source: origin.kind === 'git' ? (origin.repo + (origin.tag ? '@' + origin.tag : ''))
+          : origin.kind === 'nxmirror' ? 'nxmirror: ' + origin.registry
           : origin.kind === 'local-zip' ? 'zip: ' + (origin.file || '?')
           : origin.kind === 'local-dir' ? 'dir: ' + (origin.file || '?')
           : 'unknown',
@@ -565,7 +629,9 @@ async function update(name, opts = {}) {
   }
   const results = [];
   for (const t of targets) {
-    const res = await install(t.name, { local: !!opts.local, noDeps: true, depth: MAX_DEP_DEPTH });
+    const origin = readOrigin(t.path);
+    const res = await install(t.name, { local: !!opts.local, noDeps: true, depth: MAX_DEP_DEPTH,
+      nxmirror: origin && origin.kind === 'nxmirror' });
     const newVer = res.manifest ? res.manifest.version : null;
     results.push({ name: t.name, from: t.version, to: newVer, changed: newVer !== t.version });
   }
@@ -612,7 +678,8 @@ function info(name, opts = {}) {
 /* Validate a package directory. Returns manifest + file map. Throws when invalid. */
 function checkDir(dir) {
   const abs = path.resolve(dir || '.');
-  const manifest = parseManifest(fs.readFileSync(path.join(abs, MANIFEST), 'utf8'));
+  const mf = MANIFESTS.find((m) => fs.existsSync(path.join(abs, m)));
+  if (!mf) throw new Error('missing mozhi.toml or package.toml');
   const files = new Map();
   const walk = (d, rel) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -640,6 +707,6 @@ function zipDir(dir, outPath) {
 
 module.exports = {
   install, uninstall, listInstalled, update, info, checkDir, zipDir,
-  parseManifest, verifyZip, findManifestPrefix, resolveEntry,
+  parseManifest, verifyZip, findManifestPrefix, resolveEntry, validateBinaryPath,
   pkgRoot, libsRoot, MANIFEST, MANIFESTS, ORIGIN_FILE, sha256hex,
 };

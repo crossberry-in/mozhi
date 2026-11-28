@@ -10,18 +10,67 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag (e.g. v2.3.1)'
+        description: 'Version tag matching npm/package.json for npm releases'
         required: true
-        default: 'v2.3.1'
+        default: 'v3.10.0'
+      component:
+        description: 'Choose release component or non-publishing nxc package verification'
+        type: choice
+        required: true
+        default: binaries
+        options:
+          - binaries
+          - npm
+          - nxc-fs
+          - nxc-publish
+          - pkgs-check
+          - pkgs-publish
+          - lexer-check
+          - lexer-publish
+      packages:
+        description: 'Package folder for pkgs-check or pkgs-publish'
+        type: choice
+        default: all
+        options: [all, fs, text, math]
 
 env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  native-lexer:
+    if: inputs.component == 'lexer-check' || inputs.component == 'lexer-publish'
+    uses: ./.github/workflows/lexer-release.yml
+    with:
+      publish: ${{ inputs.component == 'lexer-publish' }}
+    secrets: inherit
+
+  collection:
+    if: inputs.component == 'pkgs-check' || inputs.component == 'pkgs-publish'
+    uses: ./.github/workflows/packages.yml
+    with:
+      publish: ${{ inputs.component == 'pkgs-publish' }}
+      packages: ${{ inputs.packages || 'all' }}
+    secrets: inherit
+
+  verify-nxc-fs:
+    if: inputs.component == 'nxc-fs' || inputs.component == 'nxc-publish'
+    uses: ./.github/workflows/nxc-fs-verify.yml
+    with:
+      publish: ${{ inputs.component == 'nxc-publish' }}
+    secrets: inherit
+
+  publish-npm:
+    if: inputs.component == 'npm'
+    uses: ./.github/workflows/npm-release.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
   # ============================================================
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -30,12 +79,16 @@ jobs:
         include:
           - target: linux-x86_64
             zig_target: x86_64-linux-gnu
+            rust_target: x86_64-unknown-linux-gnu
           - target: linux-arm64
             zig_target: aarch64-linux-gnu
+            rust_target: aarch64-unknown-linux-gnu
           - target: alpine-x86_64
             zig_target: x86_64-linux-musl
+            rust_target: x86_64-unknown-linux-musl
           - target: alpine-arm64
             zig_target: aarch64-linux-musl
+            rust_target: aarch64-unknown-linux-musl
           - target: macos-x86_64
             zig_target: x86_64-macos
           - target: macos-arm64
@@ -45,6 +98,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # The Linux release assets, like npm, contain one executable with the
+      # compiler linked in. Legacy macOS/Windows cross builds remain source-only.
+      - name: Install internal compiler toolchain
+        if: matrix.rust_target != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build internal compiler library
+        if: matrix.rust_target != ''
+        run: |
+          mkdir -p interpreter/build
+          rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
+            --target '${{ matrix.rust_target }}' mozhi-fast/src/embedded.rs \
+            -o interpreter/build/libmozhi_compiler.a
 
       - name: Install Zig
         run: |
@@ -73,6 +142,10 @@ jobs:
           SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c interpreter/vendor/sha-rfc6234/*.c)
           EXTRA_DEFS="-D _GNU_SOURCE"
           LINK_LIBS="-lm -lpthread"
+          if [ -n '${{ matrix.rust_target }}' ]; then
+            EXTRA_DEFS="$EXTRA_DEFS -DMZ_EMBEDDED_NATIVE"
+            LINK_LIBS="interpreter/build/libmozhi_compiler.a $LINK_LIBS -lunwind -ldl -lrt -lutil"
+          fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             EXTRA_DEFS="-D MOZHI_NO_DB"
             LINK_LIBS="-lm -lws2_32"
@@ -85,9 +158,12 @@ jobs:
           if [ ! -f interpreter/build/object.o ]; then
             # Fallback: minimal build without networking and without SQLite
             for f in $SRCS; do
-              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234 -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
+              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234  $EXTRA_DEFS -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
             done
             LINK_LIBS="-lm"
+            if [ -n '${{ matrix.rust_target }}' ]; then
+              LINK_LIBS="interpreter/build/libmozhi_compiler.a -lm -lpthread -lunwind -ldl -lrt -lutil"
+            fi
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe $LINK_LIBS
@@ -106,6 +182,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -153,7 +230,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: always()
+    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:

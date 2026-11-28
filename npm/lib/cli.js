@@ -30,7 +30,9 @@ function pad(s, n) {
 function usage() {
   out('usage:');
   out('  mz install <name>              install a package from the Mozhi registry (resolves dependencies)');
-  out('  mz install <name>@<tag>        install a specific release tag');
+  out('  mz install <name>@<tag>        install a specific release tag/version');
+  out('  mz install nx:<name>           install explicitly from NxMirror (also used for unknown registry names)');
+  out('  mz install nx:<name>@<version> pin an exact NxMirror version');
   out('  mz install @user/repo          install from any Git repo release');
   out('  mz install @user/repo@tag      install a specific repo release tag');
   out('  mz install ./pkg.mz.pkg.zip    install from a local package zip');
@@ -63,12 +65,14 @@ function usage() {
   out('');
   out('options:');
   out('  --local                        install into ./.mozhi/pkg instead of ~/.mozhi/pkg');
+  out('  --native                       (pkg build/publish) build the manifest-declared native tool first');
   out('  --no-deps                      skip installing declared dependencies');
   out('  --dry-run                      (publish) validate and report without releasing');
   out('  --allow-dirty                  (publish) release even with uncommitted changes');
   out('');
   out('package layout: mozhi.toml (or legacy package.toml) + src/mod.mz; releases carry <name>.mz.pkg.zip');
   out('registry: ' + reg.DEFAULT_REGISTRY_URL);
+  out('fallback: ' + require('./nxmirror').DEFAULT_URL + ' (NxMirror)');
 }
 
 function shortInstallHelp() {
@@ -145,6 +149,20 @@ function findMozhiBinary() {
   const bundled = path.join(__dirname, '..', 'bin', 'mozhi-' + process.platform + '-' + arch);
   if (fs.existsSync(bundled)) return bundled;
   return null;
+}
+
+/* Author-requested build only. Install never compiles or executes hooks. */
+function buildNativePackage(dir) {
+  dir = path.resolve(dir || '.');
+  const mf = pkgman.MANIFESTS.map((m) => path.join(dir, m)).find((p) => fs.existsSync(p));
+  if (!mf) throw new Error('native package build needs mozhi.toml');
+  const manifest = pkgman.parseManifest(fs.readFileSync(mf, 'utf8'));
+  if (!manifest.binary) throw new Error('native package build needs [package] binary = "dist/release/<tool>"');
+  pkgman.validateBinaryPath(manifest.binary);
+  const bin = findMozhiBinary();
+  if (!bin) throw new Error('cannot find mozhi; set MOZHI_BIN for native builds');
+  const result = spawnSync(bin, ['build', '--mode', 'native', '--release', '-o', manifest.binary], { cwd: dir, stdio: 'inherit' });
+  if (result.error || result.status !== 0) throw new Error('native package build failed' + (result.error ? ': ' + result.error.message : ''));
 }
 
 function cmdPkgTest(args) {
@@ -249,6 +267,7 @@ async function cmdPkgUpdate(args, opts) {
 }
 
 async function cmdPkgPublish(args, opts) {
+  if (opts.native) buildNativePackage(args[0]);
   const dir = args[0] || '.';
   const res = await publish.publishDir(dir, { dryRun: !!opts.dryRun, allowDirty: !!opts.allowDirty });
   if (res.dryRun) {
@@ -271,7 +290,7 @@ async function cmdPkgPublish(args, opts) {
   return 0;
 }
 
-function cmdPkg(args) {
+function cmdPkg(args, opts = {}) {
   const sub = args[0] || 'help';
   if (sub === 'new' || sub === 'init') {
     const name = args[1];
@@ -306,6 +325,7 @@ function cmdPkg(args) {
     return 0;
   }
   if (sub === 'zip' || sub === 'build') {
+    if (opts.native) buildNativePackage(args[1]);
     const res = pkgman.zipDir(args[1] || '.');
     out('built ' + res.out + ' (' + res.name + (res.version ? ' v' + res.version : '') + ', ' + res.count + ' files)');
     out('sha256: ' + res.sha256);
@@ -429,12 +449,13 @@ async function run(argv) {
   const opts = {
     local: args.includes('--local'),
     noDeps: args.includes('--no-deps'),
+    native: args.includes('--native'),
     dryRun: args.includes('--dry-run'),
     allowDirty: args.includes('--allow-dirty'),
     noPrompt: args.includes('--no-prompt') || !process.stdout.isTTY,
     noOpen: args.includes('--no-open'),
   };
-  const rest = args.filter((a) => !['--local', '--no-deps', '--dry-run', '--allow-dirty', '--no-prompt'].includes(a));
+  const rest = args.filter((a) => !['--local', '--no-deps', '--native', '--dry-run', '--allow-dirty', '--no-prompt'].includes(a));
 
   try {
     switch (cmd) {
@@ -454,7 +475,7 @@ async function run(argv) {
         return await cmdApp(rest, opts);
       case 'pkg':
       case 'package': {
-        const sync = cmdPkg(rest);
+        const sync = cmdPkg(rest, opts);
         if (sync !== null) return sync;
         const sub = rest[0];
         if (sub === 'install') return await cmdInstall(rest.slice(1), opts);

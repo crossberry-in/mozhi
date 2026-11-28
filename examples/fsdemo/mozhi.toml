@@ -1,0 +1,27 @@
+[package]
+name = "fsdemo"
+version = "0.1.0"
+category = "os"
+description = "Filesystem source helpers with a separate numeric native tool"
+license = "MIT"
+edition = "2024"
+entry = "src/mod.mz"
+binary = "dist/release/fsdemo-tool"
+
+[modules]
+mod = "Filesystem helpers"
+
+[exports]
+roundtrip = "mod.roundtrip"
+exists = "mod.exists"
+remove = "mod.remove"
+
+[project]
+name = "fsdemo"
+version = "0.1.0"
+entry = "main.mz"
+
+[build]
+mode = "native"
+output = "dist/release/fsdemo-tool"
+release = true

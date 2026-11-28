@@ -1,8 +1,8 @@
-# Testing in Mozhi (v3.0)
+# Testing in Mozhi
 
 ## Native assertions
 
-Assertions are built into the interpreter — no import needed. On failure
+Assertions are built into the language — no import needed. On failure
 they abort the running script with a runtime error; `mozhi test` reports
 the file as FAILED.
 
@@ -61,7 +61,7 @@ bash tests/integration_test.sh
 
 ## Test guidance
 
-- Tests run in a fresh interpreter per file, in sorted filename order.
+- Each test file runs in a fresh process, in sorted filename order.
 - The fs module's sandbox root is the process working directory; tests that
   write files should clean up with `fs.remove`.
 - Paths that escape the sandbox raise runtime errors by design — cover them

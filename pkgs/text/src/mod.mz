@@ -1,0 +1,45 @@
+# Byte-oriented text helpers, not Unicode grapheme operations.
+fn repeat_text(text, count) {
+    assert(count >= 0, "count must be non-negative")
+    assert(floor(count) == count, "count must be an integer")
+    let result = ""
+    let i = 0
+    while i < count { result = result + text i = i + 1 }
+    return result
+}
+
+fn starts_with(text, prefix) {
+    if len(prefix) > len(text) { return false }
+    let i = 0
+    while i < len(prefix) {
+        if ord(text, i) != ord(prefix, i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn ends_with(text, suffix) {
+    if len(suffix) > len(text) { return false }
+    let offset = len(text) - len(suffix)
+    let i = 0
+    while i < len(suffix) {
+        if ord(text, offset + i) != ord(suffix, i) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn ascii_lower(text) {
+    let result = ""
+    let i = 0
+    while i < len(text) {
+        let code = ord(text, i)
+        if code >= 65 and code <= 90 {
+            result = result + char(code + 32)
+        } else {
+            result = result + text.slice(i, i + 1)
+        }
+        i = i + 1
+    }
+    return result
+}

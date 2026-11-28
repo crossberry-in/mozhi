@@ -4,6 +4,66 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.10.0] — 2026-11-27 — One Mozhi CLI
+
+### Changed
+- Link the internal native compiler into both Linux x64 and ARM64 npm
+  executables. Build through `mozhi build` or `mz build`; no separate
+  `mozhi-fast` command or Rust installation is required by package users.
+- Keep a single TOML `build.mode` setting, configurable output and release
+  settings, and the interpreter as the full-language compatibility default.
+- Ignore the legacy `MOZHI_FAST_BIN` variable in the public CLI.
+- Improve VM variable access in loop-bearing frames and reduce C scalar
+  initialization overhead; add verified benchmarks and regression coverage.
+
+### Validation and limits
+- Installed-package smoke tests exercise both aliases and native output.
+- A host C compiler remains necessary for native builds. The native emitter
+  remains a numeric subset using binary64, not full interpreter parity.
+- The npm executables are static Linux x64/ARM64 builds without OpenSSL.
+  Source-only macOS/Windows raw release paths are unchanged.
+- Performance reports include timeouts and partial results, not guaranteed
+  Rust-level speed or a fixed execution time.
+
+## [3.9.0] — 2026-11-27 — Registry interoperability and numeric native builds
+
+### Added
+- NxMirror fallback for `mz install` and explicit `nx:<name>[@version]`
+  installs, archive/module checksum verification, restricted gzip-tar
+  extraction, and recursive resolver dependencies.
+- Manifest-based imports from `nx_modules/`, nearest-ancestor and sibling
+  dependency discovery, and custom install destinations through `MZ_LIB`.
+- `[build] mode = "interpreter" | "native"`, project-relative `output`, and
+  boolean `release`; native builds use a Rust front end and host C compiler
+  to emit real machine-code executables. `mz run` can select project mode.
+- Optional package `binary` artifacts, explicit author-side
+  `mz pkg build/publish --native`, and execute-bit restoration on install.
+  Source remains necessary for imports; executables are not modules.
+- Offline resolver, native compiler/build lifecycle, installer and package
+  tests, documentation, and a numeric native CLI example.
+
+### Fixed
+- Manifest field scanning and default entry probes; package entry/manifest
+  symlinks cannot escape package roots.
+- Rust AST/code-generator mismatches and an overflowing bytecode loop bound
+  that prevented compiling `mozhi-fast`.
+- npm assembly now includes nested app templates/assets, requires matching
+  package/release versions, and fails closed on missing/mismatched remote
+  checksums. A local-build asset mode supports packaging the current source.
+- Interpreter/npm versions align at 3.9.0.
+
+### Scope and release status
+- Native builds currently support a numeric scalar subset using C `double`;
+  imports, dynamic collections, closures and full interpreter integer
+  semantics are not supported. No fixed 0.002 ms runtime is promised.
+- The Rust compiler and host C compiler are separate build-time requirements;
+  the npm package does not bundle them. Linux interpreter artifacts do not
+  include OpenSSL in this package build.
+- Published to npm as `@crossberryweb/mozhi@3.9.0` with the `latest` tag.
+  Never commit npm tokens.
+
+---
+
 ## [3.8.0] — 2026-11-06 — App platform: .mz → .pkg → launcher → full window
 
 #### `mz app` — the app lifecycle (launcher-side, npm distribution)

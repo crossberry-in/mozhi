@@ -1,0 +1,21 @@
+fn clamp(value, low, high) {
+    assert(low <= high, "low must not exceed high")
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+# t may be outside [0, 1] to allow extrapolation.
+fn lerp(start, end, t) { return start + (end - start) * t }
+
+fn sum(values) {
+    let total = 0
+    let i = 0
+    while i < len(values) { total = total + values[i] i = i + 1 }
+    return total
+}
+
+fn mean(values) {
+    assert(len(values) > 0, "mean requires a non-empty array")
+    return (sum(values) * 1.0) / len(values)
+}

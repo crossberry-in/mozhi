@@ -1,9 +1,6 @@
-# Mozhi Web Server Guide (v3.0)
+# Mozhi Web Server Guide
 
-Mozhi ships a native HTTP server, HTML template engine, JSON stack,
-sandboxed filesystem, and SQLite database — all implemented inside the
-interpreter's C runtime. No PHP, Python, Node.js, or external processes are
-involved at any point.
+Mozhi includes an HTTP server, HTML template engine, JSON support, sandboxed filesystem access, and SQLite database integration.
 
 > **Status:** Stable for development and internal tools. Marked experimental
 > for heavy production use until keep-alive and TLS land (see
@@ -341,6 +338,5 @@ variables and `--host`/`--port` CLI flags override.
 - Chunked *request* bodies are rejected with 501 (chunked responses from
   upstreams are handled by the HTTP client).
 - SQLite is the only database driver.
-- Integers are 32-bit in the interpreter.
-- The server processes one Mozhi handler at a time (global interpreter
-  lock); socket I/O and slow clients are handled on worker threads.
+- Integer range and numeric behavior are described in the language reference.
+- The server currently processes one Mozhi handler at a time.

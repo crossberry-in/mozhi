@@ -74,6 +74,8 @@ debug: $(BIN)
 
 test: $(BIN)
 	python3 ../tests/unified_build_test.py
+	python3 ../tests/pkg_resolve_test.py
+	python3 ../tests/native_build_test.py
 	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && $(BIN) ../tests/hash.test.mz && $(BIN) ../tests/closure.test.mz && $(BIN) ../tests/shortcircuit.test.mz && $(BIN) ../tests/retref.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/lang_features_test.sh && bash ../tests/http_client_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && bash ../tests/app_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
 
 clean:
