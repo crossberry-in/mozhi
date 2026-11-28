@@ -219,19 +219,22 @@ jobs:
           (async () => {
             const name = process.env.PACKAGE_NAME;
             const version = process.env.VERSION;
-            for (let attempt = 0; attempt < 12; attempt++) {
+            for (let attempt = 0; attempt < 36; attempt++) {
               try {
-                const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/' +
-                  encodeURIComponent(version) + '?verify=' + Date.now();
+                const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) +
+                  '?verify=' + Date.now();
                 const response = await fetch(url, {
                   headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(10000),
                 });
-                if (response.ok && (await response.json()).version === version) {
-                  console.log('Verified npm publication: ' + name + '@' + version);
-                  return;
+                if (response.ok) {
+                  const metadata = await response.json();
+                  if (metadata.versions?.[version] && metadata['dist-tags']?.latest === version) {
+                    console.log('Verified npm publication and latest tag: ' + name + '@' + version);
+                    return;
+                  }
                 }
               } catch { /* retry public registry verification only */ }
-              if (attempt < 11) await new Promise(resolve => setTimeout(resolve, 10000));
+              if (attempt < 35) await new Promise(resolve => setTimeout(resolve, 10000));
             }
             console.error('::error::npm publish succeeded, but public registry verification is delayed. Check the registry before retrying publication.');
             process.exitCode = 1;
