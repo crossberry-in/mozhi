@@ -56,3 +56,18 @@ provenance and other release requirements are still incomplete. The old 3.10 npm
 publisher must not be invoked: it would package the legacy implementation rather
 than this Rust candidate. Native staging is for actual-target 3.11.0 tarballs only.
 No alternate version, credential printing or immutable-version workaround.
+
+## First current-source run and ARM test correction
+
+Pushed implementation commit `06a76b3`, then explicitly dispatched:
+https://github.com/crossberry-in/mozhi/actions/runs/46128669663
+- Native x64 job: PASS, including actual npm/deb staging and artifact upload.
+- Rebuilt-std address and thread sanitizer jobs: PASS, unsuppressed.
+- ARM64: FAILED at compile time in the null-input C ABI unit test, not yet native
+  execution. That test hard-coded `[i8;128]` although C `char` is unsigned on Linux
+  ARM64. Corrected the test buffer to `[c_char;128]`, matching the unchanged ABI.
+
+These CI sanitizer passes are stronger evidence than the local uninstrumented-std
+runs, but do not instrument generated native instructions or prove all races absent.
+The corrected ARM test must now pass the actual native runner before platform
+validation is claimed. No publication was attempted.

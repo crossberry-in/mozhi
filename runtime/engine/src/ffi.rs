@@ -139,7 +139,9 @@ mod tests {
     use super::*;
     #[test]
     fn null_inputs_fail_without_unwind() {
-        let mut e = [0i8; 128];
+        // C char is unsigned on Linux AArch64, signed on Linux x64.
+        // Match the public ABI rather than assuming the host's signedness.
+        let mut e = [0 as c_char; 128];
         assert!(unsafe { mz_runtime_new(std::ptr::null(), 0, e.as_mut_ptr(), e.len()) }.is_null());
         assert_eq!(
             unsafe {
