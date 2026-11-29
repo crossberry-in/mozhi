@@ -111,3 +111,36 @@ The earlier inability to list secrets did not prevent the Actions runner from us
 The run uploaded `mozhi-nxc-runtime-publication-receipt` and `mz-installer-candidates-not-published` artifacts. Downloading artifacts/logs into this sandbox failed because GitHub redirects them to hosts outside its outbound allowlist; therefore the CI payload checksum is not copied from a receipt here and the initial local staging checksums above must NOT be presented as the published artifact's identity. The successful run/job/artifact metadata is preserved in `docs/releases/mozhi-nxc-3.11.0-actions.json`. The receipt remains available through the Actions run. Anonymous end-user download/install/execution against NXC is still not verified.
 
 Remaining completion work is now limited to verifying the actual native NXC executable-selection/PATH contract, packaging/publishing `admin/mz-installer` accordingly, and demonstrating anonymous end-to-end NXC installation on both targets. Do not rerun the runtime publication to change immutable `3.11.0`; the publisher intentionally stops on version conflicts.
+
+## Latest committed candidate update — stdin and Bool fast path
+
+User-authorized commit/push `0813a6a5c5ed7ece8c2737edbcb05f79d24de790` contains
+native stdin scripting, the measured Bool-condition fast path, user docs and the
+mznn compatibility report. Existing branch history was preserved without a force
+push. Language remains 3.11.0 and installer remains 0.1.0.
+
+[Actions run 46242944882](https://github.com/crossberry-in/mozhi/actions/runs/46242944882)
+completed **successfully** for that exact source commit:
+
+- Native x64 and native ARM64 validation/build jobs passed using Rust 1.85.0.
+- Both jobs include the new stdin tests, existing native integration/docs/
+  standalone/package tests, Rust workspace tests, and installer tests/race/vet.
+- Updated universal runtime plus x64/ARM64 installer transport candidates were
+  staged; the exact staged runtime passed the installer payload test.
+- Artifact `mz-installer-candidates-not-published` contains these updated
+  candidates; individual native build artifacts are also attached to the run.
+- The publication job and all unrelated npm/legacy release jobs were **skipped**.
+
+This supersedes earlier local-only correctness limitations for these changes on
+ARM64, but provides **no ARM64 performance benchmark** and no mznn import support.
+Run/job/artifact metadata is retained in
+`docs/releases/mozhi-3.11.0-installer-update-check.json`.
+
+**Public package update remains blocked.** The previous successful publication
+of `admin/mozhi@3.11.0` is immutable. It was not overwritten/unpublished or given
+a made-up version. `admin/mz-installer` packaging/PATH selection remains unverified
+and unpublished. Therefore an existing `mz-installer update` still resolves the
+previously published 3.11.0 payload, **not these new candidate binaries**. A
+user-approved immutable artifact revision policy that retains the exact language
+version, plus verified NXC native installer packaging, is required for public
+update delivery. Building/staging candidates alone is not registry publication.

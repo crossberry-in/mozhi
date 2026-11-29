@@ -159,3 +159,13 @@ separate profiles, proofs and controlled measurements. The immediate next
 validation is native ARM64 correctness/performance and repeated measurements on
 a controlled machine, not relaxed overflow checks, reduced fuel accounting or
 an unsupported claim of universal Rust speed.
+
+## Subsequent native ARM correctness validation
+
+After the user authorized commit/push, source commit
+`0813a6a5c5ed7ece8c2737edbcb05f79d24de790` passed the native x64 and native ARM64
+validation/build jobs in [Actions run 46242944882](https://github.com/crossberry-in/mozhi/actions/runs/46242944882),
+using Rust 1.85.0. This supersedes the earlier local-only ARM correctness status.
+**No ARM performance measurement was run**; the ns/iteration figures remain
+x86_64-only. Staged candidates are not a public package update; see
+[installer update status](MZ_INSTALLER_REPORT.md).

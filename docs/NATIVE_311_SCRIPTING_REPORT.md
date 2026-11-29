@@ -215,3 +215,13 @@ the benchmark driver can regenerate them. They are not committed binaries.
 
 These are pending implementation phases, not implemented APIs or promised test
 results. No release authorization is inferred for any of them.
+
+## Subsequent authorized push and native CI
+
+Source commit `0813a6a5c5ed7ece8c2737edbcb05f79d24de790` was later pushed on the
+user's explicit instruction. [Actions run 46242944882](https://github.com/crossberry-in/mozhi/actions/runs/46242944882)
+passed native x64 **and native ARM64** builds/tests, including the stdin suite,
+on Rust 1.85.0. This supersedes the local-handoff ARM/toolchain validation limits
+above. It does not implement subsequent scripting phases or benchmark ARM speed.
+Updated installer/runtime candidates were staged, but no new registry payload
+was published; see [installer update status](MZ_INSTALLER_REPORT.md).

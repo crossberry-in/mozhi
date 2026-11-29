@@ -1,0 +1,91 @@
+{
+  "run_id": 46242944882,
+  "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882",
+  "head_sha": "0813a6a5c5ed7ece8c2737edbcb05f79d24de790",
+  "conclusion": "success",
+  "scope": "Updated native installer/runtime candidates only; no registry publication",
+  "runtime_version": "3.11.0",
+  "installer_version": "0.1.0",
+  "jobs": [
+    {
+      "name": "native-installer / native (ubuntu-24.04, linux-x86_64)",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283632184"
+    },
+    {
+      "name": "native-installer / native (ubuntu-24.04-arm, linux-aarch64)",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283632315"
+    },
+    {
+      "name": "TUI ${{ matrix.goos }}/${{ matrix.goarch }}",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283632887"
+    },
+    {
+      "name": "Interpreter ${{ matrix.target }}",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283633074"
+    },
+    {
+      "name": "publish-npm",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283633084"
+    },
+    {
+      "name": "verify-nxc-fs",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283633214"
+    },
+    {
+      "name": "Push Binaries to Doc Repo",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283633367"
+    },
+    {
+      "name": "collection",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283654945"
+    },
+    {
+      "name": "native-lexer",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141283666084"
+    },
+    {
+      "name": "native-installer / stage",
+      "conclusion": "success",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141284233518"
+    },
+    {
+      "name": "native-installer / publish-runtime",
+      "conclusion": "skipped",
+      "url": "https://github.com/crossberry-in/mozhi/actions/runs/46242944882/job/141284478908"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": 15303201022,
+      "name": "mz-installer-candidates-not-published",
+      "size_in_bytes": 5847558,
+      "expired": false
+    },
+    {
+      "id": 15302621720,
+      "name": "mz-installer-linux-x86_64",
+      "size_in_bytes": 3089352,
+      "expired": false
+    },
+    {
+      "id": 15302259481,
+      "name": "mz-installer-linux-aarch64",
+      "size_in_bytes": 2861910,
+      "expired": false
+    }
+  ],
+  "public_update": false,
+  "blockers": [
+    "admin/mozhi@3.11.0 is already immutable; do not overwrite, unpublish or silently bump.",
+    "admin/mz-installer native executable/PATH package contract remains unverified."
+  ]
+}
