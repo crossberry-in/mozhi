@@ -253,3 +253,53 @@ fn native_signed_comparisons_boundaries_and_mixed_numbers_match_helpers() {
         }
     }
 }
+
+#[test]
+fn boolean_truthiness_aliases_and_numeric_string_fallbacks_are_exact() {
+    for constant in [
+        Constant::Bool(false), Constant::Bool(true),
+        Constant::Int(0), Constant::Int(-1),
+        Constant::Float((-0.0f64).to_bits()),
+        Constant::Float(f64::NAN.to_bits()),
+        Constant::String(0), Constant::String(1),
+    ] {
+        let expected = match constant {
+            Constant::Bool(v) => v,
+            Constant::Int(v) => v != 0,
+            Constant::Float(bits) => f64::from_bits(bits) != 0.0,
+            Constant::String(v) => v != 0,
+        };
+        for alias in [false, true] {
+            if alias && constant.ty() != Type::Bool { continue; }
+            let dst = if alias { 0 } else { 1 };
+            let module = Module {
+                entry: 0, strings: vec!["".into(), "தமிழ்".into()],
+                functions: vec![Function {
+                    name: "truthiness".into(), params: 0,
+                    slots: vec![constant.ty(), Type::Bool, Type::Number],
+                    blocks: vec![Block {
+                        instructions: vec![Inst::Const(0, constant.clone()),
+                            Inst::Truthy(dst, 0), Inst::Print(dst),
+                            Inst::Not(1, dst), Inst::Print(1),
+                            Inst::Const(2, Constant::Int(42))],
+                        term: Term::Return(2),
+                    }],
+                }],
+            };
+            let bytes = mozhi_mzx::encode(&module).unwrap();
+            let mut optimized = mozhi_mzx::decode(&bytes).unwrap();
+            mozhi_optimizer::local_constants_and_cfg(&mut optimized).unwrap();
+            for m in [module, optimized] {
+                let engine = Engine::new(m).unwrap();
+                for _ in 0..2 {
+                    let result = engine.run(Limits::default()).unwrap();
+                    assert_eq!(result.output, format!("{expected}\n{}\n", !expected).as_bytes());
+                    assert_eq!(result.value, Value::int(42));
+                    assert_eq!(result.blocks, 1);
+                }
+                assert!(engine.run(Limits { fuel: 0, ..Limits::default() }).is_err());
+                assert!(engine.run(Limits { allow_output: false, ..Limits::default() }).is_err());
+            }
+        }
+    }
+}

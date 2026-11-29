@@ -1,16 +1,67 @@
 # Mozhi 3.11.0 — Runnable examples
 
-Status: experimental native profile; unsupported features are explicitly labeled.
+Status: experimental native scalar profile; unsupported features are explicit.
 
-Beginner: echo and arithmetic. Intermediate: branch chain and loops. Advanced:
-numeric recursion, MIR-only compilation and retained JIT code. To build these,
-save as example.mz then mz build example.mz -o example.mzx and mz run example.mzx.
-For host standalone use mz build example.mz --standalone -o example; this is JIT,
-not AOT. All fenced mozhi examples in these docs are executed by the docs tests.
+Save any example below as `h.mz`. Each has its expected stdout immediately below.
+All fenced Mozhi examples in this manual are tested as source and MZX at O0/O1.
 
-Example:
+```sh
+mz run h.mz
+mz build h.mz             # creates h.mzx, not an OS executable
+mz run h.mzx
+mz build h.mz --standalone -o h
+./h                      # host executable with embedded lazy JIT, NOT AOT
+```
+
+## Variables and arithmetic
+
 ```mozhi
-fn classify(n){if n<0{return -1} else if n==0{return 0} else{return 1}} echo(classify(-5)) echo(classify(0)) echo(classify(8))
+const step = 3
+let total = 1
+total += step
+echo("total")
+echo(total)
+```
+
+Expected output:
+```text
+total
+4
+```
+
+## Functions and loops
+
+```mozhi
+fn square(n) {
+    return n * n
+}
+let total = 0
+for i = 1; i <= 3; i += 1 {
+    total += square(i)
+}
+echo(total)
+```
+
+Expected output:
+```text
+14
+```
+
+## Branches and numeric returns
+
+```mozhi
+fn classify(n) {
+    if n < 0 {
+        return -1
+    } else if n == 0 {
+        return 0
+    } else {
+        return 1
+    }
+}
+echo(classify(-5))
+echo(classify(0))
+echo(classify(8))
 ```
 
 Expected output:
@@ -19,3 +70,7 @@ Expected output:
 0
 1
 ```
+
+For recursion see [functions](functions.md); for assignment/scope see
+[variables](variables.md). No imports, default/string function parameters,
+arrays or web APIs are implied. Use one argument per `echo`/`print` call.

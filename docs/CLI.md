@@ -1,4 +1,45 @@
-# Mozhi CLI Reference (v3.10.0)
+# Mozhi CLI Reference — select your version
+
+> Native 3.11 now accepts `mz -`, `mz run -`, `mz check -`, and
+> `mz build - -o program.mzx` for bounded UTF-8 **source** input.
+> [Stdin/heredoc reference](native311/stdin.md); [implementation scope](NATIVE_311_SCRIPTING_REPORT.md).
+> This does not add shell permissions or host-library APIs.
+
+## Mozhi 3.11.0 experimental native CLI
+
+Check `mz --version` before choosing commands. The native scalar CLI does not
+implement the npm 3.10 package/app/web/REPL commands or `--mode native`.
+
+```sh
+mz check h.mz
+mz run h.mz
+mz build h.mz                       # produces h.mzx
+mz run h.mzx                        # NOT ./h.mzx
+mz build h.mz --standalone -o h
+./h
+mz help variables
+mz help functions
+```
+
+MZX is a typed MIR artifact, not a Linux executable. `chmod +x h.mzx` cannot
+fix that format difference. `--standalone` embeds the program and lazy JIT in a
+host executable (not AOT); without `-o`, its output is `h.native`.
+`run`/`build`/`check` without a path use current-directory `mozhi.toml` or `main.mz`.
+Explicit paths bypass project settings. Use `-O0` (default) or `-O1`; place
+`--json` before the command for JSON errors.
+
+Use `let x = 1`, `x = 2`, `x += 1` and `const limit = 5`. A numeric function is
+`fn add(a, b) { return a + b }`; use `echo(add(20, 22))` to print `42`.
+Each `echo`/`print` call takes exactly one value. String/default function
+arguments and imports shown in the 3.10 docs are not implemented here.
+
+See the [native CLI reference](native311/cli.md), [build](native311/build.md),
+[run](native311/run.md), [language](native311/language.md),
+[variables](native311/variables.md) and [functions](native311/functions.md).
+
+## Mozhi 3.10.0 reference (legacy/full-language CLI)
+
+**The remaining commands and flags on this page target 3.10, not native 3.11.**
 
 Mozhi is one language with one public CLI, available as `mozhi` and the
 identical short alias `mz`.

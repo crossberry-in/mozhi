@@ -1,5 +1,47 @@
 # Testing in Mozhi
 
+## Native stdin phase tests
+
+After building the native runtime, run `python3 -B tests/native311_stdin_test.py`.
+The runner tests direct stdin, actual shell heredocs/custom delimiters/pipelines,
+redirection, limits, read/UTF-8/syntax/runtime errors, JSON diagnostics, check and
+MZX/standalone build round trips. Python and bash drive the tests only; native
+execution also passes with `PATH` empty. Scope and exact results are recorded in
+[NATIVE_311_SCRIPTING_REPORT.md](NATIVE_311_SCRIPTING_REPORT.md).
+
+
+## Native 3.11 documentation examples
+
+The experimental native CLI has no `mz test`/assertion-library command. The
+3.10 test-runner instructions below are not native 3.11 APIs. For native programs:
+
+```sh
+mz check h.mz
+mz run h.mz
+mz build h.mz
+mz verify h.mzx
+mz run h.mzx
+mz build h.mz --standalone -o h
+./h
+```
+
+MZX is not directly executable. The [native language](native311/language.md),
+[variables](native311/variables.md), [functions](native311/functions.md) and
+[examples](native311/examples.md) include expected output. Contributor checks:
+
+```sh
+cargo build --offline --locked --release -p mozhi -p mozhi-engine
+python3 -B tests/native311_docs_test.py
+python3 -B tests/native311_standalone_test.py
+```
+
+Docs tests compare bundled help with Markdown, then run every paired
+`mozhi`/expected-output block under O0/O1 as source and MZX. Rebuild after Markdown
+changes because help text is embedded, not loaded from the working directory.
+
+## 3.10 language test runner
+
+
 These instructions target Mozhi 3.10.0. `mz` and `mozhi` are equivalent
 commands; language tests remain interpreted regardless of project build mode.
 

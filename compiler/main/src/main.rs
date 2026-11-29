@@ -2,6 +2,7 @@
 mod help;
 mod project;
 mod standalone;
+mod stdin_source;
 use mozhi_engine::{Engine, Limits};
 use mozhi_mir::Module;
 use std::{
@@ -96,14 +97,16 @@ fn help() {
         "Mozhi {} — EXPERIMENTAL native scalar toolchain\n\
 Not a full-language replacement for 3.10.0. -O0 (default), -O1 local constants/CFG. No VM fallback or external compiler.\n\
 Usage: mz [--json] <command> <file> [options]\n\
-  run [file.mz|file.mzx] [--fuel N] [--deny-output] [--stats]\n\
-  build [file.mz|file.mzx] [-o output.mzx] [--standalone]\n\
+  - [--fuel N] [--deny-output] [--stats] [-O0|-O1]  execute UTF-8 source from stdin\n\
+  run [file.mz|file.mzx|-] [--fuel N] [--deny-output] [--stats]\n\
+  build [file.mz|file.mzx|-] [-o output.mzx] [--standalone]\n\
   check <file.mz>    compile and verify, without executing\n\
   verify <file.mzx>  validate the MZX format and MIR, without executing\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
   --version | --help\n\
 Standalone means embedded lazy JIT, NOT AOT. See mz help standalone for startup/stripping. --native/AOT is not implemented.\n\
-Offline documentation: mz help [topic]; try language, compiler, runtime, jit, mzx, build, run, install, examples.",
+Stdin is source-only, max 1 MiB; build - requires -o. Stdin does not enable shell or HTTP access.\n\
+Offline documentation: mz help [topic]; try stdin, language, compiler, runtime, jit, mzx, build, run, install, examples.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -112,6 +115,17 @@ fn cli(args: &[String]) -> Result<(), String> {
         help();
         return Ok(());
     }
+    // `mz -` is a source-stream execution shorthand, not a filename. Keep
+    // argument parsing and all runtime limits shared with the normal run path.
+    let stdin_args;
+    let args = if args[0] == "-" {
+        stdin_args = std::iter::once("run".to_string())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>();
+        stdin_args.as_slice()
+    } else {
+        args
+    };
     if args[0] == "help" {
         if args.len() > 2 {
             return Err("CLI004: usage: mz help [topic]".into());
@@ -140,7 +154,13 @@ fn cli(args: &[String]) -> Result<(), String> {
     ) {
         return Err(format!("CLI003: unknown command '{command}'"));
     }
-    let explicit = args.get(1).filter(|s| !s.starts_with('-'));
+    let from_stdin = args.get(1).is_some_and(|s| s == "-");
+    if from_stdin && !matches!(command.as_str(), "run" | "build" | "check") {
+        return Err("CLI003: stdin is source-only; verify/inspect require an MZX file".into());
+    }
+    let explicit = args
+        .get(1)
+        .filter(|s| s.as_str() == "-" || !s.starts_with('-'));
     let config = if explicit.is_none() && matches!(command.as_str(), "run" | "build" | "check") {
         project::load()?
     } else {
@@ -197,6 +217,14 @@ fn cli(args: &[String]) -> Result<(), String> {
         }
         p += 1;
     }
+    // Validate all options before blocking for input. No implicit filename or
+    // project output is appropriate for a source stream with no source path.
+    if from_stdin && command == "build" && out.is_none() {
+        return Err("CLI003: mz build - requires an explicit -o output path".into());
+    }
+    if from_stdin && out.as_deref() == Some(Path::new("-")) {
+        return Err("CLI003: '-' is a source stream, not a build output path".into());
+    }
     if command == "verify" || command == "inspect" {
         let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
         let m = mozhi_mzx::decode(&b)?;
@@ -229,12 +257,22 @@ fn cli(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut m = load(path)?;
+    let mut m = if from_stdin {
+        stdin_source::compile(std::io::stdin().lock())?
+    } else {
+        load(path)?
+    };
     if optimize {
         mozhi_optimizer::local_constants_and_cfg(&mut m)?;
     }
     match command.as_str() {
-        "run" => run(m, limits, stats),
+        "run" => run(m, limits, stats).map_err(|error| {
+            if from_stdin {
+                format!("<stdin>: {error}")
+            } else {
+                error
+            }
+        }),
         "check" => {
             m.verify()?;
             println!("checked (experimental scalar profile)");

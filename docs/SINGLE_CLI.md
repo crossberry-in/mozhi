@@ -1,5 +1,27 @@
 # One Mozhi CLI
 
+## Select the installed version
+
+The examples below describe **3.10**. If `mz --version` reports the experimental
+**3.11.0 native scalar toolchain**, use its [manual](native311/index.md) instead:
+
+```sh
+mz run h.mz
+mz build h.mz                     # artifact: h.mzx
+mz run h.mzx                      # not ./h.mzx
+mz build h.mz --standalone -o h
+./h
+```
+
+Native 3.11 uses `mzx` / `standalone` project modes and `-O0` / `-O1`, not the
+3.10 `native` / `interpreter` modes and `--release` / `--debug` flags below.
+Standalone is embedded lazy JIT, not AOT. Its numeric functions and variables
+are documented under [language](native311/language.md),
+[functions](native311/functions.md) and [variables](native311/variables.md).
+
+## 3.10 compatibility architecture
+
+
 Mozhi is one language. Its public command is `mozhi`, with the equivalent
 short alias `mz`. Native compilation is a build mode of that command:
 

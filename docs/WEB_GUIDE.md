@@ -1,5 +1,12 @@
 # Mozhi Web Server Guide
 
+> **Version scope:** the app/web/package APIs on this page target the 3.10
+> full-language CLI, not the experimental 3.11 native scalar runtime. For 3.11
+> use the [native manual](native311/index.md): `mz run h.mz`, `mz build h.mz`,
+> then `mz run h.mzx`; direct `./h` needs `mz build h.mz --standalone -o h`.
+> See [variables](native311/variables.md) and [functions](native311/functions.md)
+> for supported code syntax. NXC runtime publication is not installer publication.
+
 Mozhi includes an HTTP server, HTML template engine, JSON support, sandboxed filesystem access, and SQLite database integration.
 
 Use the npm 3.10.0 CLI (`npm install -g @crossberryweb/mozhi@latest`);

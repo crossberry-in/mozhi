@@ -51,6 +51,7 @@ jobs:
           MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
         run: |
           python3 -B tests/native311_test.py
+          python3 -B tests/native311_stdin_test.py
           python3 -B tests/native311_docs_test.py
           command -v strip
           command -v objcopy

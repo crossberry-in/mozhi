@@ -4,6 +4,11 @@ Status: experimental native Linux x64/ARM64 container; still lazy JIT, NOT AOT.
 The stripping regression fix must be validated on each native target; an older
 passing non-stripping ARM test does not validate this change.
 
+Default `mz build hello.mz` produces `hello.mzx`, an artifact for
+`mz run hello.mzx`, **not** `./hello.mzx`. `chmod +x` cannot convert it into
+an ELF executable. `--standalone` selects executable output; without `-o` it
+uses `hello.native`, which you run as `./hello.native`.
+
 Save the example below as hello.mz, then run:
 
 ```sh

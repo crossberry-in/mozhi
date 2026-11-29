@@ -1,5 +1,12 @@
 # @crossberryweb/mozhi — official npm distribution
 
+> This page documents the **3.10 npm CLI**, not the NXC 3.11 native scalar runtime.
+> Native 3.11 uses `mz build h.mz` / `mz run h.mzx`, or
+> `mz build h.mz --standalone -o h` / `./h` for direct execution. MZX is not an
+> OS executable. See the [native manual](../docs/native311/index.md),
+> [variables](../docs/native311/variables.md) and [functions](../docs/native311/functions.md).
+> NXC `admin/mozhi@3.11.0` publication does not imply npm 3.11 publication.
+
 The [Mozhi](https://crossberry-in.github.io/mozhi-doc/) programming language,
 delivered as pre-built native binaries through npm.
 

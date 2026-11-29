@@ -7,6 +7,23 @@ silently redirected into this incomplete native implementation. The opt-in Rust
 binary below is a build mode of the same language project, not a separately
 installed compiler product. Do not replace a working 3.10 installation yet.
 
+## User guide: build, run and syntax
+
+Start with the [getting-started walkthrough](native311/getting-started.md).
+`mz build h.mz` produces `h.mzx` for `mz run h.mzx`, **not** direct `./h.mzx`.
+Use `mz build h.mz --standalone -o h` then `./h` for an executable; `chmod +x`
+cannot turn MZX into one. Standalone still uses lazy JIT, not AOT.
+
+For source code, use [variables](native311/variables.md) (`let`, `const`, `=`,
+`+=`) and [numeric functions](native311/functions.md) (`fn`, explicit `return`).
+The [language reference](native311/language.md) and [examples](native311/examples.md)
+show complete supported programs. Do not copy default/string function arguments,
+imports or web APIs from the 3.10 manual into this experimental scalar profile.
+
+The NXC runtime `admin/mozhi@3.11.0` was published after native x64/ARM64 CI;
+`admin/mz-installer` is still unpublished. See [publication evidence](MZ_INSTALLER_REPORT.md).
+This does not make the native profile full-language ready or publish npm 3.11.
+
 ## Offline documentation
 
 `mz help` and `mz help language|compiler|runtime|jit|mzx|build|run|install|examples`

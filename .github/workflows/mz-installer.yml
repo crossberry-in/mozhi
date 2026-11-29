@@ -54,6 +54,7 @@ jobs:
           sudo apt-get install -y libsqlite3-dev
           make -C interpreter -j2
           python3 -B tests/native311_test.py
+          python3 -B tests/native311_stdin_test.py
           python3 -B tests/native311_docs_test.py
           python3 -B tests/native311_standalone_test.py
           python3 -B tests/native311_package_test.py

@@ -167,7 +167,13 @@ impl Elf {
     fn mode(&self, bytes: &[u8]) -> Result<bool, String> {
         let section = self.unique(MODE_SECTION)?;
         // The marker must be in read-only loadable data, never writable/executable.
-        if section.kind != 1 || section.flags != 2 || !(32..=4096).contains(&section.size) {
+        // Newer LLVM sets SHF_GNU_RETAIN on #[used] statics. This linker GC hint
+        // changes no memory permissions; accept only it in addition to SHF_ALLOC.
+        const SHF_GNU_RETAIN: usize = 0x20_0000;
+        if section.kind != 1
+            || section.flags & !SHF_GNU_RETAIN != 2
+            || !(32..=4096).contains(&section.size)
+        {
             return Err(error("invalid launch section"));
         }
         let data = range(bytes, section.offset, section.size)?;
@@ -282,6 +288,29 @@ mod tests {
         }
         println!("Real AArch64 ELF container round trip verified; ARM execution NOT performed");
     }
+    #[test]
+    fn launch_flags_allow_only_readonly_alloc_and_optional_retain() {
+        let image = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let elf = Elf::parse(&image).unwrap();
+        let index = elf
+            .sections
+            .iter()
+            .position(|s| s.name == MODE_SECTION)
+            .unwrap();
+        let header = elf.table + index * 64;
+        for flags in [2u64, 0x20_0002] {
+            let mut candidate = image.clone();
+            candidate[header + 8..header + 16].copy_from_slice(&flags.to_le_bytes());
+            assert!(!Elf::parse(&candidate).unwrap().mode(&candidate).unwrap());
+        }
+        // Writable, executable, missing ALLOC, and unknown flag bits fail closed.
+        for flags in [0u64, 1, 3, 6, 0x20_0003, 0x20_0006, 0x40_0002] {
+            let mut candidate = image.clone();
+            candidate[header + 8..header + 16].copy_from_slice(&flags.to_le_bytes());
+            assert!(Elf::parse(&candidate).unwrap().mode(&candidate).is_err());
+        }
+    }
+
     #[test]
     fn native_image_round_trip_and_malformed_bounds() {
         assert!(!is_standalone().unwrap());

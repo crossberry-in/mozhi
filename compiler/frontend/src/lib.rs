@@ -1,7 +1,8 @@
 //! Bounded experimental scalar frontend. Unsupported syntax is an error, never a no-op.
 use mozhi_mir::*;
 use std::collections::HashMap;
-const MAX_SOURCE: usize = 1 << 20;
+/// Maximum UTF-8 source bytes accepted by the native frontend.
+pub const MAX_SOURCE: usize = 1 << 20;
 const MAX_TOKENS: usize = 8192;
 const MAX_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq)]

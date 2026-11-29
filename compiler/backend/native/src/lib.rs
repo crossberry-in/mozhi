@@ -210,6 +210,15 @@ mod x64 {
                     Inst::Binary(d, op, a, b) => {
                         e.binary(*d, *op, *a, *b, i);
                     }
+                    Inst::Truthy(d, s) if f.slots.get(*s as usize) == Some(&Type::Bool) => {
+                        // Verified Bool values are canonical (bits 0/1, tag 2).
+                        // Truthiness cannot fail or change them. Copy both words
+                        // without crossing the checked host-helper boundary.
+                        // The same-slot case is a no-op; fuel ticks stay intact.
+                        if d != s {
+                            e.copy(*d as usize * 16, *s as usize * 16);
+                        }
+                    }
                     Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
                         e.ctx();
                         e.arg(6, *s as usize * 16);
@@ -467,6 +476,15 @@ mod arm64 {
                     }
                     Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
                     Inst::Binary(d, op, a, b) => e.binary(*d, *op, *a, *b, i),
+                    Inst::Truthy(d, s) if f.slots.get(*s as usize) == Some(&Type::Bool) => {
+                        // Verified Bool values are canonical (bits 0/1, tag 2).
+                        // Truthiness cannot fail or change them. Copy both words
+                        // without crossing the checked host-helper boundary.
+                        // The same-slot case is a no-op; fuel ticks stay intact.
+                        if d != s {
+                            e.copy(*d as usize * 16, *s as usize * 16);
+                        }
+                    }
                     Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
                         e.ctx();
                         e.arg(1, *s as usize * 16);
@@ -650,6 +668,76 @@ mod arm64_integer_tests {
             let w = words(op);
             assert!(!w.contains(&0xaa0a0129)); // no new integer guard
             assert_eq!(w.iter().filter(|w| **w == 0xd63f0200).count(), 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bool_truthiness_tests {
+    use super::*;
+
+    fn imports(truthy: usize) -> Imports {
+        Imports {
+            binary: [0; 11],
+            truthy,
+            not: 0,
+            neg: 0,
+            print: 0,
+            call: 0,
+            tick: 0,
+        }
+    }
+
+    #[test]
+    fn only_verified_bool_truthiness_elides_the_helper_on_both_targets() {
+        for target in [Target::LinuxX64, Target::LinuxArm64] {
+            for constant in [
+                Constant::Bool(false),
+                Constant::Bool(true),
+                Constant::Int(0),
+                Constant::Float((-0.0f64).to_bits()),
+                Constant::String(0),
+            ] {
+                let boolean = constant.ty() == Type::Bool;
+                let f = Function {
+                    name: "truthiness".into(),
+                    params: 0,
+                    slots: vec![constant.ty(), Type::Bool, Type::Number],
+                    blocks: vec![Block {
+                        instructions: vec![
+                            Inst::Const(0, constant),
+                            Inst::Truthy(1, 0),
+                            Inst::Const(2, Constant::Int(0)),
+                        ],
+                        term: Term::Return(2),
+                    }],
+                };
+                Module { entry: 0, strings: vec!["text".into()], functions: vec![f.clone()] }
+                    .verify().unwrap();
+                let first = emit(&f, &imports(0x12345678), target).unwrap();
+                let second = emit(&f, &imports(0x87654321), target).unwrap();
+                assert_eq!(first == second, boolean,
+                    "Only Bool can be independent of the truthiness helper address");
+            }
+        }
+    }
+
+    #[test]
+    fn bool_self_truthiness_emits_no_instructions_on_both_targets() {
+        for target in [Target::LinuxX64, Target::LinuxArm64] {
+            let mut f = Function {
+                name: "self_truthiness".into(), params: 0,
+                slots: vec![Type::Bool, Type::Number],
+                blocks: vec![Block {
+                    instructions: vec![Inst::Const(0, Constant::Bool(true)),
+                                       Inst::Const(1, Constant::Int(0))],
+                    term: Term::Return(1),
+                }],
+            };
+            let before = emit(&f, &imports(1234), target).unwrap();
+            f.blocks[0].instructions.push(Inst::Truthy(0, 0));
+            Module { entry: 0, strings: vec![], functions: vec![f.clone()] }.verify().unwrap();
+            assert_eq!(before, emit(&f, &imports(1234), target).unwrap());
         }
     }
 }

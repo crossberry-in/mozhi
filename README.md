@@ -20,7 +20,72 @@ Mozhi runs `.mz` programs, serves web applications, manages packages, and builds
 > is needed. A host C compiler is still required for native builds, which
 > support the numeric subset documented below.
 
-## Quick start
+## Native 3.11 terminal input (implemented in this source revision)
+
+```sh
+mz - <<'MZ'
+echo("Hello from Mozhi")
+let x = 100
+echo(x * 2)
+MZ
+```
+
+This prints `Hello from Mozhi` and `200`. Custom quoted heredoc delimiters,
+`cat program.mz | mz -`, `mz - < program.mz` and `mz run -` work without a
+temporary source file. Source uses the existing native pipeline; UTF-8 input is
+bounded to 1 MiB, with existing fuel/output/compiler limits. See
+[stdin help](docs/native311/stdin.md) and the [phase report](docs/NATIVE_311_SCRIPTING_REPORT.md).
+
+This is **phase 1**, not full native scripting. Shell/HTTP/JSON/Base64/fs/pathlib,
+arrays/objects, imports and try/catch remain unimplemented in this native profile.
+`--allow-shell` is not yet accepted. Rebuild/reinstall to get the new CLI/offline
+help; no package publication is implied by these uncommitted source changes.
+
+## Native 3.11 quick start: build, run and language syntax
+
+Check `mz --version`: this section is for **Mozhi 3.11.0 experimental native
+scalar**, not the npm 3.10 CLI described below. The NXC runtime
+`admin/mozhi@3.11.0` was published after native x64/ARM64 CI;
+`admin/mz-installer` remains unpublished. See the [publication report](docs/MZ_INSTALLER_REPORT.md).
+
+Save as `h.mz`:
+
+```mozhi
+fn add(a, b) {
+    return a + b
+}
+let value = 40
+value += 2
+const message = "hello world"
+echo(message)
+echo(add(value, 0))
+```
+
+Expected output: `hello world`, then `42` on the next line.
+
+```sh
+mz run h.mz
+mz build h.mz                       # creates h.mzx, NOT a Linux executable
+mz run h.mzx                        # correct way to run the artifact
+mz build h.mz --standalone -o h      # host Linux executable with embedded lazy JIT
+./h
+```
+
+Do not run `./h.mzx` or try to fix it with `chmod +x`. MZX and standalone are
+different formats; standalone is **not AOT**. Use `let` for mutable variables,
+`const` for constants and `=` / `+=` for updates. Functions take and return
+numbers, with explicit `return`; output calls take one argument. String default
+arguments, concatenation, imports and web APIs shown in the **3.10 examples
+below** are not supported by the 3.11 scalar profile.
+
+Read the [native manual](docs/native311/index.md):
+[build](docs/native311/build.md), [run](docs/native311/run.md),
+[language](docs/native311/language.md), [variables](docs/native311/variables.md),
+[functions](docs/native311/functions.md) and [examples](docs/native311/examples.md).
+The same topics are available as `mz help build`, `mz help variables`, etc.
+Markdown changes appear in embedded offline help only after rebuilding Mozhi.
+
+## npm 3.10 quick start (full-language CLI)
 
 Install the published CLI with **Node.js 22+**:
 

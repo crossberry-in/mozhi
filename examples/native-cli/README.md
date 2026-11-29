@@ -1,5 +1,14 @@
 # Native CLI + importable source
 
+> **3.10 example:** this project's package sections, `mode = "native"` and
+> multi-argument `echo` belong to the 3.10 CLI; do not use this directory unchanged
+> with the experimental 3.11 scalar CLI. Follow its
+> [getting-started example](../../docs/native311/getting-started.md) instead:
+> `mz run h.mz`, `mz build h.mz`, `mz run h.mzx`, or
+> `mz build h.mz --standalone -o h` then `./h`.
+> See [functions](../../docs/native311/functions.md) and
+> [variables](../../docs/native311/variables.md) for supported syntax.
+
 Install Mozhi 3.10.0+ and a host C compiler (`cc`, or an executable path
 in `CC`). The Linux npm CLI already contains the internal compiler; no
 separate Mozhi command or Rust installation is needed.

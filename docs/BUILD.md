@@ -1,5 +1,32 @@
 # Project builds and native releases
 
+## Mozhi 3.11.0 native: MZX versus executable
+
+```sh
+mz run h.mz
+mz build h.mz                      # h.mzx: typed MIR artifact
+mz run h.mzx                       # execute through Mozhi
+mz build h.mz --standalone -o h     # host ELF executable
+./h
+```
+
+`./h.mzx` is not supported; `chmod +x` does not convert its format. Without `-o`,
+standalone output is `h.native`. Standalone embeds the program/runtime with lazy
+JIT, not AOT. No source, installed Mozhi, Node or host compiler is needed to run
+it, but matching Linux/system libraries and permission for JIT are required.
+
+The native 3.11 project subset uses `[build] mode = "mzx"` or `"standalone"`,
+`output = "dist/hello.mzx"` (or `"dist/hello"`) and `opt_level = 0` or `1`.
+With no path, build/run/check use the project entry or `main.mz`; an explicit
+path bypasses config. Do not copy 3.10 `--mode native` / `--release` flags into
+3.11 commands. Read the [native build manual](native311/build.md) and
+[language/function/variable guide](native311/language.md).
+
+## Mozhi 3.10.0 project builds (compatibility CLI)
+
+**The remainder of this page documents 3.10 unless explicitly labeled 3.11.**
+
+
 Mozhi 3.10.0 is published on npm with one public CLI (`mozhi`, alias `mz`).
 The Linux x64/ARM64 npm binaries include the internal compiler. A host C
 compiler and development libraries are still required for native builds;
