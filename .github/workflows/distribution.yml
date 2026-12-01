@@ -7,6 +7,10 @@ on:
       - '.github/workflows/distribution.yml'
   workflow_dispatch:
     inputs:
+      verify_installer:
+        description: 'Read-only check that /install.sh matches this checkout exactly'
+        type: boolean
+        default: false
       release_312:
         description: 'Upload, review and publish experimental 3.12.0 (explicit authorization)'
         type: boolean
@@ -38,12 +42,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Install Node dependencies and shell prerequisites
+      - name: Install Node test dependencies (installer needs no JSON runtime)
         working-directory: site
         run: |
           npm ci
-          sudo apt-get update -qq
-          sudo apt-get install -y jq
       - name: Actual SDK contract and native shell installer (not a live NxDB claim)
         working-directory: site
         env:
@@ -110,3 +112,31 @@ jobs:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
           RELEASE_ARCH: ${{ matrix.target }}
         run: node site/agent/verify-live-312.mjs "$RELEASE_ORIGIN" "$RELEASE_ARCH"
+  live-installer:
+    name: Deployed jq-free install.sh delivery
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_installer
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Compare complete served shell bytes to the tested source (no install/API writes)
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFile} from 'node:fs/promises';
+          import {createHash} from 'node:crypto';
+          const origin = process.env.RELEASE_ORIGIN;
+          assert.ok(['https://cbmz.netlify.app','https://deploy-preview-13--cbmz.netlify.app'].includes(origin));
+          const response = await fetch(new URL('/install.sh?verify=jq-free', origin), {redirect:'error',signal:AbortSignal.timeout(30000)});
+          assert.equal(response.status, 200);
+          const served = Buffer.from(await response.arrayBuffer());
+          const expected = await readFile('site/public/install.sh');
+          assert.deepEqual(served, expected);
+          console.log(JSON.stringify({origin,path:'/install.sh',bytes:served.length,sha256:createHash('sha256').update(served).digest('hex'),result:'exact_tested_source_delivered'}));
+          JS

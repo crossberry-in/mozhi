@@ -69,9 +69,9 @@ export function ReleaseDistribution() {
         This downloads the one official shell installer. Review it before piping
         it to your shell. It never downloads another script, verifies the
         selected native binary before execution, and refuses to replace
-        unrelated or legacy commands. Prerequisites include curl, jq, GNU
-        coreutils, flock and GNU libc 2.34+. No published latest release means
-        installation stops without changing Mozhi.
+        unrelated or legacy commands. Prerequisites include curl, GNU coreutils,
+        flock and GNU libc 2.34+. No published latest release means installation
+        stops without changing Mozhi.
       </p>
       {releases.map((release) => (
         <article className="release-card" key={release.version}>

@@ -3,12 +3,229 @@
 # Downloads data and a SHA256-verified native executable, never another script.
 set -eu
 umask 077
+LC_ALL=C; export LC_ALL
 BASE=https://cbmz.netlify.app
 OWNER=mozhi-official-distribution-v1
 fail() { printf '%s\n' "Mozhi: $*" >&2; exit 1; }
-for cmd in curl jq sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
+for cmd in curl sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
 [ "$(uname -s)" = Linux ] || fail 'Only Linux is supported.'
 case "$(uname -m)" in x86_64|amd64) ARCH=linux-x86_64; MACHINE=3e00 ;; aarch64|arm64) ARCH=linux-aarch64; MACHINE=b700 ;; *) fail 'Only ARM64 and x86_64 are supported.' ;; esac
+# Strict bounded JSON decoder. No eval, source, regex extraction of JSON,
+# downloaded helpers, or external language runtime. od/tr are existing prerequisites.
+json_parse() {
+ case "$1" in metadata) json_limit=98304 ;; receipt|journal) json_limit=4096 ;; *) fail 'Unknown JSON schema.' ;; esac
+ [ "$(stat -c %s "$2")" -le "$json_limit" ] || fail 'Oversized JSON document.'
+ od -An -v -tu1 "$2" | tr -s ' \n' '\n' | json_document "$1" "$ARCH" "${3:-}"
+}
+json_bad() { fail 'Invalid JSON or installer metadata schema.'; }
+json_next() {
+ while IFS= read -r J_BYTE; do [ -z "$J_BYTE" ] || return 0; done
+ J_BYTE=EOF
+}
+json_space() { while :; do case "$J_BYTE" in 9|10|13|32) json_next ;; *) return ;; esac; done; }
+json_octet() {
+ [ "$1" -ne 0 ] || json_bad
+ J_ENCODED="${J_ENCODED}\0$(( $1 / 64 ))$(( $1 / 8 % 8 ))$(( $1 % 8 ))"
+}
+json_hex4() {
+ J_U=0
+ for J_I in 1 2 3 4; do
+  json_next
+  case "$J_BYTE" in
+   4[89]|5[0-7]) J_H=$((J_BYTE - 48)) ;;
+   6[5-9]|70) J_H=$((J_BYTE - 55)) ;;
+   9[7-9]|10[0-2]) J_H=$((J_BYTE - 87)) ;;
+   *) json_bad ;;
+  esac
+  J_U=$((J_U * 16 + J_H))
+ done
+}
+json_codepoint() {
+ if [ "$1" -lt 128 ]; then json_octet "$1"
+ elif [ "$1" -lt 2048 ]; then json_octet "$((192 + $1 / 64))"; json_octet "$((128 + $1 % 64))"
+ elif [ "$1" -lt 65536 ]; then json_octet "$((224 + $1 / 4096))"; json_octet "$((128 + $1 / 64 % 64))"; json_octet "$((128 + $1 % 64))"
+ else json_octet "$((240 + $1 / 262144))"; json_octet "$((128 + $1 / 4096 % 64))"; json_octet "$((128 + $1 / 64 % 64))"; json_octet "$((128 + $1 % 64))"; fi
+}
+json_utf8() {
+ J_MIN=128 J_MAX=191
+ case "$J_BYTE" in
+  19[4-9]|20[0-9]|21[0-9]|22[0-3]) J_LEFT=1 ;;
+  224) J_LEFT=2 J_MIN=160 ;;
+  22[5-9]|23[0-6]|238|239) J_LEFT=2 ;;
+  237) J_LEFT=2 J_MAX=159 ;;
+  240) J_LEFT=3 J_MIN=144 ;;
+  24[1-3]) J_LEFT=3 ;;
+  244) J_LEFT=3 J_MAX=143 ;;
+  *) json_bad ;;
+ esac
+ json_octet "$J_BYTE"; json_next
+ while [ "$J_LEFT" -gt 0 ]; do
+  [ "$J_BYTE" != EOF ] && [ "$J_BYTE" -ge "$J_MIN" ] && [ "$J_BYTE" -le "$J_MAX" ] || json_bad
+  json_octet "$J_BYTE"; json_next
+  J_LEFT=$((J_LEFT - 1)); J_MIN=128 J_MAX=191
+ done
+}
+json_string() {
+ [ "$J_BYTE" = 34 ] || json_bad
+ J_ENCODED=
+ json_next
+ while [ "$J_BYTE" != 34 ]; do
+  case "$J_BYTE" in
+   EOF|[0-9]|[12][0-9]|3[01]) json_bad ;;
+   92)
+    json_next
+    case "$J_BYTE" in
+     34|47|92) json_octet "$J_BYTE"; json_next ;;
+     98) json_octet 8; json_next ;; 102) json_octet 12; json_next ;;
+     110) json_octet 10; json_next ;; 114) json_octet 13; json_next ;; 116) json_octet 9; json_next ;;
+     117)
+      json_hex4; J_CP=$J_U; json_next
+      if [ "$J_CP" -ge 55296 ] && [ "$J_CP" -le 56319 ]; then
+       [ "$J_BYTE" = 92 ] || json_bad; json_next; [ "$J_BYTE" = 117 ] || json_bad
+       json_hex4; [ "$J_U" -ge 56320 ] && [ "$J_U" -le 57343 ] || json_bad
+       J_CP=$((65536 + (J_CP - 55296) * 1024 + J_U - 56320)); json_next
+      elif [ "$J_CP" -ge 56320 ] && [ "$J_CP" -le 57343 ]; then json_bad; fi
+      json_codepoint "$J_CP" ;;
+     *) json_bad ;;
+    esac ;;
+   *)
+    if [ "$J_BYTE" -lt 128 ]; then json_octet "$J_BYTE"; json_next; else json_utf8; fi ;;
+  esac
+ done
+ # The sentinel retains trailing newlines in decoded license strings.
+ J_TEXT=$(printf '%b.' "$J_ENCODED"); J_TEXT=${J_TEXT%.}
+ json_next
+}
+json_match() {
+ case "$1" in *'
+'*|*"$(printf '\r')"*) json_bad ;; esac
+ printf '%s\n' "$1" | grep -Eq "$2" || json_bad; }
+json_version() { json_match "$1" '^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'; }
+json_hash() { json_match "$1" '^[a-f0-9]{64}$'; }
+json_size() { json_match "$1" '^[1-9][0-9]{1,7}$'; [ "$1" -ge 64 ] && [ "$1" -le 16777216 ] || json_bad; }
+json_accept() {
+ case "$J_KIND:$1:$2" in
+  metadata:root:object|metadata:root/files:object|metadata:root/runtime:object|receipt:root:object|journal:root:object) ;;
+  metadata:root/files/linux-aarch64:object|metadata:root/files/linux-x86_64:object) J_A=${1##*/}; M_FILES="$M_FILES$J_A|" ;;
+  metadata:root/version:string|receipt:root/version:string) json_version "$3"; M_VERSION=$3 ;;
+  metadata:root/status:string) [ "$3" = published ] || json_bad ;;
+  metadata:root/license_notices:string) [ -n "$3" ] || json_bad; [ "${#3}" -le 98304 ] || json_bad; printf '%s\n' "$3" > "$J_LICENSE" ;;
+  metadata:root/channel:string) case "$3" in stable|experimental) ;; *) json_bad ;; esac ;;
+  metadata:root/release_notes:string) [ "${#3}" -le 98304 ] || json_bad ;;
+  metadata:root/release_date:string) json_match "$3" '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' ;;
+  metadata:root/publication_timestamp:string) json_match "$3" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$' ;;
+  metadata:root/publication_timestamp:null) ;;
+  metadata:root/architectures:array) M_HAS_ARCHES=1 ;;
+  metadata:root/filenames:array) M_HAS_NAMES=1 ;;
+  metadata:root/architectures/element:string|receipt:root/architecture:string)
+   case "$3" in linux-aarch64|linux-x86_64) ;; *) json_bad ;; esac
+   if [ "$J_KIND" = receipt ]; then [ "$3" = "$J_ARCH" ] || json_bad
+   else case "$M_ARCHES" in *"|$3|"*) json_bad ;; esac; M_ARCHES="$M_ARCHES$3|"; fi ;;
+  metadata:root/filenames/element:string)
+   case "$3" in linux-aarch64.bin|linux-x86_64.bin) ;; *) json_bad ;; esac
+   J_A=${3%.bin}; case "$M_NAMES" in *"|$J_A|"*) json_bad ;; esac; M_NAMES="$M_NAMES$J_A|" ;;
+  metadata:root/files/*/filename:string)
+   J_A=${1#root/files/}; J_A=${J_A%%/*}; [ "$3" = "$J_A.bin" ] || json_bad ;;
+  metadata:root/files/*/url:string)
+   J_A=${1#root/files/}; J_A=${J_A%%/*}
+   json_match "$3" "^/(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})/$J_A\\.bin$"
+   M_URLS="$M_URLS $3" ;;
+  metadata:root/files/*/sha256:string|receipt:root/sha256:string)
+   json_hash "$3"
+   if [ "$J_KIND" = receipt ] || [ "$1" = "root/files/$J_ARCH/sha256" ]; then M_SHA=$3; fi ;;
+  metadata:root/files/*/size:number|receipt:root/size:number)
+   json_size "$3"
+   if [ "$J_KIND" = receipt ] || [ "$1" = "root/files/$J_ARCH/size" ]; then M_SIZE=$3; fi ;;
+  metadata:root/runtime/smoke_mode:string) case "$3" in run|file) M_MODE=$3 ;; *) json_bad ;; esac ;;
+  metadata:root/runtime/glibc_min:string) [ "$3" = 2.34 ] || json_bad; M_GLIBC=$3 ;;
+  receipt:root/metadata_sha256:string) json_hash "$3"; M_META=$3 ;;
+  receipt:root/license_sha256:string) json_hash "$3"; M_LEGAL=$3 ;;
+  journal:root/old:string) [ -z "$3" ] || valid_gen "$3" || json_bad; M_OLD=$3 ;;
+  journal:root/new:string) valid_gen "$3" || json_bad; M_NEW=$3 ;;
+  journal:root/had_bin:number) case "$3" in 0|1) M_HAD=$3 ;; *) json_bad ;; esac ;;
+  *) json_bad ;;
+ esac
+}
+json_required() { case "$1" in *"|$2|"*) ;; *) json_bad ;; esac; }
+json_object_end() {
+ case "$J_KIND:$1" in
+  metadata:root) for J_R in version status license_notices files runtime; do json_required "$2" "$J_R"; done ;;
+  metadata:root/files) json_required "$2" "$J_ARCH" ;;
+  metadata:root/files/*) for J_R in filename url sha256 size; do json_required "$2" "$J_R"; done ;;
+  metadata:root/runtime) json_required "$2" smoke_mode; json_required "$2" glibc_min ;;
+  receipt:root) for J_R in version architecture sha256 size metadata_sha256 license_sha256; do json_required "$2" "$J_R"; done ;;
+  journal:root) for J_R in old new had_bin; do json_required "$2" "$J_R"; done ;;
+ esac
+}
+json_object() {
+ json_accept "$2" object ''
+ set -- "$1" "$2" '|'
+ json_next; json_space
+ if [ "$J_BYTE" != 125 ]; then
+  while :; do
+   json_string
+   case "$J_TEXT" in ''|*[!a-zA-Z0-9_-]*) json_bad ;; esac
+   case "$3" in *"|$J_TEXT|"*) json_bad ;; esac
+   set -- "$1" "$2" "$3$J_TEXT|" "$J_TEXT"
+   json_space; [ "$J_BYTE" = 58 ] || json_bad; json_next
+   json_value "$(( $1 + 1 ))" "$2/$4"
+   json_space
+   case "$J_BYTE" in 125) break ;; 44) json_next; json_space ;; *) json_bad ;; esac
+  done
+ fi
+ json_object_end "$2" "$3"
+ json_next
+}
+json_array() {
+ json_accept "$2" array ''
+ set -- "$1" "$2" 0
+ json_next; json_space
+ if [ "$J_BYTE" != 93 ]; then
+  while :; do
+   [ "$3" -lt 2 ] || json_bad
+   json_value "$(( $1 + 1 ))" "$2/element"
+   set -- "$1" "$2" "$(( $3 + 1 ))"
+   json_space; case "$J_BYTE" in 93) break ;; 44) json_next; json_space ;; *) json_bad ;; esac
+  done
+ fi
+ json_next
+}
+json_value() {
+ [ "$1" -le 8 ] || json_bad
+ json_space
+ case "$J_BYTE" in
+  123) json_object "$1" "$2" ;;
+  91) json_array "$1" "$2" ;;
+  34) json_string; json_accept "$2" string "$J_TEXT" ;;
+  110) for J_EXPECT in 110 117 108 108; do [ "$J_BYTE" = "$J_EXPECT" ] || json_bad; json_next; done; json_accept "$2" null '' ;;
+  45|4[89]|5[0-7])
+   J_ENCODED=
+   while :; do case "$J_BYTE" in 43|45|46|4[89]|5[0-7]|69|101) json_octet "$J_BYTE"; json_next ;; *) break ;; esac; done
+   J_TEXT=$(printf '%b' "$J_ENCODED")
+   json_match "$J_TEXT" '^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$'
+   json_accept "$2" number "$J_TEXT" ;;
+  *) json_bad ;;
+ esac
+}
+json_document() (
+ J_KIND=$1 J_ARCH=$2 J_LICENSE=$3
+ M_VERSION= M_SHA= M_SIZE= M_MODE= M_GLIBC= M_URLS= M_META= M_LEGAL= M_OLD= M_NEW= M_HAD=
+ M_FILES='|' M_ARCHES='|' M_NAMES='|' M_HAS_ARCHES=0 M_HAS_NAMES=0
+ json_next; json_value 0 root; json_space; [ "$J_BYTE" = EOF ] || json_bad
+ case "$J_KIND" in
+  metadata)
+   for J_A in linux-aarch64 linux-x86_64; do
+    J_PRESENT=0; case "$M_FILES" in *"|$J_A|"*) J_PRESENT=1 ;; esac
+    if [ "$M_HAS_ARCHES" = 1 ]; then J_LISTED=0; case "$M_ARCHES" in *"|$J_A|"*) J_LISTED=1 ;; esac; [ "$J_PRESENT" = "$J_LISTED" ] || json_bad; fi
+    if [ "$M_HAS_NAMES" = 1 ]; then J_LISTED=0; case "$M_NAMES" in *"|$J_A|"*) J_LISTED=1 ;; esac; [ "$J_PRESENT" = "$J_LISTED" ] || json_bad; fi
+   done
+   for J_URL in $M_URLS; do [ "$J_URL" = "/$M_VERSION/${J_URL##*/}" ] || json_bad; done
+   printf '%s %s %s %s %s\n' "$M_VERSION" "$M_SHA" "$M_SIZE" "$M_MODE" "$M_GLIBC" ;;
+  receipt) printf '%s %s %s %s %s\n' "$M_SHA" "$M_META" "$M_LEGAL" "$M_VERSION" "$M_SIZE" ;;
+  journal) printf '%s %s %s\n' "${M_OLD:--}" "$M_NEW" "$M_HAD" ;;
+ esac
+)
+
 case "${HOME:-}" in /*) ;; *) fail 'HOME must be an absolute user directory.' ;; esac
 [ "$HOME" != / ] || fail 'HOME cannot be /.'
 [ "$(printf '%s' "$HOME" | tr -d '\r\n')" = "$HOME" ] || fail 'Invalid HOME.'
@@ -41,10 +258,13 @@ check_receipt() {
  private_path "$STORE/$generation"
  for name in mz receipt.json metadata.json LICENSE; do regular "$STORE/$generation/$name"; done
  [ "$(find "$STORE/$generation" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = 4 ] || fail 'Unknown files in candidate; nothing deleted.'
- hash=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' "$STORE/$generation/receipt.json")
+ parsed=$(json_parse receipt "$STORE/$generation/receipt.json") || fail 'Invalid installation receipt.'
+ read -r hash meta_hash legal_hash receipt_version receipt_size <<EOF_RECEIPT
+$parsed
+EOF_RECEIPT
+ case "$generation" in "releases/$receipt_version."????????) ;; *) fail 'Receipt version/path mismatch.' ;; esac
+ [ "$(stat -c %s "$STORE/$generation/mz")" = "$receipt_size" ] || fail 'Installed binary size mismatch.'
  printf '%s  %s\n' "$hash" "$STORE/$generation/mz" | sha256sum -c - >/dev/null || fail 'Installed binary integrity mismatch.'
- meta_hash=$(jq -er '.metadata_sha256 | select(test("^[a-f0-9]{64}$"))' "$STORE/$generation/receipt.json")
- legal_hash=$(jq -er '.license_sha256 | select(test("^[a-f0-9]{64}$"))' "$STORE/$generation/receipt.json")
  printf '%s  %s\n%s  %s\n' "$meta_hash" "$STORE/$generation/metadata.json" "$legal_hash" "$STORE/$generation/LICENSE" | sha256sum -c - >/dev/null || fail 'Modified release metadata or notices; nothing removed.'
 }
 atomic_link() { destination=$1; raw=$2; dir=${destination%/*}; scratch=$(mktemp -d "$dir/.mozhi-link.XXXXXXXX"); ln -s "$raw" "$scratch/link"; mv -Tf "$scratch/link" "$destination"; rmdir "$scratch"; }
@@ -52,7 +272,11 @@ recover_transaction() {
  [ -e "$STORE/.transaction.json" ] || return 0
  regular "$STORE/.transaction.json"
  [ "$(stat -c %s "$STORE/.transaction.json")" -le 4096 ] || fail 'Oversized recovery journal.'
- old=$(jq -er '.old | strings' "$STORE/.transaction.json"); new=$(jq -er '.new | strings' "$STORE/.transaction.json"); had_bin=$(jq -er '.had_bin | numbers' "$STORE/.transaction.json")
+ parsed=$(json_parse journal "$STORE/.transaction.json") || fail 'Invalid recovery journal.'
+ read -r old new had_bin <<EOF_JOURNAL
+$parsed
+EOF_JOURNAL
+ [ "$old" != - ] || old=
  [ -z "$old" ] || valid_gen "$old" || fail 'Invalid recovery generation.'
  valid_gen "$new" && [ "$new" != "$old" ] || fail 'Invalid recovery candidate.'
  case "$had_bin" in 0|1) ;; *) fail 'Invalid recovery bin state.' ;; esac
@@ -90,12 +314,10 @@ mkdir -p "$HOME/.local/share"
 TEMP=$(mktemp -d "$HOME/.local/share/.mozhi-preflight.XXXXXXXX")
 get() { curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$3" "$BASE$1" -o "$2"; }
 get /api/releases/latest "$TEMP/metadata.json" 98304
-VERSION=$(jq -er '.version | select(test("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$"))' "$TEMP/metadata.json")
-jq -e --arg arch "$ARCH" '.status=="published" and (.files[$arch].filename==($arch+".bin")) and (.files[$arch].url==("/"+.version+"/"+$arch+".bin")) and (.license_notices|type=="string" and length>0)' "$TEMP/metadata.json" >/dev/null || fail 'Invalid release metadata.'
-SHA=$(jq -er --arg arch "$ARCH" '.files[$arch].sha256 | select(test("^[a-f0-9]{64}$"))' "$TEMP/metadata.json")
-SIZE=$(jq -er --arg arch "$ARCH" '.files[$arch].size | select(type=="number" and floor==. and .>=64 and .<=16777216)' "$TEMP/metadata.json")
-MODE=$(jq -er '.runtime.smoke_mode | select(.=="run" or .=="file")' "$TEMP/metadata.json")
-GLIBC_MIN=$(jq -er '.runtime.glibc_min | select(.=="2.34")' "$TEMP/metadata.json")
+parsed=$(json_parse metadata "$TEMP/metadata.json" "$TEMP/LICENSE") || fail 'Invalid release metadata.'
+read -r VERSION SHA SIZE MODE GLIBC_MIN <<EOF_METADATA
+$parsed
+EOF_METADATA
 GLIBC=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
 [ -n "$GLIBC" ] && [ "$(printf '%s\n%s\n' "$GLIBC_MIN" "$GLIBC" | sort -V | head -n 1)" = "$GLIBC_MIN" ] || fail 'GNU libc 2.34 or newer is required.'
 get "/$VERSION/$ARCH.bin" "$TEMP/mz" 16777216
@@ -134,17 +356,19 @@ if [ -L "$LINK" ]; then HAD_BIN=1; [ -n "$OLD" ] || fail 'Orphaned managed link.
 mkdir -p "$STORE/releases"; private_path "$STORE/releases"
 STAGE=$(mktemp -d "$STORE/releases/$VERSION.XXXXXXXX")
 cp "$TEMP/mz" "$STAGE/mz"; cp "$TEMP/metadata.json" "$STAGE/metadata.json"
-jq -r '.license_notices' "$TEMP/metadata.json" > "$STAGE/LICENSE"
-jq --arg arch "$ARCH" '{version,architecture:$arch,sha256:.files[$arch].sha256,size:.files[$arch].size}' "$TEMP/metadata.json" > "$STAGE/receipt.json"
+cp "$TEMP/LICENSE" "$STAGE/LICENSE"
 META_SHA=$(sha256sum "$STAGE/metadata.json" | cut -d ' ' -f 1)
 LEGAL_SHA=$(sha256sum "$STAGE/LICENSE" | cut -d ' ' -f 1)
-jq --arg m "$META_SHA" --arg l "$LEGAL_SHA" '. + {metadata_sha256:$m,license_sha256:$l}' "$STAGE/receipt.json" > "$TEMP/receipt.next"
-cp "$TEMP/receipt.next" "$STAGE/receipt.json"
+# Every interpolated field has been restricted to safe ASCII by the schema.
+printf '{"version":"%s","architecture":"%s","sha256":"%s","size":%s,"metadata_sha256":"%s","license_sha256":"%s"}\n' "$VERSION" "$ARCH" "$SHA" "$SIZE" "$META_SHA" "$LEGAL_SHA" > "$STAGE/receipt.json"
 printf '%s  %s\n' "$SHA" "$STAGE/mz" | sha256sum -c - >/dev/null || fail 'Installed candidate SHA256 mismatch.'
 verify_runtime "$STAGE/mz"
 NEW=releases/${STAGE##*/}
+check_receipt "$NEW"
 JOURNAL_TMP=$(mktemp "$STORE/.journal.XXXXXXXX")
-jq -n --arg old "$OLD" --arg new "$NEW" --argjson had_bin "$HAD_BIN" '{old:$old,new:$new,had_bin:$had_bin}' > "$JOURNAL_TMP"
+[ -z "$OLD" ] || valid_gen "$OLD" || fail 'Invalid previous generation.'
+valid_gen "$NEW" || fail 'Invalid candidate generation.'
+printf '{"old":"%s","new":"%s","had_bin":%s}\n' "$OLD" "$NEW" "$HAD_BIN" > "$JOURNAL_TMP"
 mv -Tf "$JOURNAL_TMP" "$STORE/.transaction.json"
 owned_link
 atomic_link "$STORE/current" "$NEW"
