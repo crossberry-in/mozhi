@@ -1,4 +1,4 @@
-// Deliberate 3.12.0 release operation; invoked only by an explicit dispatch.
+// Workspace/terminal release operation; requires explicit --publish approval.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
