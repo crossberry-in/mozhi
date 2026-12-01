@@ -26,6 +26,10 @@
 #ifndef MZ_PKG_H
 #define MZ_PKG_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     char* name;     /* manifest name (malloc'd or NULL) */
     char* version;  /* manifest version (malloc'd or NULL) */
@@ -50,5 +54,9 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out);
  * package root. Callers save the previous value and restore it. */
 const char* mz_pkg_current_dir(void);
 void mz_pkg_set_current_dir(const char* dir);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MZ_PKG_H */

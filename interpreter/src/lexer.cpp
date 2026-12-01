@@ -18,7 +18,7 @@ void lexer_set_diagnostics(Lexer* lexer, MZDiagnostics* diag) {
 }
 
 Lexer* lexer_new(const char* source) {
-    Lexer* lexer = malloc(sizeof(Lexer));
+    Lexer* lexer = static_cast<Lexer*>(malloc(sizeof(Lexer)));
     lexer->source = source;
     lexer->length = strlen(source);
     lexer->position = 0;
@@ -149,7 +149,7 @@ static Token* lexer_read_string(Lexer* lexer) {
     lexer_read_char(lexer); /* skip opening " */
     
     /* Build string with escape sequence processing */
-    char* buf = malloc(256);
+    char* buf = static_cast<char*>(malloc(256));
     int buf_len = 0;
     int buf_cap = 256;
     
@@ -182,7 +182,7 @@ static Token* lexer_read_string(Lexer* lexer) {
             }
             if (buf_len + 1 >= buf_cap) {
                 buf_cap *= 2;
-                buf = realloc(buf, buf_cap);
+                buf = static_cast<char*>(realloc(buf, buf_cap));
             }
             buf[buf_len++] = escape_char;
             lexer_read_char(lexer); /* skip backslash */
@@ -190,7 +190,7 @@ static Token* lexer_read_string(Lexer* lexer) {
         } else {
             if (buf_len + 1 >= buf_cap) {
                 buf_cap *= 2;
-                buf = realloc(buf, buf_cap);
+                buf = static_cast<char*>(realloc(buf, buf_cap));
             }
             buf[buf_len++] = lexer->ch;
             lexer_read_char(lexer);
@@ -233,7 +233,7 @@ static Token* lexer_read_number(Lexer* lexer) {
         lexer_read_char(lexer);
     }
     int len = lexer->position - start;
-    char* str = malloc(len + 1);
+    char* str = static_cast<char*>(malloc(len + 1));
     memcpy(str, lexer->source + start, len);
     str[len] = 0;
     Token* tok = token_create(is_float ? TOKEN_FLOAT : TOKEN_INT, str, line, col);
@@ -249,7 +249,7 @@ static Token* lexer_read_identifier(Lexer* lexer) {
         lexer_read_char(lexer);
     }
     int len = lexer->position - start;
-    char* str = malloc(len + 1);
+    char* str = static_cast<char*>(malloc(len + 1));
     memcpy(str, lexer->source + start, len);
     str[len] = 0;
     MZTokenType type = lookup_keyword(str);

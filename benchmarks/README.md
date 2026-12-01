@@ -23,7 +23,7 @@ python3 benchmarks/build_pair.py --baseline-ref 332619a \
 ```
 
 This copies source into a temporary build directory and replaces **only**
-`interpreter/src/object.c` and `mozhi-fast/src/vm.rs` in the before build with the
+`interpreter/src/object.cpp` and `mozhi-fast/src/vm.rs` in the before build with the
 specified Git version. It never checks out, resets, or overwrites your worktree.
 Both binaries otherwise use the same current source. Build times, flags, logs,
 and executable hashes are recorded in `build.json`. If other runtime changes
@@ -195,3 +195,7 @@ Engine workers, validates output/fuel, randomizes sample order and refuses to
 overwrite evidence. Raw samples are retained under
 `benchmarks/results/native311-bool-truthiness/`. ARM code-generation tests pass,
 but there is no ARM hardware timing for this change.
+
+After the C++ migration, `build_pair.py` requires a baseline containing
+`object.cpp`. Use the script from the historical revision to reproduce old C
+baselines; committed historical `.c` result fixtures are retained unchanged.

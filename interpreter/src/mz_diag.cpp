@@ -1,5 +1,5 @@
 /*
- * mz_diag.c — Central diagnostics engine (see include/mz_diag.h).
+ * mz_diag.cpp — Central diagnostics engine (see include/mz_diag.h).
  *
  * Single source of truth for error codes: the MZ_CODE_REGISTRY table
  * below. The documentation site (mozhi-doc) is generated from this
@@ -8,7 +8,9 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #ifndef _DEFAULT_SOURCE
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #endif
 #include "mz_diag.h"
 
@@ -177,7 +179,7 @@ void mz_diag_set_output_mode(MZDiagnostics* d, int json_mode, int force_color, i
 static void diag_grow(MZDiagnostics* d) {
     if (d->count < d->cap) return;
     d->cap = d->cap ? d->cap * 2 : 16;
-    d->items = realloc(d->items, sizeof(MZDiagnostic) * (size_t)d->cap);
+    d->items = static_cast<MZDiagnostic*>(realloc(d->items, sizeof(MZDiagnostic) * (size_t)d->cap));
 }
 
 static void diag_vreason(MZDiagnostic* dst, const char* fmt, va_list ap) {

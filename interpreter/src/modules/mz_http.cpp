@@ -1,5 +1,5 @@
 /*
- * mz_http.c — native `web` (server) and `http` (client) modules.
+ * mz_http.cpp — native `web` (server) and `http` (client) modules.
  *
  * import web
  * let app = web.create()
@@ -33,7 +33,9 @@
  *  - Responses are HTTP/1.1 with Connection: close (no keep-alive yet).
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #include "mz_modules.h"
 #include "mz_version.h"
 #include <stdio.h>
@@ -179,7 +181,7 @@ static void res_set_header(ResponseState* res, const char* k, const char* v) {
 
 static void res_append(ResponseState* res, const char* s) {
     size_t n = strlen(s);
-    res->body = realloc(res->body, res->body_len + n + 1);
+    res->body = static_cast<char*>(realloc(res->body, res->body_len + n + 1));
     memcpy(res->body + res->body_len, s, n);
     res->body_len += n;
     res->body[res->body_len] = 0;
@@ -246,7 +248,7 @@ static int recv_line(int fd, char* buf, size_t bufsize, size_t* consumed,
         long long left_ms = ((long long)deadline->tv_sec - (long long)now.tv_sec) * 1000LL
                           + ((long long)deadline->tv_nsec - (long long)now.tv_nsec) / 1000000LL;
         if (left_ms <= 0) return 0;
-        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        struct pollfd pfd = { fd, POLLIN, 0 };
         int ready = poll(&pfd, 1, left_ms > INT_MAX ? INT_MAX : (int)left_ms);
         if (ready <= 0 || !(pfd.revents & (POLLIN | POLLHUP))) return 0;
 
@@ -318,8 +320,8 @@ static void parse_query_params(HttpRequestState* req, KV* out, int* out_count, i
     char* save = NULL;
     for (char* pair = strtok_r(qs, "&", &save); pair; pair = strtok_r(NULL, "&", &save)) {
         char* eq = strchr(pair, '=');
-        char* key;
-        char* val;
+        const char* key;
+        const char* val;
         if (eq) { *eq = 0; key = pair; val = eq + 1; }
         else { key = pair; val = ""; }
         char* dk = mz_url_decode(key, 1);
@@ -434,8 +436,8 @@ static void default_server_error(ConnCtx* conn);
 
 /* ================== native req/res objects ================== */
 
-static const NativeDef g_req_def;
-static const NativeDef g_res_def;
+namespace { extern const NativeDef g_req_def; }
+namespace { extern const NativeDef g_res_def; }
 
 static HttpRequestState* req_self(Object* args) {
     if (mz_argc(args) < 1) return NULL;
@@ -558,8 +560,8 @@ static Object* req_form(Object* args) {
     char* save = NULL;
     for (char* pair = strtok_r(body, "&", &save); pair; pair = strtok_r(NULL, "&", &save)) {
         char* eq = strchr(pair, '=');
-        char* key;
-        char* val;
+        const char* key;
+        const char* val;
         if (eq) { *eq = 0; key = pair; val = eq + 1; }
         else { key = pair; val = ""; }
         char* dk = mz_url_decode(key, 1);
@@ -607,12 +609,12 @@ static const NativeMethod g_req_methods[] = {
     { "query_string", req_query_string },
 };
 
-static const NativeDef g_req_def = {
+namespace { const NativeDef g_req_def = {
     "request",
     g_req_methods,
     (int)(sizeof(g_req_methods) / sizeof(g_req_methods[0])),
     NULL,
-};
+}; } // namespace
 
 /* ---- response methods ---- */
 
@@ -817,12 +819,12 @@ static const NativeMethod g_res_methods[] = {
     { "send", res_send },
 };
 
-static const NativeDef g_res_def = {
+namespace { const NativeDef g_res_def = {
     "response",
     g_res_methods,
     (int)(sizeof(g_res_methods) / sizeof(g_res_methods[0])),
     NULL,
-};
+}; } // namespace
 
 /* Views-root side table: response payload == &conn->res, and the ConnCtx
  * is registered with its server while a request is in flight. */
@@ -881,14 +883,14 @@ typedef struct {
     Object* final_handler;      /* route handler at the end of the chain */
 } NextState;
 
-static const NativeDef g_next_def;
+namespace { extern const NativeDef g_next_def; }
 
 /* Call a handler with (req, res) and handle errors (500 path). */
 static void invoke_handler(HttpServer* srv, ConnCtx* conn, Object* handler,
                            Object* req_obj, Object* res_obj) {
     Interpreter* interp = interpreter_current();
     if (!interp) return;
-    Object** args = malloc(sizeof(Object*) * 2);
+    Object** args = static_cast<Object**>(malloc(sizeof(Object*) * 2));
     args[0] = object_clone(req_obj);
     args[1] = object_clone(res_obj);
     Object* h = object_clone(handler);
@@ -899,7 +901,7 @@ static void invoke_handler(HttpServer* srv, ConnCtx* conn, Object* handler,
                 conn->req.method, conn->req.path,
                 result->as.error.message ? result->as.error.message : "?");
         if (srv->error_handler) {
-            Object** eargs = malloc(sizeof(Object*) * 3);
+            Object** eargs = static_cast<Object**>(malloc(sizeof(Object*) * 3));
             eargs[0] = object_clone(req_obj);
             eargs[1] = object_clone(res_obj);
             eargs[2] = object_string_new(result->as.error.message);
@@ -926,10 +928,10 @@ static Object* next_call(Object* args) {
         Interpreter* interp = interpreter_current();
         if (!interp) return mz_errorf("next: no interpreter");
         Object* mw = object_clone(st->srv->middleware[st->index]);
-        Object** call_args = malloc(sizeof(Object*) * 3);
+        Object** call_args = static_cast<Object**>(malloc(sizeof(Object*) * 3));
         call_args[0] = object_clone(st->req_obj);
         call_args[1] = object_clone(st->res_obj);
-        NextState* nst = calloc(1, sizeof(NextState));
+        NextState* nst = static_cast<NextState*>(calloc(1, sizeof(NextState)));
         nst->srv = st->srv;
         nst->conn = st->conn;
         nst->req_obj = st->req_obj;
@@ -954,16 +956,16 @@ static const NativeMethod g_next_methods[] = {
     { "call", next_call },
 };
 
-static const NativeDef g_next_def = {
+namespace { const NativeDef g_next_def = {
     "next",
     g_next_methods,
     1,
     NULL,
-};
+}; } // namespace
 
 /* ================== server methods ================== */
 
-static const NativeDef g_server_def;
+namespace { extern const NativeDef g_server_def; }
 
 static HttpServer* srv_self(Object* args) {
     if (mz_argc(args) < 1) return NULL;
@@ -975,7 +977,7 @@ static HttpServer* srv_self(Object* args) {
 static void srv_add_route(HttpServer* srv, const char* method, const char* pattern, Object* handler) {
     if (srv->route_count >= srv->route_cap) {
         srv->route_cap = srv->route_cap < 8 ? 8 : srv->route_cap * 2;
-        srv->routes = realloc(srv->routes, sizeof(Route) * (size_t)srv->route_cap);
+        srv->routes = static_cast<Route*>(realloc(srv->routes, sizeof(Route) * (size_t)srv->route_cap));
     }
     Route* r = &srv->routes[srv->route_count++];
     snprintf(r->method, sizeof(r->method), "%s", method);
@@ -1015,7 +1017,7 @@ static Object* srv_use(Object* args) {
     }
     if (srv->mw_count >= srv->mw_cap) {
         srv->mw_cap = srv->mw_cap < 4 ? 4 : srv->mw_cap * 2;
-        srv->middleware = realloc(srv->middleware, sizeof(Object*) * (size_t)srv->mw_cap);
+        srv->middleware = static_cast<Object**>(realloc(srv->middleware, sizeof(Object*) * (size_t)srv->mw_cap));
     }
     srv->middleware[srv->mw_count++] = object_clone(handler);
     return args->as.array.elements[0];
@@ -1129,7 +1131,7 @@ static char* build_response(ConnCtx* conn, int omit_body, size_t* out_len) {
 
     size_t head_len = strlen(head);
     size_t total = head_len + (omit_body ? 0 : body_len);
-    char* buf = malloc(total + 1);
+    char* buf = static_cast<char*>(malloc(total + 1));
     memcpy(buf, head, head_len);
     if (!omit_body && body_len > 0) memcpy(buf + head_len, res->body, body_len);
     buf[total] = 0;
@@ -1187,7 +1189,7 @@ static int try_static_file(HttpServer* srv, ConnCtx* conn) {
 
     FILE* f = fopen(resolved, "rb");
     if (!f) return 0;
-    char* buf = malloc((size_t)st.st_size + 1);
+    char* buf = static_cast<char*>(malloc((size_t)st.st_size + 1));
     size_t rd = fread(buf, 1, (size_t)st.st_size, f);
     fclose(f);
 
@@ -1264,10 +1266,10 @@ static void dispatch_request(HttpServer* srv, ConnCtx* conn, Object* req_obj, Ob
     if (chain_len > 0) {
         Interpreter* interp = interpreter_current();
         if (!interp) return;
-        Object** args = malloc(sizeof(Object*) * 3);
+        Object** args = static_cast<Object**>(malloc(sizeof(Object*) * 3));
         args[0] = object_clone(req_obj);
         args[1] = object_clone(res_obj);
-        NextState* nst = calloc(1, sizeof(NextState));
+        NextState* nst = static_cast<NextState*>(calloc(1, sizeof(NextState)));
         nst->srv = srv;
         nst->conn = conn;
         nst->req_obj = req_obj;
@@ -1283,7 +1285,7 @@ static void dispatch_request(HttpServer* srv, ConnCtx* conn, Object* req_obj, Ob
                     conn->req.method, conn->req.path,
                     result->as.error.message ? result->as.error.message : "?");
             if (srv->error_handler) {
-                Object** eargs = malloc(sizeof(Object*) * 3);
+                Object** eargs = static_cast<Object**>(malloc(sizeof(Object*) * 3));
                 eargs[0] = object_clone(req_obj);
                 eargs[1] = object_clone(res_obj);
                 eargs[2] = object_string_new(result->as.error.message);
@@ -1379,7 +1381,7 @@ static void* worker_main(void* raw) {
         return NULL;
     }
     if (content_length > 0) {
-        conn.req.body = malloc((size_t)content_length + 1);
+        conn.req.body = static_cast<char*>(malloc((size_t)content_length + 1));
         size_t got = 0;
         while (got < (size_t)content_length) {
             ssize_t n = recv(fd, conn.req.body + got, (size_t)content_length - got, 0);
@@ -1447,7 +1449,7 @@ static int server_serve(HttpServer* srv) {
         int client = accept(srv->listen_fd, (struct sockaddr*)&peer, &peer_len);
         if (client < 0) continue;
 
-        WorkerArg* warg = malloc(sizeof(WorkerArg));
+        WorkerArg* warg = static_cast<WorkerArg*>(malloc(sizeof(WorkerArg)));
         warg->srv = srv;
         warg->fd = client;
         snprintf(warg->client_ip, sizeof(warg->client_ip), "%s", inet_ntoa(peer.sin_addr));
@@ -1556,17 +1558,17 @@ static const NativeMethod g_server_methods[] = {
     { "error", srv_error },
 };
 
-static const NativeDef g_server_def = {
+namespace { const NativeDef g_server_def = {
     "server",
     g_server_methods,
     (int)(sizeof(g_server_methods) / sizeof(g_server_methods[0])),
     NULL,
-};
+}; } // namespace
 
 /* ================== web module ================== */
 
 static Object* web_create(Object* args) {
-    HttpServer* srv = calloc(1, sizeof(HttpServer));
+    HttpServer* srv = static_cast<HttpServer*>(calloc(1, sizeof(HttpServer)));
     srv->listen_fd = -1;
     snprintf(srv->host, sizeof(srv->host), "127.0.0.1");
     srv->port = 8080;
@@ -1766,7 +1768,7 @@ static int client_read_all(int fd, void* tls, int timeout_sec,
                            char** out, size_t* out_len, char* errbuf, size_t errlen) {
     size_t cap = 65536;
     size_t len = 0;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     time_t deadline = time(NULL) + (timeout_sec > 0 ? timeout_sec : DEFAULT_READ_TIMEOUT);
     while (1) {
         long remaining = (long)(deadline - time(NULL));
@@ -1821,7 +1823,7 @@ static int client_read_all(int fd, void* tls, int timeout_sec,
                 return 0;
             }
             cap = cap * 2;
-            buf = realloc(buf, cap);
+            buf = static_cast<char*>(realloc(buf, cap));
         }
     }
     buf[len] = 0;
@@ -1838,7 +1840,7 @@ static int client_read_all(int fd, void* tls, int timeout_sec,
 /* De-chunk an HTTP body (in place within provided buffer). Returns malloc'd. */
 static char* dechunk(const char* body, size_t* out_len) {
     size_t cap = strlen(body) + 1;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     const char* p = body;
     while (*p) {
@@ -1850,7 +1852,7 @@ static char* dechunk(const char* body, size_t* out_len) {
         if (chunk_len == 0) break;
         if (o + (size_t)chunk_len + 1 > cap) {
             cap = (o + (size_t)chunk_len + 1) * 2;
-            out = realloc(out, cap);
+            out = static_cast<char*>(realloc(out, cap));
         }
         memcpy(out + o, p, (size_t)chunk_len);
         o += (size_t)chunk_len;
@@ -1937,7 +1939,7 @@ static Object* client_do_ex(const char* method, const char* url, const char* bod
 
     /* build request */
     size_t cap = 2048 + (body ? strlen(body) : 0);
-    char* req = malloc(cap);
+    char* req = static_cast<char*>(malloc(cap));
     size_t n = 0;
     n += (size_t)snprintf(req + n, cap - n, "%s %s HTTP/1.1\r\n", method, path);
     n += (size_t)snprintf(req + n, cap - n, "Host: %s\r\n", host);
@@ -2025,7 +2027,7 @@ static Object* client_do_ex(const char* method, const char* url, const char* bod
 
     /* headers map */
     Object* headers = object_map_new();
-    char* head = malloc(head_len + 1);
+    char* head = static_cast<char*>(malloc(head_len + 1));
     memcpy(head, raw, head_len);
     head[head_len] = 0;
     char* save = NULL;
@@ -2049,7 +2051,7 @@ static Object* client_do_ex(const char* method, const char* url, const char* bod
         cr.body_len = dl;
     } else {
         size_t blen = raw_len - (size_t)(body_start - raw);
-        cr.body = malloc(blen + 1);
+        cr.body = static_cast<char*>(malloc(blen + 1));
         memcpy(cr.body, body_start, blen);
         cr.body[blen] = 0;
         cr.body_len = blen;

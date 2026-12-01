@@ -26,6 +26,10 @@
 #ifndef MZ_DIAG_AI_H
 #define MZ_DIAG_AI_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stdio.h>
 #include <stddef.h>
 #include "mz_diag.h"
@@ -82,5 +86,9 @@ MZAiStatus mz_ai_diagnose(const MZAiConfig* cfg, const char* context_json,
  * provider/model names. */
 void mz_ai_render_block(FILE* out, const MZAiConfig* cfg, MZAiStatus st,
                         const char* suggestion, const char* errbuf, int color);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MZ_DIAG_AI_H */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline package resolver tests. Requires only Python and a C compiler, not SQLite."""
+"""Offline package resolver tests. Requires only Python and a C++17 compiler, not SQLite."""
 import ctypes
 import os
 from pathlib import Path
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / 'interpreter/build/mozhi'
+BIN = Path(os.environ.get('MOZHI_BIN', ROOT / 'interpreter/build/mozhi')).resolve()
 
 
 class Info(ctypes.Structure):
@@ -21,10 +21,10 @@ class PackageResolverTests(unittest.TestCase):
     def setUpClass(cls):
         cls.build = tempfile.TemporaryDirectory(prefix='mozhi-resolver-build-')
         lib = Path(cls.build.name) / 'resolver.so'
-        subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-            '-std=c11', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+        subprocess.run(shlex.split(os.environ.get('CXX', 'c++')) + [
+            '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
             '-I' + str(ROOT / 'interpreter/include'),
-            str(ROOT / 'interpreter/src/mz_pkg.c'), '-o', str(lib)], check=True)
+            str(ROOT / 'interpreter/src/mz_pkg.cpp'), '-o', str(lib)], check=True)
         cls.lib = ctypes.CDLL(str(lib))
         cls.lib.mz_pkg_resolve.argtypes = [ctypes.c_char_p, ctypes.POINTER(Info)]
         cls.lib.mz_pkg_resolve.restype = ctypes.c_int

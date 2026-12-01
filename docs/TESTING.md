@@ -115,7 +115,7 @@ bash tests/integration_test.sh
 ## Contributor build and regression checks
 
 Running `.test.mz` files through the installed CLI does not require Rust or a
-C compiler. Building Mozhi from source does: install C/SQLite development
+C/C++ compiler. Building the interpreter from source does: install C++17 and C/SQLite development
 files, a Rust toolchain, Python 3 and Node.js 22+ before running these commands
 from the repository root.
 
@@ -164,3 +164,18 @@ The C debug target enables AddressSanitizer and fatal UndefinedBehaviorSanitizer
 Rust code is not sanitizer-instrumented by this target. Leak checks are disabled
 because of pre-existing exit-time retention; passing these checks does not
 prove leak freedom. Clean before switching back to a release configuration.
+
+### C++ interpreter migration checks
+
+```sh
+make -C interpreter CXX=g++
+python3 -B tests/cpp_migration_test.py
+MOZHI_TEST_OFFLINE=1 bash tests/http_client_test.sh
+```
+
+The migration suite checks C/C++ header layouts and C linkage, plus successful
+local HTTPS, untrusted-certificate refusal and hostname-mismatch refusal. It
+requires an OpenSSL-enabled interpreter and the `openssl` CLI. The offline flag
+skips only the external live HTTPS probe, visibly; all loopback checks still run.
+Use `CXX=clang++ CC=clang` for a separate clean compiler build. See
+[CPP_MIGRATION.md](CPP_MIGRATION.md) for scope and actual local results.

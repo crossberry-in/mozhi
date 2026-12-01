@@ -55,17 +55,13 @@ mkdir -p "$BUILD_DIR/release-assets"
 cd "$MOZHI_SRC"
 
 # ============================================================
-# Step 1: Build C interpreter (native + cross with Zig if available)
+# Step 1: Build C++ interpreter (vendor libraries remain C)
 # ============================================================
-info "=== Step 1: Building C interpreter ==="
+info "=== Step 1: Building C++ interpreter ==="
 
-# Native build (current architecture)
 info "  Native build..."
-mkdir -p interpreter/build
-gcc -O3 -I interpreter/include src/interpreter/src/*.c -o "$BUILD_DIR/release-assets/mozhi-interpreter-$(uname -m)" -lm 2>&1 || {
-    warn "  Native build failed, trying without networking..."
-    gcc -O3 -I interpreter/include -D MOZHI_NO_NETWORK interpreter/src/*.c -o "$BUILD_DIR/release-assets/mozhi-interpreter-$(uname -m)" -lm
-}
+make -C interpreter -j2 MOZHI_NATIVE=0 BUILD_DIR=build/release-cpp
+cp interpreter/build/release-cpp/mozhi "$BUILD_DIR/release-assets/mozhi-interpreter-$(uname -m)"
 ok "  Built mozhi-interpreter-$(uname -m)"
 
 # Cross-compile with Zig if available
@@ -93,20 +89,19 @@ if command -v zig &>/dev/null || [ -d /tmp/zig-linux-x86_64-0.13.0 ]; then
             ZIG_TARGET="${entry##*:}"
             info "    → $TARGET ($ZIG_TARGET)"
 
-            rm -f interpreter/build/*.o
-            for f in interpreter/src/*.c; do
-                $ZIG cc -target "$ZIG_TARGET" -O3 -I interpreter/include -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>/dev/null || true
-            done
-
-            if [ ! -f interpreter/build/object.o ]; then
-                $ZIG cc -target "$ZIG_TARGET" -O3 -I interpreter/include -D MOZHI_NO_NETWORK -c interpreter/src/object.c -o interpreter/build/object.o 2>/dev/null
-            fi
-
+            EXTRA_DEFS="-O3 -DMOZHI_NO_DB"
+            LIBS="-lm -lpthread"
+            SUFFIX=""
             if [[ "$TARGET" == *"windows"* ]]; then
-                $ZIG cc -target "$ZIG_TARGET" -O3 -s interpreter/build/*.o -o "$BUILD_DIR/release-assets/mozhi-interpreter-$TARGET.exe" -lm 2>/dev/null && ok "    ✓ $TARGET.exe"
-            else
-                $ZIG cc -target "$ZIG_TARGET" -O3 -s interpreter/build/*.o -o "$BUILD_DIR/release-assets/mozhi-interpreter-$TARGET" -lm 2>/dev/null && ok "    ✓ $TARGET"
+                LIBS="-lm -lws2_32"
+                SUFFIX=".exe"
             fi
+            make -C interpreter -j2 MOZHI_NATIVE=0 MOZHI_NO_TLS=1 \
+                BUILD_DIR="build/release-$TARGET" \
+                CC="$ZIG cc -target $ZIG_TARGET" CXX="$ZIG c++ -target $ZIG_TARGET" \
+                CFLAGS="$EXTRA_DEFS" LDLIBS="$LIBS"
+            cp "interpreter/build/release-$TARGET/mozhi" "$BUILD_DIR/release-assets/mozhi-interpreter-$TARGET$SUFFIX"
+            ok "    ✓ $TARGET$SUFFIX"
         done
     else
         warn "  Zig not available — only native build"

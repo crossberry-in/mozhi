@@ -1,5 +1,5 @@
 /*
- * mz_hash.c — digests, HMAC, HKDF and secure randomness for Mozhi.
+ * mz_hash.cpp — digests, HMAC, HKDF and secure randomness for Mozhi.
  *
  * NOTE ON CRYPTO: no cryptographic primitive is implemented here. All
  * digest/HMAC/HKDF maths come from the vendored IETF reference
@@ -14,7 +14,9 @@
  * lowercase hex strings.
  */
 #include "mz_modules.h"
+extern "C" {
 #include "sha.h"
+}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +42,7 @@ static unsigned char* collect_bytes(Object* args, int idx, const char* fn,
     if (!v) return NULL;
     if (v->type == OBJ_STRING) {
         size_t n = strlen(v->as.string_val);
-        unsigned char* buf = malloc(n ? n : 1);
+        unsigned char* buf = static_cast<unsigned char*>(malloc(n ? n : 1));
         memcpy(buf, v->as.string_val, n);
         *out_len = (int)n;
         *ok = 1;
@@ -48,7 +50,7 @@ static unsigned char* collect_bytes(Object* args, int idx, const char* fn,
     }
     if (v->type == OBJ_ARRAY) {
         int n = v->as.array.count;
-        unsigned char* buf = malloc(n ? (size_t)n : 1);
+        unsigned char* buf = static_cast<unsigned char*>(malloc(n ? (size_t)n : 1));
         for (int i = 0; i < n; i++) {
             Object* el = v->as.array.elements[i];
             if (!el || el->type != OBJ_INT || el->as.int_val < 0 ||
@@ -66,7 +68,7 @@ static unsigned char* collect_bytes(Object* args, int idx, const char* fn,
 }
 
 static Object* bytes_to_hex(const unsigned char* d, int n) {
-    char* hex = malloc((size_t)n * 2 + 1);
+    char* hex = static_cast<char*>(malloc((size_t)n * 2 + 1));
     static const char* tab = "0123456789abcdef";
     for (int i = 0; i < n; i++) {
         hex[i * 2] = tab[d[i] >> 4];
@@ -168,7 +170,7 @@ static Object* h_hkdf_sha256(Object* args) {
         free(ikm); free(salt); free(info);
         return mz_errorf("hash.hkdf_sha256: length must be an integer in 1..8160");
     }
-    unsigned char* okm = malloc((size_t)want);
+    unsigned char* okm = static_cast<unsigned char*>(malloc((size_t)want));
     /* RFC 6234 hkdf() signature: (whichSha, salt, salt_len, ikm, ikm_len, info, info_len, okm, okm_len) */
     if (hkdf(SHA256, salt, slen, ikm, ilen, info, nlen, okm, (int)want) != shaSuccess) {
         free(ikm); free(salt); free(info); free(okm);
@@ -195,7 +197,7 @@ static Object* h_random_bytes(Object* args) {
     long long n = mz_argc(args) >= 1 ? mz_arg_int(args, 0, &ok_flag) : 0;
     if (!ok_flag || n < 1 || n > 65536)
         return mz_errorf("hash.random_bytes: n must be an integer in 1..65536");
-    unsigned char* buf = malloc((size_t)n);
+    unsigned char* buf = static_cast<unsigned char*>(malloc((size_t)n));
     int fd = open("/dev/urandom", O_RDONLY);
     if (fd < 0) {
         free(buf);

@@ -25,11 +25,11 @@
  * each comparison). Profiling the 1M-iteration loop showed ~22M
  * malloc/free operations per 1M iterations. A per-thread free list turns
  * the shell alloc/free into a couple of pointer ops; payload memory is
- * still malloc'd/freed normally. _Thread_local keeps the interpreter
+ * still malloc'd/freed normally. thread_local keeps the interpreter
  * safe for the multi-threaded web server (each worker gets its own pool)
  * with zero locking. */
-static _Thread_local Object* g_obj_pool = NULL;
-static _Thread_local int g_obj_pool_len = 0;
+static thread_local Object* g_obj_pool = NULL;
+static thread_local int g_obj_pool_len = 0;
 #define OBJ_POOL_MAX 8192   /* retained shells (~400KB/thread max) */
 
 /* ---- Immortal singletons for null / true / false ----
@@ -37,8 +37,15 @@ static _Thread_local int g_obj_pool_len = 0;
  * statement values) and are immutable, so they are shared process-wide.
  * object_free ignores them, so no reference counting is needed. */
 static Object g_null_singleton  = { OBJ_NULL,     { 0 }, 1 };
-static Object g_true_singleton  = { OBJ_BOOLEAN,  { .bool_val = 1 }, 1 };
-static Object g_false_singleton = { OBJ_BOOLEAN,  { .bool_val = 0 }, 1 };
+static Object make_boolean_singleton(int value) {
+    Object obj = {};
+    obj.type = OBJ_BOOLEAN;
+    obj.as.bool_val = value;
+    obj.ref_count = 1;
+    return obj;
+}
+static Object g_true_singleton = make_boolean_singleton(1);
+static Object g_false_singleton = make_boolean_singleton(0);
 
 /* Allocate a shell without touching its payload. Only constructors that
  * initialize every active payload member may use this helper. The public
@@ -47,10 +54,10 @@ static Object* object_alloc_shell(ObjectType type) {
     Object* obj;
     if (g_obj_pool) {
         obj = g_obj_pool;
-        g_obj_pool = *(Object**)&obj->as.int_val;  /* freelist next pointer */
+        memcpy(&g_obj_pool, &obj->as, sizeof(g_obj_pool)); /* freelist next pointer */
         g_obj_pool_len--;
     } else {
-        obj = malloc(sizeof(Object));
+        obj = static_cast<Object*>(malloc(sizeof(Object)));
     }
     obj->type = type;
     obj->ref_count = 1;
@@ -93,7 +100,7 @@ Object* object_null_new(void) {
 Object* object_array_new(int count) {
     Object* obj = object_new(OBJ_ARRAY);
     obj->as.array.count = count;
-    obj->as.array.elements = calloc(count, sizeof(Object*));
+    obj->as.array.elements = static_cast<Object**>(calloc(count, sizeof(Object*)));
     return obj;
 }
 
@@ -152,8 +159,8 @@ int map_set(Object* map, const char* key, Object* value) {
     }
     if (map->as.map.count >= map->as.map.capacity) {
         int newcap = map->as.map.capacity < 8 ? 8 : map->as.map.capacity * 2;
-        map->as.map.keys = realloc(map->as.map.keys, sizeof(char*) * newcap);
-        map->as.map.values = realloc(map->as.map.values, sizeof(Object*) * newcap);
+        map->as.map.keys = static_cast<char**>(realloc(map->as.map.keys, sizeof(char*) * newcap));
+        map->as.map.values = static_cast<Object**>(realloc(map->as.map.values, sizeof(Object*) * newcap));
         map->as.map.capacity = newcap;
     }
     map->as.map.keys[map->as.map.count] = strdup(key);
@@ -324,12 +331,12 @@ void object_free(Object* obj) {
              * only the Object shell. */
             break;
         case OBJ_CLASS:
-            free(obj->as.class.name);
-            for (int i = 0; i < obj->as.class.method_count; i += 2) {
-                object_free(obj->as.class.methods[i]);
-                object_free(obj->as.class.methods[i + 1]);
+            free(obj->as.class_data.name);
+            for (int i = 0; i < obj->as.class_data.method_count; i += 2) {
+                object_free(obj->as.class_data.methods[i]);
+                object_free(obj->as.class_data.methods[i + 1]);
             }
-            free(obj->as.class.methods);
+            free(obj->as.class_data.methods);
             break;
         case OBJ_INSTANCE:
             free(obj->as.instance.class_name);
@@ -354,7 +361,7 @@ void object_free(Object* obj) {
     }
     /* Recycle the shell through the per-thread pool. */
     if (g_obj_pool_len < OBJ_POOL_MAX) {
-        *(Object**)&obj->as.int_val = g_obj_pool;
+        memcpy(&obj->as, &g_obj_pool, sizeof(g_obj_pool));
         g_obj_pool = obj;
         g_obj_pool_len++;
     } else {
@@ -391,7 +398,7 @@ static void display_append(char** buf, int* len, int* cap, const char* s) {
     int slen = (int)strlen(s);
     if (*len + slen + 1 > *cap) {
         while (*len + slen + 1 > *cap) *cap = *cap < 64 ? 64 : *cap * 2;
-        *buf = realloc(*buf, *cap);
+        *buf = static_cast<char*>(realloc(*buf, *cap));
     }
     memcpy(*buf + *len, s, slen);
     *len += slen;
@@ -470,7 +477,7 @@ static void display_object(char** buf, int* len, int* cap, Object* obj) {
             break;
         case OBJ_CLASS:
             display_append(buf, len, cap, "<class ");
-            display_append(buf, len, cap, obj->as.class.name);
+            display_append(buf, len, cap, obj->as.class_data.name);
             display_append(buf, len, cap, ">");
             break;
         case OBJ_INSTANCE:
@@ -487,7 +494,7 @@ static void display_object(char** buf, int* len, int* cap, Object* obj) {
 char* object_to_display_string(Object* obj) {
     int cap = 64;
     int len = 0;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     buf[0] = 0;
     display_object(&buf, &len, &cap, obj);
     return buf;
@@ -618,7 +625,7 @@ static Object* builtin_push(Object* args) {
     }
     Object* arr = elems[0];
     int new_count = arr->as.array.count + 1;
-    Object** new_elements = realloc(arr->as.array.elements, sizeof(Object*) * new_count);
+    Object** new_elements = static_cast<Object**>(realloc(arr->as.array.elements, sizeof(Object*) * new_count));
     new_elements[new_count - 1] = object_clone(elems[1]);
     arr->as.array.elements = new_elements;
     arr->as.array.count = new_count;
@@ -662,7 +669,7 @@ static Object* builtin_string_join(Object* args) {
             total_len += strlen(sep);
         }
     }
-    char* result = malloc(total_len + 1);
+    char* result = static_cast<char*>(malloc(total_len + 1));
     result[0] = 0;
     for (int i = 0; i < arr->as.array.count; i++) {
         if (arr->as.array.elements[i]->type == OBJ_STRING) {
@@ -711,7 +718,7 @@ static Object* builtin_string_slice(Object* args) {
     }
     if (end < start) end = start;
     int newlen = end - start;
-    char* buf = malloc(newlen + 1);
+    char* buf = static_cast<char*>(malloc(newlen + 1));
     memcpy(buf, s + start, newlen);
     buf[newlen] = 0;
     Object* result = object_string_new(buf);
@@ -1123,7 +1130,7 @@ static Object* builtin_http_get(Object* args) {
     send(sockfd, request, strlen(request), 0);
     
     /* Read response */
-    char* response = malloc(65536);
+    char* response = static_cast<char*>(malloc(65536));
     int total = 0;
     int n;
     while ((n = recv(sockfd, response + total, 65536 - total - 1, 0)) > 0) {
@@ -1293,7 +1300,7 @@ static Object* builtin_read_file(Object* args) {
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc(size + 1);
+    char* buf = static_cast<char*>(malloc(size + 1));
     size_t rd = fread(buf, 1, size, f);
     buf[rd] = 0;
     fclose(f);
@@ -1392,13 +1399,13 @@ static Object* builtin_run(Object* args) {
     /* Read all output */
     size_t cap = 4096;
     size_t len = 0;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     char tmp[1024];
     size_t n;
     while ((n = fread(tmp, 1, sizeof(tmp), pipe)) > 0) {
         if (len + n + 1 > cap) {
             while (len + n + 1 > cap) cap *= 2;
-            buf = realloc(buf, cap);
+            buf = static_cast<char*>(realloc(buf, cap));
         }
         memcpy(buf + len, tmp, n);
         len += n;
@@ -1429,13 +1436,13 @@ static Object* builtin_run_mz(Object* args) {
     }
     size_t cap = 4096;
     size_t len = 0;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     char tmp[1024];
     size_t n;
     while ((n = fread(tmp, 1, sizeof(tmp), pipe)) > 0) {
         if (len + n + 1 > cap) {
             while (len + n + 1 > cap) cap *= 2;
-            buf = realloc(buf, cap);
+            buf = static_cast<char*>(realloc(buf, cap));
         }
         memcpy(buf + len, tmp, n);
         len += n;
@@ -1604,7 +1611,7 @@ static Object* builtin_exit(Object* args) {
 static char* describe_value(Object* v) {
     char* base = object_to_display_string(v);
     if (v && v->type == OBJ_STRING) {
-        char* quoted = malloc(strlen(base) + 3);
+        char* quoted = static_cast<char*>(malloc(strlen(base) + 3));
         sprintf(quoted, "\"%s\"", base);
         free(base);
         return quoted;
@@ -1679,7 +1686,7 @@ static Object* builtin_assert_eq(Object* args) {
 }
 
 /* ---------- script arguments ----------
- * main.c stores the argv words that follow the script path here, so
+ * main.cpp stores the argv words that follow the script path here, so
  * scripts and CLI-facing packages (mz-click, mz-typer) can read them.
  * args() returns them as an array of strings; empty when unset (tests,
  * REPL, dev server). */

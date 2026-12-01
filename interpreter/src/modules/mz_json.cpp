@@ -1,5 +1,5 @@
 /*
- * mz_json.c — native `json` module.
+ * mz_json.cpp — native `json` module.
  *
  * import json
  * json.parse(text)                  -> map/array/number/string/bool/null
@@ -50,7 +50,7 @@ static Object* jp_string(JsonParser* p) {
     /* expects p->src[p->pos] == '"' */
     p->pos++;   /* skip opening quote */
     size_t cap = 32;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     size_t n = 0;
     while (1) {
         if (p->pos >= p->len) { free(buf); return jp_fail(p, "unterminated string"); }
@@ -117,19 +117,19 @@ static Object* jp_string(JsonParser* p) {
                         utf8[ulen++] = (char)(0x80 | ((cp >> 6) & 0x3F));
                         utf8[ulen++] = (char)(0x80 | (cp & 0x3F));
                     }
-                    if (n + (size_t)ulen + 1 > cap) { cap = (n + ulen + 1) * 2; buf = realloc(buf, cap); }
+                    if (n + (size_t)ulen + 1 > cap) { cap = (n + ulen + 1) * 2; buf = static_cast<char*>(realloc(buf, cap)); }
                     memcpy(buf + n, utf8, (size_t)ulen);
                     n += (size_t)ulen;
                     continue;
                 }
                 default: free(buf); return jp_fail(p, "invalid escape sequence");
             }
-            if (n + 2 > cap) { cap *= 2; buf = realloc(buf, cap); }
+            if (n + 2 > cap) { cap *= 2; buf = static_cast<char*>(realloc(buf, cap)); }
             buf[n++] = decoded;
             continue;
         }
         if (c < 0x20) { free(buf); return jp_fail(p, "control character in string"); }
-        if (n + 2 > cap) { cap *= 2; buf = realloc(buf, cap); }
+        if (n + 2 > cap) { cap *= 2; buf = static_cast<char*>(realloc(buf, cap)); }
         buf[n++] = (char)c;
         p->pos++;
     }
@@ -221,7 +221,7 @@ static Object* jp_value(JsonParser* p) {
         while (1) {
             Object* val = jp_value(p);
             if (val->type == OBJ_ERROR) { object_free(arr); p->depth--; return val; }
-            arr->as.array.elements = realloc(arr->as.array.elements, sizeof(Object*) * (size_t)(count + 1));
+            arr->as.array.elements = static_cast<Object**>(realloc(arr->as.array.elements, sizeof(Object*) * (size_t)(count + 1)));
             arr->as.array.elements[count++] = val;
             arr->as.array.count = count;
             jp_skip_ws(p);
@@ -277,7 +277,7 @@ static void sb_put(StrBuf* sb, const char* s) {
     size_t n = strlen(s);
     if (sb->len + n + 1 > sb->cap) {
         while (sb->len + n + 1 > sb->cap) sb->cap = sb->cap < 64 ? 64 : sb->cap * 2;
-        sb->buf = realloc(sb->buf, sb->cap);
+        sb->buf = static_cast<char*>(realloc(sb->buf, sb->cap));
     }
     memcpy(sb->buf + sb->len, s, n);
     sb->len += n;

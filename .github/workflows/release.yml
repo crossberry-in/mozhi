@@ -151,37 +151,30 @@ jobs:
           # Other targets vendor the SQLite amalgamation (hermetic builds,
           # no system libsqlite3 needed) and compile it into build/ like
           # any other translation unit.
-          SRCS=$(ls interpreter/src/*.c interpreter/src/modules/*.c interpreter/vendor/sha-rfc6234/*.c)
-          EXTRA_DEFS="-D _GNU_SOURCE"
+          EXTRA_DEFS="-D_GNU_SOURCE"
+          NATIVE=0
+          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c)"
           LINK_LIBS="-lm -lpthread"
           if [ -n '${{ matrix.rust_target }}' ]; then
-            EXTRA_DEFS="$EXTRA_DEFS -DMZ_EMBEDDED_NATIVE"
-            LINK_LIBS="interpreter/build/libmozhi_compiler.a $LINK_LIBS -lunwind -ldl -lrt -lutil"
+            NATIVE=1
           fi
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            EXTRA_DEFS="-D MOZHI_NO_DB"
+            EXTRA_DEFS="$EXTRA_DEFS -DMOZHI_NO_DB"
             LINK_LIBS="-lm -lws2_32"
+            OUTPUT="mozhi-interpreter-${{ matrix.target }}.exe"
           else
-            SRCS="$SRCS interpreter/vendor/sqlite3.c"
+            C_SOURCES="$C_SOURCES vendor/sqlite3.c"
+            OUTPUT="mozhi-interpreter-${{ matrix.target }}"
           fi
-          for f in $SRCS; do
-            zig cc -target ${{ matrix.zig_target }} -O2 -I interpreter/include -I interpreter/vendor -I interpreter/vendor/sha-rfc6234 $EXTRA_DEFS -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
-          done
-          if [ ! -f interpreter/build/object.o ]; then
-            # Fallback: minimal build without networking and without SQLite
-            for f in $SRCS; do
-              zig cc -target ${{ matrix.zig_target }} -O3 -I interpreter/include -I interpreter/vendor/sha-rfc6234  $EXTRA_DEFS -D MOZHI_NO_NETWORK -D MOZHI_NO_DB -c "$f" -o "interpreter/build/$(basename $f .c).o" 2>&1 || true
-            done
-            LINK_LIBS="-lm"
-            if [ -n '${{ matrix.rust_target }}' ]; then
-              LINK_LIBS="interpreter/build/libmozhi_compiler.a -lm -lpthread -lunwind -ldl -lrt -lutil"
-            fi
-          fi
-          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }}.exe $LINK_LIBS
-          else
-            zig cc -target ${{ matrix.zig_target }} -O3 -s interpreter/build/*.o -o mozhi-interpreter-${{ matrix.target }} $LINK_LIBS
-          fi
+          # Build owned C++ and vendor C separately; fail on any compile error.
+          C_SOURCES="${C_SOURCES//interpreter\//}"
+          make -C interpreter -j2 MOZHI_NATIVE="$NATIVE" MOZHI_NO_TLS=1 \
+            CC="zig cc -target ${{ matrix.zig_target }}" \
+            CXX="zig c++ -target ${{ matrix.zig_target }}" \
+            CFLAGS="-O2 $EXTRA_DEFS" CPPFLAGS="-Ivendor" \
+            C_SRCS="$C_SOURCES" LDLIBS="$LINK_LIBS" \
+            NATIVE_LDLIBS="-lunwind -ldl -lrt -lutil"
+          cp interpreter/build/mozhi "$OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

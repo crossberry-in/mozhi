@@ -1,5 +1,5 @@
 /*
- * mz_diag_render.c — Terminal (text) and JSON renderers for the
+ * mz_diag_render.cpp — Terminal (text) and JSON renderers for the
  * central diagnostics engine (see include/mz_diag.h).
  *
  * Text output shape (ANSI colors when enabled):
@@ -19,7 +19,9 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #ifndef _DEFAULT_SOURCE
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #endif
 #include "mz_diag.h"
 
@@ -197,7 +199,7 @@ static void render_snippet(FILE* out, const MZDiagnostics* d, const MZDiagnostic
 
     /* source line */
     {
-        char* buf = malloc((size_t)line_len + 1);
+        char* buf = static_cast<char*>(malloc((size_t)line_len + 1));
         memcpy(buf, line_s, (size_t)line_len);
         buf[line_len] = 0;
         /* render tabs expanded so the caret row matches */
@@ -273,7 +275,7 @@ static void render_one_text(FILE* out, const MZDiagnostics* d, const MZDiagnosti
 char* mz_diag_json_escape(const char* s) {
     if (!s) s = "";
     size_t cap = strlen(s) * 6 + 8;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     if (!out) return NULL;
     size_t o = 0;
     for (const unsigned char* p = (const unsigned char*)s; *p; p++) {

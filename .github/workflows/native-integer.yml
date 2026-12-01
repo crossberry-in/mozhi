@@ -23,16 +23,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cc == 'clang' && 'clang++' || 'g++' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install C development dependencies
+      - name: Install C/C++ development dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y gcc clang libsqlite3-dev
+          sudo apt-get install -y gcc g++ clang libsqlite3-dev
       - name: Rust and native integer regression tests
         run: |
           cargo test --manifest-path mozhi-fast/Cargo.toml

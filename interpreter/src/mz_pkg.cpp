@@ -1,5 +1,5 @@
 /*
- * mz_pkg.c — installed-package resolution for `import` (see mz_pkg.h).
+ * mz_pkg.cpp — installed-package resolution for `import` (see mz_pkg.h).
  */
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
@@ -16,7 +16,7 @@
 
 static char* xstrdup(const char* s) {
     size_t n = strlen(s) + 1;
-    char* p = malloc(n);
+    char* p = static_cast<char*>(malloc(n));
     if (p) memcpy(p, s, n);
     return p;
 }
@@ -73,7 +73,7 @@ static char* manifest_get(const char* text, const char* key) {
         if (!end) { p += klen; continue; }
         size_t vlen = (size_t)(end - (eq + 1));
         if (vlen > 512) return NULL;
-        char* val = malloc(vlen + 1);
+        char* val = static_cast<char*>(malloc(vlen + 1));
         if (!val) return NULL;
         memcpy(val, eq + 1, vlen);
         val[vlen] = 0;
@@ -90,7 +90,7 @@ static char* read_text_file(const char* path, size_t max_bytes) {
     long sz = ftell(f);
     if (sz < 0 || (size_t)sz > max_bytes) { fclose(f); return NULL; }
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc((size_t)sz + 1);
+    char* buf = static_cast<char*>(malloc((size_t)sz + 1));
     if (!buf) { fclose(f); return NULL; }
     size_t rd = fread(buf, 1, (size_t)sz, f);
     fclose(f);

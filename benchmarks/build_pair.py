@@ -3,7 +3,7 @@
 
 Only the two optimized runtime files are taken from --baseline-ref. All other
 files come from the same current worktree, to isolate the optimization itself.
-Requires a C compiler, SQLite development files, make and rustc; no Cargo crates.
+Requires a C++17 compiler, SQLite development files, make and rustc; no Cargo crates.
 """
 import argparse
 import hashlib
@@ -16,7 +16,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ('interpreter/src/object.c', 'mozhi-fast/src/vm.rs')
+FILES = ('interpreter/src/object.cpp', 'mozhi-fast/src/vm.rs')
 
 
 def run(command, cwd, log):
@@ -34,6 +34,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--rustc', default=shutil.which('rustc'))
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
+    parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--sqlite-include', type=Path)
     parser.add_argument('--ldlibs', help='Optional explicit make LDLIBS override; normally use Makefile detection')
     args = parser.parse_args()
@@ -44,6 +45,11 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         parser.error('output directory must be empty')
+    # Compare only C++ baselines; injecting historical C into a C++ build is not
+    # an isolated optimization measurement. Historical results remain unchanged.
+    if subprocess.run(['git', 'cat-file', '-e', args.baseline_ref + ':' + FILES[0]],
+                      cwd=ROOT, stderr=subprocess.DEVNULL).returncode:
+        parser.error('baseline must contain migrated object.cpp; use the historical script with C baselines')
     old = {name: subprocess.check_output(['git', 'show', args.baseline_ref + ':' + name], cwd=ROOT)
            for name in FILES}
     record = {'baseline_ref': args.baseline_ref, 'changed_baseline_files': list(FILES),
@@ -61,7 +67,7 @@ def main():
                     (stage / name).write_bytes(source)
             destination = output / variant
             destination.mkdir()
-            command = ['make', '-C', str(stage / 'interpreter'), '-j2', 'CC=' + args.cc, 'RUSTC=' + rustc]
+            command = ['make', '-C', str(stage / 'interpreter'), '-j2', 'CC=' + args.cc, 'RUSTC=' + rustc, 'CXX=' + args.cxx]
             if args.ldlibs:
                 command.append('LDLIBS=' + args.ldlibs)
             if args.sqlite_include:

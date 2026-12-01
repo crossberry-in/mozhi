@@ -1,5 +1,5 @@
 /*
- * mz_math.c — native `math` module.
+ * mz_math.cpp — native `math` module.
  *
  * import math
  * math.pi, math.e, math.tau
@@ -72,7 +72,7 @@ static double* collect_numbers(Object* args, int start, int* count, int* err) {
 
     if (first->type == OBJ_ARRAY) {
         int n = first->as.array.count;
-        vals = malloc(sizeof(double) * (n > 0 ? n : 1));
+        vals = static_cast<double*>(malloc(sizeof(double) * (n > 0 ? n : 1)));
         for (int i = 0; i < n; i++) {
             Object* e = first->as.array.elements[i];
             if (e->type == OBJ_INT) vals[i] = (double)e->as.int_val;
@@ -87,7 +87,7 @@ static double* collect_numbers(Object* args, int start, int* count, int* err) {
         return vals;
     }
 
-    vals = malloc(sizeof(double) * (total - start));
+    vals = static_cast<double*>(malloc(sizeof(double) * (total - start)));
     for (int i = start; i < total; i++) {
         Object* e = args->as.array.elements[i];
         if (e->type == OBJ_INT) vals[*count] = (double)e->as.int_val;

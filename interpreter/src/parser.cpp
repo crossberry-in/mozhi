@@ -152,7 +152,7 @@ static int parser_expect_cur(Parser* parser, MZTokenType type) {
 }
 
 static void parser_add_error_full(Parser* parser, const char* msg, const char* code) {
-    parser->errors = realloc(parser->errors, sizeof(char*) * (parser->error_count + 1));
+    parser->errors = static_cast<char**>(realloc(parser->errors, sizeof(char*) * (parser->error_count + 1)));
     char buf[256];
     snprintf(buf, sizeof(buf), "Line %d: %s", parser->cur_token->line, msg);
     parser->errors[parser->error_count] = strdup(buf);
@@ -701,8 +701,8 @@ static int parser_parse_function_params(Parser* parser,
         }
 
         count++;
-        names = realloc(names, sizeof(char*) * count);
-        defaults = realloc(defaults, sizeof(ASTNode*) * count);
+        names = static_cast<char**>(realloc(names, sizeof(char*) * count));
+        defaults = static_cast<ASTNode**>(realloc(defaults, sizeof(ASTNode*) * count));
         names[count - 1] = strdup(parser->cur_token->literal);
         defaults[count - 1] = NULL;
 
@@ -1313,7 +1313,7 @@ static void parser_init_rules(Parser* parser) {
 /* --- Public API --- */
 
 Parser* parser_new(Lexer* lexer) {
-    Parser* parser = calloc(1, sizeof(Parser));
+    Parser* parser = static_cast<Parser*>(calloc(1, sizeof(Parser)));
     parser->lexer = lexer;
     parser->errors = NULL;
     parser->error_count = 0;
