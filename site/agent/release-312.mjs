@@ -1,6 +1,6 @@
 // Workspace/terminal release operation; requires explicit --publish approval.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +30,10 @@ const notes =
   "Mozhi 3.12.0 (experimental native scalar/package-core). Requires Linux glibc >= 2.34. This is not a stable release or the full interpreter. Unmodified binaries from the SHA256-pinned official 3.12.0 archives, natively tested on x86_64 and ARM64. See bundled runtime documentation for supported semantics and limitations.";
 const tmp = await mkdtemp(join(tmpdir(), "mozhi-release-312-"));
 async function json(path, options = {}) {
-  const r = await fetch(new URL(path, origin), {
+  const url = new URL(path, origin);
+  url.searchParams.set("release_check", randomUUID());
+  const r = await fetch(url, {
+    cache: "no-store",
     ...options,
     redirect: "error",
     signal: AbortSignal.timeout(55000),
@@ -39,7 +42,7 @@ async function json(path, options = {}) {
   return r.json();
 }
 function client(command, extra = []) {
-  execFileSync(
+  const output = execFileSync(
     process.execPath,
     [
       join(root, "site/agent/releases.mjs"),
@@ -50,8 +53,13 @@ function client(command, extra = []) {
       origin,
       ...extra,
     ],
-    { stdio: "inherit", timeout: 240000 },
+    { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", timeout: 240000 },
   );
+  const result = JSON.parse(output);
+  console.log(
+    `::notice title=Release ${command} response::${JSON.stringify({ version: result.version, status: result.status, files: result.files })}`,
+  );
+  return result;
 }
 try {
   // Preflight all archive bytes and legal notices before making any mutation.
@@ -108,10 +116,17 @@ try {
     stdio: "inherit",
     timeout: 180000,
   });
-  const before = await fetch(new URL("/api/releases/3.12.0?draft=1", origin), {
-    redirect: "error",
-    signal: AbortSignal.timeout(55000),
-  });
+  const before = await fetch(
+    new URL(
+      `/api/releases/3.12.0?draft=1&release_check=${randomUUID()}`,
+      origin,
+    ),
+    {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(55000),
+    },
+  );
   assert.ok([200, 404].includes(before.status));
   const existing = before.status === 200 ? await before.json() : undefined;
   function review(metadata, complete = true) {
@@ -135,7 +150,8 @@ try {
   if (existing?.status !== "published") {
     for (const [arch, entry] of Object.entries(binaries)) {
       if (existing?.files[arch]) continue;
-      client("upload", [
+      console.log(`::notice title=Upload started::${arch}`);
+      const uploaded = client("upload", [
         "--arch",
         arch,
         "--file",
@@ -147,6 +163,20 @@ try {
         "--channel",
         "experimental",
       ]);
+      assert.equal(
+        uploaded.files[arch]?.sha256,
+        entry.sha256,
+        `${arch} missing from upload-complete response`,
+      );
+      const persisted = await json("/api/releases/3.12.0?draft=1");
+      console.log(
+        `::notice title=Persisted draft files::${Object.keys(persisted.files).join(",")}`,
+      );
+      assert.equal(
+        persisted.files[arch]?.sha256,
+        entry.sha256,
+        `${arch} missing from subsequent metadata read`,
+      );
     }
     const draft = await json("/api/releases/3.12.0?draft=1");
     assert.equal(draft.status, "draft");
