@@ -69,3 +69,20 @@ These use a local transport fixture, so they do not assert that the separately
 reported production NxDB concurrent-CAS failure is fixed. Old installer-owner
 migration remains outside this change; foreign/legacy installations still fail
 safely without being adopted or modified.
+
+## Recorded validation
+
+- Source `966c8aa`: local native x86_64 distribution suite **18/18**, none skipped;
+  build/typecheck/format passed, static export suite **12/12**.
+- https://github.com/crossberry-in/mozhi/actions/runs/46618846435 — both native
+  Ubuntu 24.04 x86_64 and ARM64 jobs passed the full distribution suite and build.
+  No publication ran (`release_312=false`).
+- https://github.com/crossberry-in/mozhi/actions/runs/46618850228 — both native
+  targets and PR14 live preview readiness passed.
+- Website/browser run 46618850130 passed. The four pre-existing unrelated C++
+  interpreter checks still fail; no compiler/runtime source was changed.
+
+The optional manual `verify_installer=true` check compares the complete deployed
+`/install.sh` bytes against the checked-out source without installing anything
+or writing to the release API. Set `release_origin` to the deployment being
+verified. It is independent of NxDB readiness.
