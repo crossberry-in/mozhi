@@ -62,6 +62,10 @@ parts and public downloads stream verified parts, capped at 16 MiB and a 45-seco
 application deadline. SDK download still buffers **one part**. Slow remote storage
 can terminate a stream; clients must verify the final file checksum and retry.
 Public downloads do not reveal storage URLs, object IDs, database IDs or keys.
+The service sets Content-Length, but observed Netlify streamed GET responses omit
+it. Clients must require the metadata's exact actual byte count and SHA256; the
+publication verifier checks a Content-Length header when present. Strict
+end-to-end length-header delivery is not currently certified.
 
 Cold initialization validates configuration, authenticates explicitly and creates
 namespaced tables. It then uploads, downloads, SHA256-verifies and deletes a
@@ -165,6 +169,24 @@ database credentials to the release client. `--origin` accepts an HTTPS deployme
 origin; redirects are rejected.
 Native runtime version/startup execution remains a publisher/installer check;
 the backend **never executes arbitrary uploaded binaries**.
+
+## Explicit workflow publication and live result
+
+Only an owner-approved manual dispatch with `release_312=true` runs publication;
+ordinary PR checks never seed or publish releases. The dispatch defaults to the
+PR13 preview API. Both native preflight jobs must pass before the script verifies
+archive hashes, complete notices and draft metadata, then explicitly publishes.
+It never overwrites existing architecture files. An existing published 3.12.0 is
+reviewed against the pins and downloaded, not republished. A mismatching existing
+release fails closed.
+
+The owner-approved real upload/publication succeeded. Run
+https://github.com/crossberry-in/mozhi/actions/runs/46610422710
+passed all five executed jobs, including downloads from versioned/latest URLs,
+exact byte sizes and hashes, and downloaded-binary version/smoke execution on
+actual x86_64 and ARM64. The release is experimental 3.12.0, not stable.
+See VALIDATION.md for exact hashes, earlier failures and remaining production,
+installer migration, previous-version/rollback and length-header limitations.
 
 ## Testing and readiness
 

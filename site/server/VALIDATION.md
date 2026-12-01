@@ -18,7 +18,7 @@ TypeScript declarations and actual ESM implementation inspected. SDK calls used:
   private object upload/download/delete, 16 MiB upload/streaming download,
   checksum/ELF validation, manual publish, concurrent publication conflict,
   immutable published files, previous-version access and rollback.
-- Invalid API authentication, incorrect SHA256, invalid/wrong-machine ELF,
+- Incorrect SHA256, invalid/wrong-machine ELF,
   traversal, missing releases and sanitized database/storage errors rejected.
 - Local actual x86_64 shell installation, failed-checksum preservation, exact
   incorrect-version rejection, legacy/foreign-link preservation and interrupted
@@ -27,7 +27,8 @@ TypeScript declarations and actual ESM implementation inspected. SDK calls used:
 - One public shell installer (`/install.sh`). No Python backend was found under
   site/; unrelated compiler/release/test Python utilities were not removed.
 - No runtime/compiler source or immutable published runtime bytes changed. No
-  test ELF fixture, new release or latest pointer was published by these tests.
+  test ELF fixture was published by the local/contract tests. The separate
+  owner-approved real 3.12.0 publication is recorded below.
 
 ## Actual live result — preview readiness PASSED
 
@@ -45,7 +46,7 @@ This verifies real SDK authentication/schema, private 1 MiB
 upload/download/SHA256/delete and a concurrent conditional-update smoke check.
 The live job also checked public catalog/shell delivery and rejection of both
 missing and invalid upload authorization. The public release catalog was empty.
-**No release was uploaded or published, and no latest pointer was changed.**
+**At that historical readiness stage, no release was uploaded or published.**
 
 Earlier HTTP 503 `backend_not_configured` results were resolved after environment
 configuration and support for the official SDK token credential form. They are
@@ -66,10 +67,47 @@ NxDB SDK authentication is unchanged: configure database ID/password or
 `MAX_UPLOAD_SIZE=16777216` remain documented settings. No database secret is
 exposed to clients. All upload-key environment settings are now unused.
 
-The historical live successes above predate this policy change. Rerun deployment
-readiness after redeploying. The updated probe submits only an invalid upload
-operation with no auth and expects validation HTTP 400, with no release/session
-created. This is not a new live upload/publish success claim.
+## Owner-approved 3.12.0 live publication — PASSED
+
+The owner subsequently authorized workflow upload, publication and version tests.
+Run: https://github.com/crossberry-in/mozhi/actions/runs/46610422710
+Verified code: `bcee4e0`.
+
+All five executed jobs succeeded: native SDK/shell/frontend checks for x86_64 and
+ARM64, publication/download review, and separate live native-download jobs on
+both actual CPUs. The PR-only readiness job is intentionally skipped on dispatch;
+the publication job itself runs the live readiness probe.
+
+The real NxDB catalog now has **published experimental 3.12.0**, selected as latest.
+The recorded provider publication timestamp is `2026-12-01T08:47:44.575Z`.
+This is not labeled stable. No prior published version was overwritten.
+
+| Raw binary | Bytes | SHA256 |
+| --- | ---: | --- |
+| linux-x86_64.bin | 890464 | `85bc29f57ef16c909cb52a8be1ba4129a583ef8c97e378bed3f18c41b0ec55cc` |
+| linux-aarch64.bin | 925832 | `247e27ddeb2f390e09590498b4a5461911c4da1d67261d029d84b5110f3b3a3c` |
+
+Archive hashes, manifest entries, full bundled license notices, ELF machines,
+metadata/channel and draft contents were checked before publishing. Downloads
+from both `/3.12.0/<arch>.bin` and `/latest/<arch>.bin` matched exact raw byte
+sizes and SHA256. Each native runner verified SHA256 before executing downloaded
+bytes, then checked exact version 3.12.0 and a real `run` startup smoke program.
+These are real provider downloads, not the local SDK fixture or emulation.
+
+Earlier failed runs stopped on incomplete draft metadata, a readiness failure,
+and then absent streamed Content-Length. Publication actually occurred during
+run 46609981386; that run failed its post-publication header assertion, not the
+publication itself. Run 46610422710 re-reviewed the immutable published release
+without republishing and passed all exact-byte/hash/native download checks.
+Netlify omitted Content-Length on the streamed GET: the service sets it, but
+verification now checks the actual body length and SHA256 and validates the
+header when present. **Strict end-to-end Content-Length delivery remains unmet.**
+
+The functional endpoint tested is the PR13 preview, not a production API rollout:
+https://deploy-preview-13--cbmz.netlify.app/api/releases/latest
+Production frontend/API deployment is still separate, even if environments share
+a database. No full live previous-version/rollback lifecycle was manufactured by
+publishing another version. Do not claim that gate from this single release.
 
 ## Gates still required
 
@@ -77,12 +115,11 @@ created. This is not a new live upload/publish success claim.
    `/api/health` must succeed through the real SDK: explicit authentication,
    SQLite connectivity/schema and private 1 MiB upload/download/SHA256/delete
    startup probe. SDK connect returning an object is not sufficient.
-2. Authorized agent must upload the two already natively verified real binaries,
-   review metadata and licensing, and separately authorize publish. Test fixtures
-   must never be used as public releases. No automatic seeding is performed.
-3. Verify live versioned/latest downloads and exact SHA256, both native installer
-   targets, previous-version access, keyless rollback and published-delete
-   rejection on the actual service.
+2. Verify actual production routing/environment and repeat the real download
+   checks there; the successful preview publication does not certify production.
+3. Verify the shell entrypoint end-to-end against the deployed service, retained
+   previous-version access, rollback and published-delete rejection. Local native
+   shell tests and live native raw-binary smoke tests are distinct evidence.
 4. Beyond the passed concurrent-CAS startup smoke check, verify sustained NxDB
    concurrent-write durability, storage throughput and the
    Netlify 60-second/20 MB streaming constraints. Local SQLite contract tests do
