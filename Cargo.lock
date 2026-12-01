@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "mozhi"
-version = "3.11.0-dev.1"
+version = "3.12.0"
 dependencies = [
  "mozhi-engine",
  "mozhi-frontend",
@@ -31,7 +31,7 @@ version = "0.1.0"
 
 [[package]]
 name = "mozhi-backend-native"
-version = "0.1.0"
+version = "3.12.0"
 dependencies = [
  "mozhi-mir",
 ]
@@ -58,7 +58,7 @@ version = "0.1.0"
 
 [[package]]
 name = "mozhi-engine"
-version = "3.11.0-dev.1"
+version = "3.12.0"
 dependencies = [
  "mozhi-backend-native",
  "mozhi-frontend",
@@ -73,7 +73,7 @@ version = "0.1.0"
 
 [[package]]
 name = "mozhi-frontend"
-version = "3.11.0-dev.1"
+version = "3.12.0"
 dependencies = [
  "mozhi-mir",
 ]
@@ -108,11 +108,11 @@ version = "0.1.0"
 
 [[package]]
 name = "mozhi-mir"
-version = "3.11.0-dev.1"
+version = "3.12.0"
 
 [[package]]
 name = "mozhi-mzx"
-version = "3.11.0-dev.1"
+version = "3.12.0"
 dependencies = [
  "mozhi-mir",
 ]
@@ -123,7 +123,7 @@ version = "0.1.0"
 
 [[package]]
 name = "mozhi-optimizer"
-version = "0.1.0"
+version = "3.12.0"
 dependencies = [
  "mozhi-mir",
 ]

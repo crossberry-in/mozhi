@@ -1,0 +1,134 @@
+name: Native mz-installer candidates and runtime publication
+on:
+  workflow_dispatch:
+    inputs:
+      publish_runtime:
+        description: Publish immutable admin/mozhi 3.11.0 after both native test jobs (NOT installer publication)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      publish_runtime:
+        description: Publish only admin/mozhi after native validation
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mz-installer-311
+  cancel-in-progress: false
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.3'
+          cache: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Native runtime and installer tests (no publication)
+        env:
+          MOZHI_311_BIN: ${{ github.workspace }}/target/release/mz
+          MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
+          MOZHI_INSTALLER_TEST_MZ: ${{ github.workspace }}/target/release/mz
+        run: |
+          python3 - <<'PYCODE'
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path('compiler/main/Cargo.toml').read_text())['package']['version']
+          if version != '3.11.0':
+              raise SystemExit('This installer/publication workflow supports only Mozhi 3.11.0; refusing to relabel a newer runtime.')
+          PYCODE
+          cargo test --offline --locked --workspace --all-targets
+          cargo build --offline --locked --release -p mozhi -p mozhi-engine
+          sudo apt-get update -qq
+          sudo apt-get install -y libsqlite3-dev
+          make -C interpreter -j2
+          python3 -B tests/native311_test.py
+          python3 -B tests/native311_stdin_test.py
+          python3 -B tests/native311_docs_test.py
+          python3 -B tests/native311_standalone_test.py
+          python3 -B tests/native311_package_test.py
+          python3 -B tests/mz_installer_package_test.py
+          (cd installer && go vet ./... && go test -race ./...)
+          mkdir -p target/mz-installer-native
+          (cd installer && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o ../target/mz-installer-native/mz-installer .)
+          target/mz-installer-native/mz-installer version
+          cp target/release/mz target/mz-installer-native/mz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mz-installer-${{ matrix.target }}
+          path: target/mz-installer-native/
+          retention-days: 14
+          if-no-files-found: error
+  stage:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Retrieve tested native artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download '${{ github.run_id }}' --name mz-installer-linux-x86_64 --dir target/native-x64
+          gh run download '${{ github.run_id }}' --name mz-installer-linux-aarch64 --dir target/native-arm64
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.3'
+          cache: false
+      - name: Stage universal runtime and installer transport candidates
+        run: |
+          python3 -B scripts/mz_installer_package.py \
+            --runtime-x64 target/native-x64/mz --runtime-arm64 target/native-arm64/mz \
+            --installer-x64 target/native-x64/mz-installer --installer-arm64 target/native-arm64/mz-installer \
+            --output target/nxc-candidates
+      - name: Verify the exact staged payload through the installer
+        env:
+          MOZHI_INSTALLER_TEST_ARCHIVE: ${{ github.workspace }}/target/nxc-candidates/mozhi-3.11.0.tar.gz
+        run: cd installer && go test -run TestStagedRuntimeArtifact -v ./...
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mz-installer-candidates-not-published
+          path: target/nxc-candidates/
+          if-no-files-found: error
+      # Deliberately no installer publish step: no verified NXC native executable
+      # selection/PATH contract. Uploading transports is not working publication.
+  publish-runtime:
+    if: inputs.publish_runtime
+    needs: stage
+    runs-on: ubuntu-24.04
+    environment: Mz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Retrieve checked runtime candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download '${{ github.run_id }}' --name mz-installer-candidates-not-published --dir target/nxc-candidates
+      - name: Publish only the runtime using the existing Actions secret
+        env:
+          NXC_TOKEN: ${{ secrets.NXC_TOKEN }}
+        run: |
+          test -n "$NXC_TOKEN" || { echo 'NXC_TOKEN is missing in environment Mz'; exit 1; }
+          python3 -B scripts/mz_nxc_publish.py --runtime target/nxc-candidates/mozhi-3.11.0.tar.gz \
+            --staging target/nxc-candidates/staging.json --receipt target/runtime-publication.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mozhi-nxc-runtime-publication-receipt
+          path: target/runtime-publication.json
+          if-no-files-found: error

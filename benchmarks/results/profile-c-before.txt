@@ -1,0 +1,673 @@
+Flat profile:
+
+Each sample counts as 0.01 seconds.
+  %   cumulative   self              self     total           
+ time   seconds   seconds    calls   s/call   s/call  name    
+ 27.92      0.34     0.34 120000015     0.00     0.00  eval_expression
+ 13.75      0.50     0.17 30000004     0.00     0.00  eval_infix
+ 10.83      0.63     0.13 160000024     0.00     0.00  object_free
+  9.17      0.74     0.11 70000004     0.00     0.00  builtin_socket_send
+  9.17      0.85     0.11 70000003     0.00     0.00  object_int_new
+  6.67      0.93     0.08 10000009     0.00     0.00  eval_statement
+  3.75      0.98     0.05 100000008     0.00     0.00  safe_free
+  3.75      1.02     0.05 50000007     0.00     0.00  env_get
+  3.33      1.06     0.04                             _init
+  2.92      1.10     0.04                             rt_error
+  2.08      1.12     0.03                             env_update
+  1.67      1.14     0.02 20000000     0.00     0.00  env_assign
+  1.67      1.16     0.02                             builtin_push
+  0.83      1.17     0.01 30000009     0.00     0.00  object_null_new
+  0.83      1.18     0.01                             env_get_local
+  0.83      1.19     0.01                             object_new
+  0.42      1.20     0.01        6     0.00     0.00  env_set
+  0.42      1.20     0.01        1     0.01     0.01  call_function_object
+  0.00      1.20     0.00 10000004     0.00     0.00  object_boolean_new
+  0.00      1.20     0.00      582     0.00     0.00  lexer_next_token
+  0.00      1.20     0.00      582     0.00     0.00  token_create
+  0.00      1.20     0.00      580     0.00     0.00  parser_next_token
+  0.00      1.20     0.00      491     0.00     0.00  ast_node_new
+  0.00      1.20     0.00      241     0.00     0.00  parser_parse_expression
+  0.00      1.20     0.00      151     0.00     0.00  parser_parse_identifier
+  0.00      1.20     0.00       79     0.00     0.00  parser_parse_infix
+  0.00      1.20     0.00       76     0.00     0.00  parser_parse_statement
+  0.00      1.20     0.00       52     0.00     0.00  parser_parse_integer
+  0.00      1.20     0.00       37     0.00     0.00  parser_parse_assign
+  0.00      1.20     0.00       31     0.00     0.00  parser_parse_block
+  0.00      1.20     0.00       23     0.00     0.00  parser_parse_string
+  0.00      1.20     0.00       11     0.00     0.00  parser_parse_call
+  0.00      1.20     0.00       10     0.00     0.00  parser_parse_grouped
+  0.00      1.20     0.00       10     0.00     0.00  parser_parse_index
+  0.00      1.20     0.00        6     0.00     0.00  env_alloc_entry
+  0.00      1.20     0.00        5     0.00     0.00  parser_parse_if
+  0.00      1.20     0.00        4     0.00     0.00  object_string_new
+  0.00      1.20     0.00        2     0.00     0.00  env_retain
+  0.00      1.20     0.00        2     0.00     0.00  lexer_set_diagnostics
+  0.00      1.20     0.00        2     0.00     0.00  mz_diag_set_source
+  0.00      1.20     0.00        2     0.00     0.00  mz_pkg_set_current_dir
+  0.00      1.20     0.00        2     0.00     0.00  object_function_new
+  0.00      1.20     0.00        2     0.00     0.00  parser_parse_array
+  0.00      1.20     0.00        2     0.00     0.00  parser_parse_boolean
+  0.00      1.20     0.00        2     0.00     0.00  parser_parse_function_params
+  0.00      1.20     0.00        2     0.00     0.00  token_free
+  0.00      1.20     0.00        1     0.00     0.00  ast_node_free
+  0.00      1.20     0.00        1     0.00     0.00  builtin_print
+  0.00      1.20     0.00        1     0.00     0.00  display_append
+  0.00      1.20     0.00        1     0.00     0.00  display_object
+  0.00      1.20     0.00        1     0.00     0.00  env_free
+  0.00      1.20     0.00        1     0.00     0.00  env_new
+  0.00      1.20     0.00        1     0.00     0.00  env_release
+  0.00      1.20     0.00        1     0.00     0.00  interpreter_free
+  0.00      1.20     0.00        1     0.00     0.00  interpreter_new
+  0.00      1.20     0.00        1     0.00     1.06  interpreter_run
+  0.00      1.20     0.00        1     0.00     0.00  interpreter_set_diagnostics
+  0.00      1.20     0.00        1     0.00     0.00  lexer_free
+  0.00      1.20     0.00        1     0.00     0.00  lexer_new
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_error_count
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_finalize
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_free
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_init
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_render
+  0.00      1.20     0.00        1     0.00     0.00  mz_diag_set_output_mode
+  0.00      1.20     0.00        1     0.00     0.00  mz_pkg_current_dir
+  0.00      1.20     0.00        1     0.00     0.00  object_array_new
+  0.00      1.20     0.00        1     0.00     0.00  object_builtin_new
+  0.00      1.20     0.00        1     0.00     0.00  object_set_script_args
+  0.00      1.20     0.00        1     0.00     0.00  parser_free
+  0.00      1.20     0.00        1     0.00     0.00  parser_new
+  0.00      1.20     0.00        1     0.00     0.00  parser_parse_map_literal
+  0.00      1.20     0.00        1     0.00     0.00  parser_parse_program
+  0.00      1.20     0.00        1     0.00     0.00  parser_set_diagnostics
+  0.00      1.20     0.00        1     0.00     0.00  read_file_content
+
+ %         the percentage of the total running time of the
+time       program used by this function.
+
+cumulative a running sum of the number of seconds accounted
+ seconds   for by this function and those listed above it.
+
+ self      the number of seconds accounted for by this
+seconds    function alone.  This is the major sort for this
+           listing.
+
+calls      the number of times this function was invoked, if
+           this function is profiled, else blank.
+
+ self      the average number of milliseconds spent in this
+ms/call    function per call, if this function is profiled,
+	   else blank.
+
+ total     the average number of milliseconds spent in this
+ms/call    function and its descendents per call, if this
+	   function is profiled, else blank.
+
+name       the name of the function.  This is the minor sort
+           for this listing. The index shows the location of
+	   the function in the gprof listing. If the index is
+	   in parenthesis it shows where it would appear in
+	   the gprof listing if it were to be printed.
+
+Copyright (C) 2012-2023 Free Software Foundation, Inc.
+
+Copying and distribution of this file, with or without modification,
+are permitted in any medium without royalty provided the copyright
+notice and this notice are preserved.
+
+		     Call graph (explanation follows)
+
+
+granularity: each sample hit covers 2 byte(s) for 0.83% of 1.20 seconds
+
+index % time    self  children    called     name
+                                                 <spontaneous>
+[1]     88.3    0.00    1.06                 run_file [1]
+                0.00    1.06       1/1           interpreter_run [2]
+                0.00    0.00       1/160000024     object_free [6]
+                0.00    0.00       2/2           mz_pkg_set_current_dir [46]
+                0.00    0.00       1/1           read_file_content [79]
+                0.00    0.00       1/1           mz_diag_init [67]
+                0.00    0.00       1/2           mz_diag_set_source [45]
+                0.00    0.00       1/1           interpreter_new [60]
+                0.00    0.00       1/1           mz_diag_set_output_mode [69]
+                0.00    0.00       1/1           mz_pkg_current_dir [70]
+                0.00    0.00       1/1           interpreter_set_diagnostics [61]
+                0.00    0.00       1/1           mz_diag_finalize [65]
+                0.00    0.00       1/1           mz_diag_error_count [64]
+                0.00    0.00       1/1           mz_diag_render [68]
+                0.00    0.00       1/1           interpreter_free [59]
+                0.00    0.00       1/1           mz_diag_free [66]
+-----------------------------------------------
+                0.00    1.06       1/1           run_file [1]
+[2]     88.3    0.00    1.06       1         interpreter_run [2]
+                0.47    0.39       9/11          eval_statement <cycle 1> [7]
+                0.11    0.09       2/11          eval_expression <cycle 1> [4]
+                0.01    0.00       1/1           call_function_object [20]
+                0.00    0.00       8/160000024     object_free [6]
+                0.00    0.00       7/30000009     object_null_new [17]
+                0.00    0.00       2/2           lexer_set_diagnostics [44]
+                0.00    0.00       1/1           parser_new [75]
+                0.00    0.00       1/1           lexer_new [63]
+                0.00    0.00       1/2           mz_diag_set_source [45]
+                0.00    0.00       1/1           parser_set_diagnostics [78]
+                0.00    0.00       1/1           parser_parse_program [77]
+                0.00    0.00       1/1           parser_free [74]
+                0.00    0.00       1/1           ast_node_free [52]
+                0.00    0.00       1/1           lexer_free [62]
+-----------------------------------------------
+[3]     87.9    0.58    0.48      11+160000017 <cycle 1 as a whole> [3]
+                0.34    0.16 120000015+30000006     eval_expression <cycle 1> [4]
+                0.17    0.28 30000004+20000000     eval_infix <cycle 1> [5]
+                0.08    0.03 10000009+20000001     eval_statement <cycle 1> [7]
+-----------------------------------------------
+                             30000006             eval_expression <cycle 1> [4]
+                             20000005             eval_statement <cycle 1> [7]
+                             100000008             eval_infix <cycle 1> [5]
+                0.11    0.09       2/11          interpreter_run [2]
+[4]     41.3    0.34    0.16 120000015+30000006 eval_expression <cycle 1> [4]
+                0.02    0.05 20000000/20000000     env_assign [10]
+                0.05    0.00 50000007/50000007     env_get [12]
+                0.03    0.00 20000000/70000003     object_int_new [9]
+                0.02    0.00 20000004/160000024     object_free [6]
+                0.00    0.00 10000004/10000004     object_boolean_new [24]
+                0.00    0.00       1/1           object_builtin_new [72]
+                             30000004             eval_infix <cycle 1> [5]
+                             10000000             eval_statement <cycle 1> [7]
+                             30000006             eval_expression <cycle 1> [4]
+-----------------------------------------------
+                             20000000             eval_infix <cycle 1> [5]
+                             30000004             eval_expression <cycle 1> [4]
+[5]     37.4    0.17    0.28 30000004+20000000 eval_infix <cycle 1> [5]
+                0.08    0.00 100000008/160000024     object_free [6]
+                0.08    0.00 50000003/70000004     builtin_socket_send [8]
+                0.08    0.00 50000000/70000003     object_int_new [9]
+                0.05    0.00 100000008/100000008     safe_free [11]
+                0.00    0.00       3/4           object_string_new [42]
+                             100000008             eval_expression <cycle 1> [4]
+                             20000000             eval_infix <cycle 1> [5]
+-----------------------------------------------
+                0.00    0.00       1/160000024     run_file [1]
+                0.00    0.00       2/160000024     call_function_object [20]
+                0.00    0.00       8/160000024     interpreter_run [2]
+                0.02    0.00 20000000/160000024     env_assign [10]
+                0.02    0.00 20000001/160000024     eval_statement <cycle 1> [7]
+                0.02    0.00 20000004/160000024     eval_expression <cycle 1> [4]
+                0.08    0.00 100000008/160000024     eval_infix <cycle 1> [5]
+[6]     10.8    0.13    0.00 160000024         object_free [6]
+-----------------------------------------------
+                             20000001             eval_statement <cycle 1> [7]
+                             10000000             eval_expression <cycle 1> [4]
+                0.47    0.39       9/11          interpreter_run [2]
+[7]      9.3    0.08    0.03 10000009+20000001 eval_statement <cycle 1> [7]
+                0.02    0.00 20000001/160000024     object_free [6]
+                0.01    0.00 30000002/30000009     object_null_new [17]
+                0.01    0.00       6/6           env_set [21]
+                0.00    0.00       3/70000003     object_int_new [9]
+                0.00    0.00       2/491         ast_node_new [28]
+                0.00    0.00       2/2           object_function_new [47]
+                0.00    0.00       1/4           object_string_new [42]
+                             20000005             eval_expression <cycle 1> [4]
+                             20000001             eval_statement <cycle 1> [7]
+-----------------------------------------------
+                0.00    0.00       1/70000004     call_function_object [20]
+                0.03    0.00 20000000/70000004     env_assign [10]
+                0.08    0.00 50000003/70000004     eval_infix <cycle 1> [5]
+[8]      9.2    0.11    0.00 70000004         builtin_socket_send [8]
+-----------------------------------------------
+                0.00    0.00       3/70000003     eval_statement <cycle 1> [7]
+                0.03    0.00 20000000/70000003     eval_expression <cycle 1> [4]
+                0.08    0.00 50000000/70000003     eval_infix <cycle 1> [5]
+[9]      9.2    0.11    0.00 70000003         object_int_new [9]
+-----------------------------------------------
+                0.02    0.05 20000000/20000000     eval_expression <cycle 1> [4]
+[10]     5.6    0.02    0.05 20000000         env_assign [10]
+                0.03    0.00 20000000/70000004     builtin_socket_send [8]
+                0.02    0.00 20000000/160000024     object_free [6]
+-----------------------------------------------
+                0.05    0.00 100000008/100000008     eval_infix <cycle 1> [5]
+[11]     3.7    0.05    0.00 100000008         safe_free [11]
+-----------------------------------------------
+                0.05    0.00 50000007/50000007     eval_expression <cycle 1> [4]
+[12]     3.7    0.05    0.00 50000007         env_get [12]
+-----------------------------------------------
+                                                 <spontaneous>
+[13]     3.3    0.04    0.00                 _init [13]
+-----------------------------------------------
+                                                 <spontaneous>
+[14]     2.9    0.04    0.00                 rt_error [14]
+-----------------------------------------------
+                                                 <spontaneous>
+[15]     2.1    0.03    0.00                 env_update [15]
+-----------------------------------------------
+                                                 <spontaneous>
+[16]     1.7    0.02    0.00                 builtin_push [16]
+-----------------------------------------------
+                0.00    0.00       7/30000009     interpreter_run [2]
+                0.01    0.00 30000002/30000009     eval_statement <cycle 1> [7]
+[17]     0.8    0.01    0.00 30000009         object_null_new [17]
+-----------------------------------------------
+                                                 <spontaneous>
+[18]     0.8    0.01    0.00                 env_get_local [18]
+-----------------------------------------------
+                                                 <spontaneous>
+[19]     0.8    0.01    0.00                 object_new [19]
+-----------------------------------------------
+                0.01    0.00       1/1           interpreter_run [2]
+[20]     0.4    0.01    0.00       1         call_function_object [20]
+                0.00    0.00       2/160000024     object_free [6]
+                0.00    0.00       1/70000004     builtin_socket_send [8]
+                0.00    0.00       1/1           object_array_new [71]
+                0.00    0.00       1/1           builtin_print [53]
+-----------------------------------------------
+                0.01    0.00       6/6           eval_statement <cycle 1> [7]
+[21]     0.4    0.01    0.00       6         env_set [21]
+                0.00    0.00       6/6           env_alloc_entry [40]
+-----------------------------------------------
+[22]     0.0    0.00    0.00      84+307     <cycle 2 as a whole> [22]
+                0.00    0.00     241             parser_parse_expression <cycle 2> [29]
+                0.00    0.00      79             parser_parse_infix <cycle 2> [31]
+                0.00    0.00      37             parser_parse_assign <cycle 2> [34]
+                0.00    0.00      11             parser_parse_call <cycle 2> [37]
+                0.00    0.00      10             parser_parse_index <cycle 2> [39]
+                0.00    0.00      10             parser_parse_grouped <cycle 2> [38]
+                0.00    0.00       2             parser_parse_array <cycle 2> [48]
+                0.00    0.00       1             parser_parse_map_literal <cycle 2> [76]
+-----------------------------------------------
+[23]     0.0    0.00    0.00       9+103     <cycle 3 as a whole> [23]
+                0.00    0.00      76             parser_parse_statement <cycle 3> [32]
+                0.00    0.00      31             parser_parse_block <cycle 3> [35]
+                0.00    0.00       5+11          parser_parse_if <cycle 3> [41]
+-----------------------------------------------
+                0.00    0.00 10000004/10000004     eval_expression <cycle 1> [4]
+[24]     0.0    0.00    0.00 10000004         object_boolean_new [24]
+-----------------------------------------------
+                0.00    0.00       2/582         parser_new [75]
+                0.00    0.00     580/582         parser_next_token [27]
+[25]     0.0    0.00    0.00     582         lexer_next_token [25]
+                0.00    0.00     580/582         token_create [26]
+-----------------------------------------------
+                0.00    0.00       2/582         parser_next_token [27]
+                0.00    0.00     580/582         lexer_next_token [25]
+[26]     0.0    0.00    0.00     582         token_create [26]
+-----------------------------------------------
+                0.00    0.00       6/580         parser_parse_function_params [50]
+                0.00    0.00       7/580         parser_parse_array <cycle 2> [48]
+                0.00    0.00       8/580         parser_parse_map_literal <cycle 2> [76]
+                0.00    0.00       8/580         parser_parse_program [77]
+                0.00    0.00      20/580         parser_parse_index <cycle 2> [39]
+                0.00    0.00      20/580         parser_parse_grouped <cycle 2> [38]
+                0.00    0.00      32/580         parser_parse_call <cycle 2> [37]
+                0.00    0.00      37/580         parser_parse_assign <cycle 2> [34]
+                0.00    0.00      38/580         parser_parse_if <cycle 3> [41]
+                0.00    0.00      58/580         parser_parse_statement <cycle 3> [32]
+                0.00    0.00      79/580         parser_parse_infix <cycle 2> [31]
+                0.00    0.00     130/580         parser_parse_block <cycle 3> [35]
+                0.00    0.00     137/580         parser_parse_expression <cycle 2> [29]
+[27]     0.0    0.00    0.00     580         parser_next_token [27]
+                0.00    0.00     580/582         lexer_next_token [25]
+                0.00    0.00       2/582         token_create [26]
+-----------------------------------------------
+                0.00    0.00       1/491         parser_parse_program [77]
+                0.00    0.00       2/491         eval_statement <cycle 1> [7]
+                0.00    0.00       2/491         parser_parse_boolean [49]
+                0.00    0.00       2/491         parser_parse_array <cycle 2> [48]
+                0.00    0.00       3/491         parser_parse_map_literal <cycle 2> [76]
+                0.00    0.00      10/491         parser_parse_index <cycle 2> [39]
+                0.00    0.00      11/491         parser_parse_call <cycle 2> [37]
+                0.00    0.00      16/491         parser_parse_if <cycle 3> [41]
+                0.00    0.00      23/491         parser_parse_string [36]
+                0.00    0.00      32/491         parser_parse_block <cycle 3> [35]
+                0.00    0.00      37/491         parser_parse_assign <cycle 2> [34]
+                0.00    0.00      52/491         parser_parse_integer [33]
+                0.00    0.00      70/491         parser_parse_statement <cycle 3> [32]
+                0.00    0.00      79/491         parser_parse_infix <cycle 2> [31]
+                0.00    0.00     151/491         parser_parse_expression <cycle 2> [29]
+[28]     0.0    0.00    0.00     491         ast_node_new [28]
+-----------------------------------------------
+                                   2             parser_parse_map_literal <cycle 2> [76]
+                                   3             parser_parse_array <cycle 2> [48]
+                                  10             parser_parse_index <cycle 2> [39]
+                                  10             parser_parse_grouped <cycle 2> [38]
+                                  16             parser_parse_call <cycle 2> [37]
+                                  37             parser_parse_assign <cycle 2> [34]
+                                  79             parser_parse_infix <cycle 2> [31]
+                0.00    0.00      16/84          parser_parse_if <cycle 3> [41]
+                0.00    0.00      68/84          parser_parse_statement <cycle 3> [32]
+[29]     0.0    0.00    0.00     241         parser_parse_expression <cycle 2> [29]
+                0.00    0.00     151/491         ast_node_new [28]
+                0.00    0.00     151/151         parser_parse_identifier [30]
+                0.00    0.00     137/580         parser_next_token [27]
+                0.00    0.00      52/52          parser_parse_integer [33]
+                0.00    0.00      23/23          parser_parse_string [36]
+                0.00    0.00       2/2           parser_parse_boolean [49]
+                                  79             parser_parse_infix <cycle 2> [31]
+                                  37             parser_parse_assign <cycle 2> [34]
+                                  11             parser_parse_call <cycle 2> [37]
+                                  10             parser_parse_grouped <cycle 2> [38]
+                                  10             parser_parse_index <cycle 2> [39]
+                                   2             parser_parse_array <cycle 2> [48]
+                                   1             parser_parse_map_literal <cycle 2> [76]
+-----------------------------------------------
+                0.00    0.00     151/151         parser_parse_expression <cycle 2> [29]
+[30]     0.0    0.00    0.00     151         parser_parse_identifier [30]
+-----------------------------------------------
+                                  79             parser_parse_expression <cycle 2> [29]
+[31]     0.0    0.00    0.00      79         parser_parse_infix <cycle 2> [31]
+                0.00    0.00      79/491         ast_node_new [28]
+                0.00    0.00      79/580         parser_next_token [27]
+                                  79             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                                  68             parser_parse_block <cycle 3> [35]
+                0.00    0.00       8/9           parser_parse_program [77]
+[32]     0.0    0.00    0.00      76         parser_parse_statement <cycle 3> [32]
+                0.00    0.00      70/491         ast_node_new [28]
+                0.00    0.00      68/84          parser_parse_expression <cycle 2> [29]
+                0.00    0.00      58/580         parser_next_token [27]
+                0.00    0.00       2/2           parser_parse_function_params [50]
+                                  15             parser_parse_block <cycle 3> [35]
+-----------------------------------------------
+                0.00    0.00      52/52          parser_parse_expression <cycle 2> [29]
+[33]     0.0    0.00    0.00      52         parser_parse_integer [33]
+                0.00    0.00      52/491         ast_node_new [28]
+-----------------------------------------------
+                                  37             parser_parse_expression <cycle 2> [29]
+[34]     0.0    0.00    0.00      37         parser_parse_assign <cycle 2> [34]
+                0.00    0.00      37/491         ast_node_new [28]
+                0.00    0.00      37/580         parser_next_token [27]
+                                  37             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                                  15             parser_parse_statement <cycle 3> [32]
+                                  16             parser_parse_if <cycle 3> [41]
+[35]     0.0    0.00    0.00      31         parser_parse_block <cycle 3> [35]
+                0.00    0.00     130/580         parser_next_token [27]
+                0.00    0.00      32/491         ast_node_new [28]
+                                  68             parser_parse_statement <cycle 3> [32]
+                                   4             parser_parse_if <cycle 3> [41]
+-----------------------------------------------
+                0.00    0.00      23/23          parser_parse_expression <cycle 2> [29]
+[36]     0.0    0.00    0.00      23         parser_parse_string [36]
+                0.00    0.00      23/491         ast_node_new [28]
+-----------------------------------------------
+                                  11             parser_parse_expression <cycle 2> [29]
+[37]     0.0    0.00    0.00      11         parser_parse_call <cycle 2> [37]
+                0.00    0.00      32/580         parser_next_token [27]
+                0.00    0.00      11/491         ast_node_new [28]
+                                  16             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                                  10             parser_parse_expression <cycle 2> [29]
+[38]     0.0    0.00    0.00      10         parser_parse_grouped <cycle 2> [38]
+                0.00    0.00      20/580         parser_next_token [27]
+                                  10             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                                  10             parser_parse_expression <cycle 2> [29]
+[39]     0.0    0.00    0.00      10         parser_parse_index <cycle 2> [39]
+                0.00    0.00      20/580         parser_next_token [27]
+                0.00    0.00      10/491         ast_node_new [28]
+                                  10             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                0.00    0.00       6/6           env_set [21]
+[40]     0.0    0.00    0.00       6         env_alloc_entry [40]
+-----------------------------------------------
+                                  11             parser_parse_if <cycle 3> [41]
+                                   4             parser_parse_block <cycle 3> [35]
+                0.00    0.00       1/9           parser_parse_program [77]
+[41]     0.0    0.00    0.00       5+11      parser_parse_if <cycle 3> [41]
+                0.00    0.00      38/580         parser_next_token [27]
+                0.00    0.00      16/491         ast_node_new [28]
+                0.00    0.00      16/84          parser_parse_expression <cycle 2> [29]
+                                  16             parser_parse_block <cycle 3> [35]
+                                  11             parser_parse_if <cycle 3> [41]
+-----------------------------------------------
+                0.00    0.00       1/4           eval_statement <cycle 1> [7]
+                0.00    0.00       3/4           eval_infix <cycle 1> [5]
+[42]     0.0    0.00    0.00       4         object_string_new [42]
+-----------------------------------------------
+                0.00    0.00       2/2           object_function_new [47]
+[43]     0.0    0.00    0.00       2         env_retain [43]
+-----------------------------------------------
+                0.00    0.00       2/2           interpreter_run [2]
+[44]     0.0    0.00    0.00       2         lexer_set_diagnostics [44]
+-----------------------------------------------
+                0.00    0.00       1/2           interpreter_run [2]
+                0.00    0.00       1/2           run_file [1]
+[45]     0.0    0.00    0.00       2         mz_diag_set_source [45]
+-----------------------------------------------
+                0.00    0.00       2/2           run_file [1]
+[46]     0.0    0.00    0.00       2         mz_pkg_set_current_dir [46]
+-----------------------------------------------
+                0.00    0.00       2/2           eval_statement <cycle 1> [7]
+[47]     0.0    0.00    0.00       2         object_function_new [47]
+                0.00    0.00       2/2           env_retain [43]
+-----------------------------------------------
+                                   2             parser_parse_expression <cycle 2> [29]
+[48]     0.0    0.00    0.00       2         parser_parse_array <cycle 2> [48]
+                0.00    0.00       7/580         parser_next_token [27]
+                0.00    0.00       2/491         ast_node_new [28]
+                                   3             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                0.00    0.00       2/2           parser_parse_expression <cycle 2> [29]
+[49]     0.0    0.00    0.00       2         parser_parse_boolean [49]
+                0.00    0.00       2/491         ast_node_new [28]
+-----------------------------------------------
+                0.00    0.00       2/2           parser_parse_statement <cycle 3> [32]
+[50]     0.0    0.00    0.00       2         parser_parse_function_params [50]
+                0.00    0.00       6/580         parser_next_token [27]
+-----------------------------------------------
+                0.00    0.00       2/2           parser_free [74]
+[51]     0.0    0.00    0.00       2         token_free [51]
+-----------------------------------------------
+                                 489             ast_node_free [52]
+                0.00    0.00       1/1           interpreter_run [2]
+[52]     0.0    0.00    0.00       1+489     ast_node_free [52]
+                                 489             ast_node_free [52]
+-----------------------------------------------
+                0.00    0.00       1/1           call_function_object [20]
+[53]     0.0    0.00    0.00       1         builtin_print [53]
+                0.00    0.00       1/1           display_object [55]
+-----------------------------------------------
+                0.00    0.00       1/1           display_object [55]
+[54]     0.0    0.00    0.00       1         display_append [54]
+-----------------------------------------------
+                0.00    0.00       1/1           builtin_print [53]
+[55]     0.0    0.00    0.00       1         display_object [55]
+                0.00    0.00       1/1           display_append [54]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_free [59]
+[56]     0.0    0.00    0.00       1         env_free [56]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_new [60]
+[57]     0.0    0.00    0.00       1         env_new [57]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_free [59]
+[58]     0.0    0.00    0.00       1         env_release [58]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[59]     0.0    0.00    0.00       1         interpreter_free [59]
+                0.00    0.00       1/1           env_release [58]
+                0.00    0.00       1/1           env_free [56]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[60]     0.0    0.00    0.00       1         interpreter_new [60]
+                0.00    0.00       1/1           env_new [57]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[61]     0.0    0.00    0.00       1         interpreter_set_diagnostics [61]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[62]     0.0    0.00    0.00       1         lexer_free [62]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[63]     0.0    0.00    0.00       1         lexer_new [63]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[64]     0.0    0.00    0.00       1         mz_diag_error_count [64]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[65]     0.0    0.00    0.00       1         mz_diag_finalize [65]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[66]     0.0    0.00    0.00       1         mz_diag_free [66]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[67]     0.0    0.00    0.00       1         mz_diag_init [67]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[68]     0.0    0.00    0.00       1         mz_diag_render [68]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[69]     0.0    0.00    0.00       1         mz_diag_set_output_mode [69]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[70]     0.0    0.00    0.00       1         mz_pkg_current_dir [70]
+-----------------------------------------------
+                0.00    0.00       1/1           call_function_object [20]
+[71]     0.0    0.00    0.00       1         object_array_new [71]
+-----------------------------------------------
+                0.00    0.00       1/1           eval_expression <cycle 1> [4]
+[72]     0.0    0.00    0.00       1         object_builtin_new [72]
+-----------------------------------------------
+                0.00    0.00       1/1           main [279]
+[73]     0.0    0.00    0.00       1         object_set_script_args [73]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[74]     0.0    0.00    0.00       1         parser_free [74]
+                0.00    0.00       2/2           token_free [51]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[75]     0.0    0.00    0.00       1         parser_new [75]
+                0.00    0.00       2/582         lexer_next_token [25]
+-----------------------------------------------
+                                   1             parser_parse_expression <cycle 2> [29]
+[76]     0.0    0.00    0.00       1         parser_parse_map_literal <cycle 2> [76]
+                0.00    0.00       8/580         parser_next_token [27]
+                0.00    0.00       3/491         ast_node_new [28]
+                                   2             parser_parse_expression <cycle 2> [29]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[77]     0.0    0.00    0.00       1         parser_parse_program [77]
+                0.00    0.00       8/9           parser_parse_statement <cycle 3> [32]
+                0.00    0.00       8/580         parser_next_token [27]
+                0.00    0.00       1/491         ast_node_new [28]
+                0.00    0.00       1/9           parser_parse_if <cycle 3> [41]
+-----------------------------------------------
+                0.00    0.00       1/1           interpreter_run [2]
+[78]     0.0    0.00    0.00       1         parser_set_diagnostics [78]
+-----------------------------------------------
+                0.00    0.00       1/1           run_file [1]
+[79]     0.0    0.00    0.00       1         read_file_content [79]
+-----------------------------------------------
+
+ This table describes the call tree of the program, and was sorted by
+ the total amount of time spent in each function and its children.
+
+ Each entry in this table consists of several lines.  The line with the
+ index number at the left hand margin lists the current function.
+ The lines above it list the functions that called this function,
+ and the lines below it list the functions this one called.
+ This line lists:
+     index	A unique number given to each element of the table.
+		Index numbers are sorted numerically.
+		The index number is printed next to every function name so
+		it is easier to look up where the function is in the table.
+
+     % time	This is the percentage of the `total' time that was spent
+		in this function and its children.  Note that due to
+		different viewpoints, functions excluded by options, etc,
+		these numbers will NOT add up to 100%.
+
+     self	This is the total amount of time spent in this function.
+
+     children	This is the total amount of time propagated into this
+		function by its children.
+
+     called	This is the number of times the function was called.
+		If the function called itself recursively, the number
+		only includes non-recursive calls, and is followed by
+		a `+' and the number of recursive calls.
+
+     name	The name of the current function.  The index number is
+		printed after it.  If the function is a member of a
+		cycle, the cycle number is printed between the
+		function's name and the index number.
+
+
+ For the function's parents, the fields have the following meanings:
+
+     self	This is the amount of time that was propagated directly
+		from the function into this parent.
+
+     children	This is the amount of time that was propagated from
+		the function's children into this parent.
+
+     called	This is the number of times this parent called the
+		function `/' the total number of times the function
+		was called.  Recursive calls to the function are not
+		included in the number after the `/'.
+
+     name	This is the name of the parent.  The parent's index
+		number is printed after it.  If the parent is a
+		member of a cycle, the cycle number is printed between
+		the name and the index number.
+
+ If the parents of the function cannot be determined, the word
+ `<spontaneous>' is printed in the `name' field, and all the other
+ fields are blank.
+
+ For the function's children, the fields have the following meanings:
+
+     self	This is the amount of time that was propagated directly
+		from the child into the function.
+
+     children	This is the amount of time that was propagated from the
+		child's children to the function.
+
+     called	This is the number of times the function called
+		this child `/' the total number of times the child
+		was called.  Recursive calls by the child are not
+		listed in the number after the `/'.
+
+     name	This is the name of the child.  The child's index
+		number is printed after it.  If the child is a
+		member of a cycle, the cycle number is printed
+		between the name and the index number.
+
+ If there are any cycles (circles) in the call graph, there is an
+ entry for the cycle-as-a-whole.  This entry shows who called the
+ cycle (as parents) and the members of the cycle (as children.)
+ The `+' recursive calls entry shows the number of function calls that
+ were internal to the cycle, and the calls entry for each member shows,
+ for that member, how many times it was called from other members of
+ the cycle.
+
+Copyright (C) 2012-2023 Free Software Foundation, Inc.
+
+Copying and distribution of this file, with or without modification,
+are permitted in any medium without royalty provided the copyright
+notice and this notice are preserved.
+
+Index by function name
+
+  [13] _init                  [62] lexer_free             [48] parser_parse_array (parser.c)
+  [52] ast_node_free          [63] lexer_new              [34] parser_parse_assign (parser.c)
+  [28] ast_node_new           [25] lexer_next_token       [35] parser_parse_block (parser.c)
+  [53] builtin_print (object.c) [44] lexer_set_diagnostics [49] parser_parse_boolean (parser.c)
+  [16] builtin_push (object.c) [64] mz_diag_error_count   [37] parser_parse_call (parser.c)
+   [8] builtin_socket_send (object.c) [65] mz_diag_finalize [29] parser_parse_expression (parser.c)
+  [20] call_function_object (interpreter.c) [66] mz_diag_free [50] parser_parse_function_params (parser.c)
+  [54] display_append (object.c) [67] mz_diag_init        [38] parser_parse_grouped (parser.c)
+  [55] display_object (object.c) [68] mz_diag_render      [30] parser_parse_identifier (parser.c)
+  [40] env_alloc_entry (environment.c) [69] mz_diag_set_output_mode [41] parser_parse_if (parser.c)
+  [10] env_assign             [45] mz_diag_set_source     [39] parser_parse_index (parser.c)
+  [56] env_free               [70] mz_pkg_current_dir     [31] parser_parse_infix (parser.c)
+  [12] env_get                [46] mz_pkg_set_current_dir [33] parser_parse_integer (parser.c)
+  [18] env_get_local          [71] object_array_new       [76] parser_parse_map_literal (parser.c)
+  [57] env_new                [24] object_boolean_new     [77] parser_parse_program
+  [58] env_release            [72] object_builtin_new     [32] parser_parse_statement (parser.c)
+  [43] env_retain              [6] object_free            [36] parser_parse_string (parser.c)
+  [21] env_set                [47] object_function_new    [78] parser_set_diagnostics
+  [15] env_update              [9] object_int_new         [79] read_file_content (main.c)
+   [4] eval_expression (interpreter.c) [19] object_new    [14] rt_error (interpreter.c)
+   [5] eval_infix (interpreter.c) [17] object_null_new    [11] safe_free (interpreter.c)
+   [7] eval_statement (interpreter.c) [73] object_set_script_args [26] token_create
+  [59] interpreter_free       [42] object_string_new      [51] token_free
+  [60] interpreter_new        [74] parser_free             [3] <cycle 1>
+   [2] interpreter_run        [75] parser_new             [22] <cycle 2>
+  [61] interpreter_set_diagnostics [27] parser_next_token (parser.c) [23] <cycle 3>

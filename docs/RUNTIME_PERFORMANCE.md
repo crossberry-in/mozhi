@@ -15,6 +15,16 @@ The repository was surveyed across `interpreter/`, `mozhi-fast/`, the top-level
 compiler/runtime crates, standard libraries, npm CLI, tests, and both benchmark
 directories. Not every file or platform has been exhaustively audited.
 
+## Public CLI and release scope
+
+Mozhi 3.10.0 exposes one public CLI: `mozhi`, alias `mz`. Its npm Linux
+executables contain the internal native compiler, invoked through
+`mozhi build` / `mz build`. The standalone VM paths used in this report and
+the benchmark harness are contributor tools, not a second language or a
+required user installation. See [single-CLI architecture](SINGLE_CLI.md).
+Historical before/after measurements below retain their original scope;
+publishing 3.10.0 does not complete the partial benchmark matrix.
+
 ## Existing execution architecture
 
 1. **C interpreter (`interpreter/`)**: lexer/parser produce heap-owned AST nodes;

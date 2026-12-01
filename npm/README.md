@@ -1,5 +1,12 @@
 # @crossberryweb/mozhi — official npm distribution
 
+> This page documents the **3.10 npm CLI**, not the NXC 3.11 native scalar runtime.
+> Native 3.11 uses `mz build h.mz` / `mz run h.mzx`, or
+> `mz build h.mz --standalone -o h` / `./h` for direct execution. MZX is not an
+> OS executable. See the [native manual](../docs/native311/index.md),
+> [variables](../docs/native311/variables.md) and [functions](../docs/native311/functions.md).
+> NXC `admin/mozhi@3.11.0` publication does not imply npm 3.11 publication.
+
 The [Mozhi](https://crossberry-in.github.io/mozhi-doc/) programming language,
 delivered as pre-built native binaries through npm.
 
@@ -13,35 +20,68 @@ mz run app.mz        # short alias — same binary, identical behavior
 Both are installed by npm from the same launcher, so `mz` and `mozhi` are
 always in sync: same version, same flags, same exit codes.
 
+## Install or upgrade
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+mozhi --version                    # Mozhi 3.10.0
+mz --version                       # Mozhi 3.10.0
+```
+
+Use `@crossberryweb/mozhi@3.10.0` instead of `@latest` to pin this release.
+
 ## Requirements
 
 - **Node.js ≥ 22** — any currently supported release line: 22.x (Maintenance
   LTS), 24.x (LTS) or 26.x (Current). Node.js 14, 16, 18 and 20 have reached
   end of life and are no longer supported; on those lines the launcher still
   works (it only uses `child_process`, `fs` and `path`) but prints a one-time
-  end-of-life notice. The launcher starts the Mozhi runtime included with the distribution.
+  end-of-life notice. The launcher starts the included Mozhi runtime.
+- **Linux x64 or ARM64** for the bundled executables.
+- **Only for native builds:** a host C compiler (`cc`, or an executable path
+  in `CC`) and its development/linker libraries. Interpreted programs do not
+  need these tools. Rust is needed only to build Mozhi itself from source.
 
 ## New in 3.10.0
 
-- `mz install <name>` falls back to NxMirror when a name is absent from the
-  existing registry. Use `mz install nx:<name>[@version]` explicitly.
-- The interpreter imports manifest-based packages directly from `nx_modules/`,
-  including sibling dependencies installed by `nxc install`.
-- `[build] mode = "native"`, `output`, and `release` configure numeric
-  machine-code builds through `mozhi build` or `mz build`. This release of
-  the package links the internal compiler into Mozhi; no separate Mozhi
-  compiler is installed or required on PATH. A host C compiler (`cc`, or
-  the executable named by `CC`) and development libraries are still needed.
-  Previously published 3.9.0 artifacts do not contain this integration.
-- `mz pkg build/publish --native` can include an optional manifest-declared
-  executable alongside importable source. Installation never builds or
-  executes downloaded tools automatically.
+- The internal compiler is linked into the Linux x64/ARM64 Mozhi executable.
+  Use `mozhi build` or `mz build`; there is no separate Mozhi compiler to
+  install. The old `MOZHI_FAST_BIN` setting is ignored by the public CLI.
+- A single `[build] mode` chooses `"interpreter"` (default) or `"native"`;
+  `output` and `release` configure the artifact path and optimization level.
+- Runtime optimizations and verified regression/benchmark tooling are
+  included. Performance depends on workload; no fixed runtime is promised.
+
+### Native build example
+
+In a new directory with `main.mz` containing `echo(6 * 7)`:
+
+```sh
+mozhi build --mode native --release -o dist/release/tool
+./dist/release/tool                 # 42
+mz build --mode native --debug -o debug/tool
+```
+
+For project configuration, see the
+[build guide](https://github.com/crossberry-in/mozhi/blob/arena/5489fe5b-mozhi/docs/BUILD.md).
+
+### Retained from 3.9.0
+
+- NxMirror fallback for `mz install <name>`, with explicit
+  `mz install nx:<name>[@version]` selection.
+- Interpreter imports from `nx_modules/`, including sibling dependencies
+  installed by `nxc install`.
+- `mz pkg build/publish --native` for optional manifest-declared executables
+  alongside importable source. Installation never builds or executes tools.
+
+The older 3.9.0 npm artifact is immutable and does not contain the integrated
+compiler. Upgrade to 3.10.0 or later to avoid a separate compiler dependency.
 
 Native compilation supports numeric functions/control flow and literal
 printing, not imports, web modules or the full dynamic type system. It uses
 C `double`; it does not guarantee exact 64-bit integers or a fixed runtime.
 Executables are host-specific, and source remains required for package
-imports. See [native build documentation](https://github.com/crossberry-in/mozhi/blob/main/docs/BUILD.md).
+imports. See [native build documentation](https://github.com/crossberry-in/mozhi/blob/arena/5489fe5b-mozhi/docs/BUILD.md).
 
 The npm build includes the app scaffold's nested templates and icon assets.
 Both bundled interpreters report 3.10.0 and are statically linked Linux
@@ -49,7 +89,7 @@ executables for x86-64 and ARM64. These builds do not include OpenSSL;
 the interpreter's native HTTPS client needs an OpenSSL-enabled build.
 Node.js package-manager HTTPS requests are unaffected.
 
-## Package manager (v3.3.0)
+## Package manager
 
 The launcher now includes a package manager — no interpreter required:
 
@@ -82,7 +122,7 @@ mz pkg new mytool
 
 Full guide: https://crossberry-in.github.io/mozhi-doc/packages.html
 
-## Apps (v3.8.0)
+## Apps
 
 The launcher also implements the **app platform** — write app code in
 `.mz`, build a `.pkg` release, install it, open it in a full window
@@ -100,7 +140,7 @@ mz app uninstall in.crossberry.counter
 
 Full guide: [Mozhi Apps](https://crossberry-in.github.io/mozhi-doc/apps.html). The `.pkg` format is not an Android APK.
 
-## What you get (v3.3.0)
+## Diagnostics and native modules
 
 - **Precise error diagnostics**: every error carries a stable code
   (`LEX001`, `PARSE002`, `NAME001`, ...), a caret span under the exact
@@ -127,15 +167,18 @@ mozhi lint src/      # parse checks with error codes
 
 ## Platform support
 
-Bundled binaries (fully static musl builds, SQLite vendored — work on
-glibc distros, Alpine, Termux/Noxs):
+Bundled binaries are fully static musl builds with SQLite vendored, for
+glibc-based Linux distributions and Alpine:
 
 - `linux-x86_64`
 - `linux-arm64`
 
-macOS / Windows: use the installer
-`curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash`
-(it installs `mozhi` and the `mz` alias too).
+macOS and Windows binaries are **not** bundled in this npm package. Consult
+[platform installation instructions](https://crossberry-in.github.io/mozhi-doc/)
+for other distributions. Legacy macOS/Windows raw-release paths remain
+source-only; do not assume their native-build support matches this npm
+release. Android/Termux also needs a compatible Node/toolchain environment;
+static Linux binaries alone do not establish support for every environment.
 
 ## Diagnostics & AI Diagnosis
 

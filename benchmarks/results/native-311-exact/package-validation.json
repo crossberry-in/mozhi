@@ -1,0 +1,107 @@
+{
+  "name": "@crossberryweb/mozhi",
+  "version": "3.11.0",
+  "status": "local-only private candidate; release gates failed, NOT published",
+  "target": "x86_64-unknown-linux-gnu",
+  "tarball": "release-assets/native311-exact/package/crossberryweb-mozhi-3.11.0.tgz",
+  "tarball_sha256": "1da90321db01ea03eb0a91911f2023e6b1ba08068931dc93ec354ef374ae1e75",
+  "tarball_bytes": 366469,
+  "unpacked_bytes": 855422,
+  "file_count": 39,
+  "docs": 30,
+  "files": [
+    "package/LICENSE",
+    "package/bin/mz",
+    "package/RUST-COPYRIGHT",
+    "package/RUST-LICENSE-APACHE",
+    "package/RUST-LICENSE-MIT",
+    "package/package.json",
+    "package/sbom.cdx.json",
+    "package/docs/async.md",
+    "package/docs/benchmarking.md",
+    "package/docs/build.md",
+    "package/docs/cli.md",
+    "package/docs/closures.md",
+    "package/docs/collections.md",
+    "package/docs/compiler.md",
+    "package/docs/control-flow.md",
+    "package/docs/errors.md",
+    "package/docs/examples.md",
+    "package/docs/functions.md",
+    "package/docs/generics.md",
+    "package/docs/getting-started.md",
+    "package/docs/index.md",
+    "package/docs/install.md",
+    "package/docs/iterators.md",
+    "package/docs/jit.md",
+    "package/docs/language.md",
+    "package/docs/mir.md",
+    "package/docs/modules.md",
+    "package/docs/mzx.md",
+    "package/docs/objects.md",
+    "package/README.md",
+    "package/docs/run.md",
+    "package/docs/runtime.md",
+    "package/docs/security.md",
+    "package/docs/stdlib.md",
+    "package/docs/strings.md",
+    "package/docs/troubleshooting.md",
+    "package/docs/types.md",
+    "package/docs/variables.md",
+    "package/checksums-sha256.txt"
+  ],
+  "clean_install_smoke": [
+    {
+      "args": [
+        "--version"
+      ],
+      "exit": 0,
+      "stdout_bytes": 35
+    },
+    {
+      "args": [
+        "--help"
+      ],
+      "exit": 0,
+      "stdout_bytes": 736
+    },
+    {
+      "args": [
+        "help"
+      ],
+      "exit": 0,
+      "stdout_bytes": 1002
+    },
+    {
+      "args": [
+        "help",
+        "for"
+      ],
+      "exit": 0,
+      "stdout_bytes": 1130
+    },
+    {
+      "args": [
+        "build"
+      ],
+      "exit": 0,
+      "stdout_bytes": 30
+    },
+    {
+      "args": [
+        "run",
+        "main.mz"
+      ],
+      "exit": 0,
+      "stdout_bytes": 3
+    },
+    {
+      "args": [
+        "run",
+        "main.mzx"
+      ],
+      "exit": 0,
+      "stdout_bytes": 3
+    }
+  ]
+}

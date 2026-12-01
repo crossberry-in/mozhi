@@ -1,7 +1,8 @@
 //! Bounded experimental scalar frontend. Unsupported syntax is an error, never a no-op.
 use mozhi_mir::*;
 use std::collections::HashMap;
-const MAX_SOURCE: usize = 1 << 20;
+/// Maximum UTF-8 source bytes accepted by the native frontend.
+pub const MAX_SOURCE: usize = 1 << 20;
 const MAX_TOKENS: usize = 8192;
 const MAX_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +215,7 @@ enum S {
     Return(E),
     If(E, Vec<S>, Vec<S>),
     While(E, Vec<S>),
+    For(Option<E>, Option<E>, Option<E>, Vec<S>),
     Block(Vec<S>),
     Break,
     Continue,
@@ -263,6 +265,8 @@ impl Parser {
                     | "if"
                     | "else"
                     | "while"
+                    | "for"
+                    | "in"
                     | "return"
                     | "true"
                     | "false"
@@ -319,15 +323,41 @@ impl Parser {
             let yes = self.block()?;
             let no = if self.eat("else") {
                 if self.is("if") {
-                    return Err(
-                        self.fail("use an explicit else block in this experimental frontend")
-                    );
+                    // A chain adds AST recursion even without nested braces.
+                    self.depth += 1;
+                    if self.depth > MAX_DEPTH {
+                        return Err(self.fail("else-if depth exceeded"));
+                    }
+                    let branch = self.stmt()?;
+                    self.depth -= 1;
+                    vec![branch]
+                } else {
+                    self.block()?
                 }
-                self.block()?
             } else {
                 vec![]
             };
             return Ok(S::If(cond, yes, no));
+        }
+        if self.eat("for") {
+            let initial = if self.is(";") {
+                None
+            } else {
+                Some(self.expr(0, 0)?)
+            };
+            self.expect(";")?;
+            let condition = if self.is(";") {
+                None
+            } else {
+                Some(self.expr(0, 0)?)
+            };
+            self.expect(";")?;
+            let increment = if self.is("{") {
+                None
+            } else {
+                Some(self.expr(0, 0)?)
+            };
+            return Ok(S::For(initial, condition, increment, self.block()?));
         }
         if self.eat("while") {
             let cond = self.expr(0, 0)?;
@@ -743,6 +773,46 @@ impl Lower<'_> {
                 let b_live = self.cur.is_some();
                 self.term(Term::Jump(end as u32));
                 self.cur = if a_live || b_live { Some(end) } else { None };
+            }
+            S::For(initial, condition, increment, b) => {
+                // Like the existing interpreter, the initializer has loop scope;
+                // continue targets the increment block, not the condition block.
+                self.scopes.push(HashMap::new());
+                if let Some(e) = initial {
+                    self.expr(e)?;
+                }
+                let head = self.block()?;
+                let body = self.block()?;
+                let step = self.block()?;
+                let end = self.block()?;
+                self.term(Term::Jump(head as u32));
+                self.cur = Some(head);
+                let cond = if let Some(e) = condition {
+                    let v = self.expr(e)?;
+                    if self.f.slots[v as usize] != Type::Bool {
+                        return Err("SRC002: native for condition requires Bool; use an explicit comparison".into());
+                    }
+                    v
+                } else {
+                    self.constant(Constant::Bool(true))?
+                };
+                self.term(Term::Branch {
+                    cond,
+                    yes: body as u32,
+                    no: end as u32,
+                });
+                self.cur = Some(body);
+                self.loops.push((step, end));
+                self.sequence(b, true)?;
+                self.loops.pop();
+                self.term(Term::Jump(step as u32));
+                self.cur = Some(step);
+                if let Some(e) = increment {
+                    self.expr(e)?;
+                }
+                self.term(Term::Jump(head as u32));
+                self.cur = Some(end);
+                self.scopes.pop();
             }
             S::While(e, b) => {
                 let head = self.block()?;

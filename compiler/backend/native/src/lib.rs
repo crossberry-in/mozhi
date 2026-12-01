@@ -1,4 +1,5 @@
-//! Experimental spill-everything native emitter, no assembler/compiler process.
+//! Experimental stack-slot native emitter, no assembler/compiler process.
+//! x64/ARM64 have guarded integer fast paths, NOT global register allocation.
 //! ABI and proof obligations: docs/NATIVE_311_DESIGN.md. Arithmetic helpers are
 //! distinct native intrinsics; no instruction-fetch/bytecode-dispatch runtime.
 use mozhi_mir::*;
@@ -78,6 +79,84 @@ mod x64 {
             self.imm32(0);
             self.fix.push((p, target));
         }
+        fn local_jump(&mut self, condition: Option<u8>) -> usize {
+            if let Some(c) = condition {
+                self.bytes(&[0x0f, c]);
+            } else {
+                self.bytes(&[0xe9]);
+            }
+            let at = self.b.len();
+            self.imm32(0);
+            at
+        }
+        fn local_patch(&mut self, at: usize, target: usize) {
+            // Each local diamond is <256 bytes; never a whole-function relocation.
+            let delta = i32::try_from(target as i64 - at as i64 - 4).expect("local branch range");
+            self.b[at..at + 4].copy_from_slice(&delta.to_le_bytes());
+        }
+        fn binary(&mut self, d: Slot, op: Bin, a: Slot, b: Slot, imports: &Imports) {
+            let native = !matches!(op, Bin::Div | Bin::Rem);
+            let mut slow = Vec::new();
+            let mut done = None;
+            if native {
+                // Guard both Number tags before reading bits as signed integers.
+                // All inputs are read before any destination write, including aliases.
+                self.load(a as usize * 16 + 8);
+                self.bytes(&[0x49, 0x0b, 0x85]);
+                self.imm32(b as usize * 16 + 8);
+                self.bytes(&[0x48, 0x85, 0xc0]);
+                slow.push(self.local_jump(Some(0x85)));
+                self.load(a as usize * 16);
+                let comparison = match op {
+                    Bin::Add => {
+                        self.bytes(&[0x49, 0x03, 0x85]);
+                        None
+                    }
+                    Bin::Sub => {
+                        self.bytes(&[0x49, 0x2b, 0x85]);
+                        None
+                    }
+                    Bin::Mul => {
+                        self.bytes(&[0x49, 0x0f, 0xaf, 0x85]);
+                        None
+                    }
+                    Bin::Eq => Some(0x94),
+                    Bin::Ne => Some(0x95),
+                    Bin::Lt => Some(0x9c),
+                    Bin::Le => Some(0x9e),
+                    Bin::Gt => Some(0x9f),
+                    Bin::Ge => Some(0x9d),
+                    _ => unreachable!(),
+                };
+                if comparison.is_some() {
+                    self.bytes(&[0x49, 0x3b, 0x85]);
+                }
+                self.imm32(b as usize * 16);
+                if let Some(condition) = comparison {
+                    self.bytes(&[0x0f, condition, 0xc0, 0x0f, 0xb6, 0xc0]);
+                } else {
+                    // OF promotes to binary64 through the existing checked helper.
+                    // Do not overwrite aliased operands until after this branch.
+                    slow.push(self.local_jump(Some(0x80)));
+                }
+                self.store(d as usize * 16);
+                self.movabs(if comparison.is_some() { 2 } else { 0 });
+                self.store(d as usize * 16 + 8);
+                done = Some(self.local_jump(None));
+                let target = self.b.len();
+                for at in slow {
+                    self.local_patch(at, target);
+                }
+            }
+            self.ctx();
+            self.arg(6, a as usize * 16);
+            self.arg(2, b as usize * 16);
+            self.arg(1, d as usize * 16);
+            self.call(imports.binary[op as usize]);
+            if let Some(at) = done {
+                self.local_patch(at, self.b.len());
+            }
+        }
         fn call(&mut self, p: usize) {
             self.movabs(p as u64);
             self.bytes(&[0xff, 0xd0, 0x85, 0xc0, 0x0f, 0x84]);
@@ -129,11 +208,16 @@ mod x64 {
                     }
                     Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
                     Inst::Binary(d, op, a, b) => {
-                        e.ctx();
-                        e.arg(6, *a as usize * 16);
-                        e.arg(2, *b as usize * 16);
-                        e.arg(1, *d as usize * 16);
-                        e.call(i.binary[*op as usize]);
+                        e.binary(*d, *op, *a, *b, i);
+                    }
+                    Inst::Truthy(d, s) if f.slots.get(*s as usize) == Some(&Type::Bool) => {
+                        // Verified Bool values are canonical (bits 0/1, tag 2).
+                        // Truthiness cannot fail or change them. Copy both words
+                        // without crossing the checked host-helper boundary.
+                        // The same-slot case is a no-op; fuel ticks stay intact.
+                        if d != s {
+                            e.copy(*d as usize * 16, *s as usize * 16);
+                        }
                     }
                     Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
                         e.ctx();
@@ -256,6 +340,93 @@ mod arm64 {
             self.word(0xb5000040);
             self.jump(None);
         }
+        // Local fast/slow diamonds are small and independent of CFG relocations.
+        // `word` is B, B.cond, or CBNZ Xn with a zero immediate.
+        fn local_branch(&mut self, word: u32) -> usize {
+            let at = self.w.len();
+            self.word(word);
+            at
+        }
+        fn local_patch(&mut self, at: usize, target: usize) {
+            let delta = target as i64 - at as i64; // A64 branches are relative to PC
+            if self.w[at] & 0xfc000000 == 0x14000000 {
+                assert!((-(1 << 25)..1 << 25).contains(&delta));
+                self.w[at] |= delta as u32 & 0x03ffffff;
+            } else {
+                assert!((-(1 << 18)..1 << 18).contains(&delta));
+                self.w[at] |= (delta as u32 & 0x7ffff) << 5;
+            }
+        }
+        fn binary(&mut self, d: Slot, op: Bin, a: Slot, b: Slot, imports: &Imports) {
+            let mut done = None;
+            if !matches!(op, Bin::Div | Bin::Rem) {
+                // x9..x12 are AAPCS64 caller-saved scratch. Never change x19..x21
+                // (Context/slots/result), SP, or any operand slot before guards.
+                self.load(9, 20, a as usize * 16 + 8);
+                self.load(10, 20, b as usize * 16 + 8);
+                self.word(0xaa0a0129); // orr x9, x9, x10: both tags must be Int=0
+                let tag_slow = self.local_branch(0xb5000009); // cbnz x9, slow
+                self.load(9, 20, a as usize * 16);
+                self.load(10, 20, b as usize * 16);
+                let mut overflow_slow = None;
+                let condition = match op {
+                    Bin::Add | Bin::Sub => {
+                        self.word(if op == Bin::Add {
+                            0xab0a012b
+                        } else {
+                            0xeb0a012b
+                        });
+                        // adds/subs x11, x9, x10; V means signed i64 overflow.
+                        overflow_slow = Some(self.local_branch(0x54000006)); // b.vs
+                        None
+                    }
+                    Bin::Mul => {
+                        self.word(0x9b0a7d2b); // mul x11, x9, x10 (low half)
+                        self.word(0x9b4a7d2c); // smulh x12, x9, x10 (signed high half)
+                        self.word(0xeb8bfd9f); // cmp x12, x11, asr #63
+                                               // Product fits iff high half is sign extension of low.
+                        overflow_slow = Some(self.local_branch(0x54000001)); // b.ne
+                        None
+                    }
+                    Bin::Eq => Some(0),
+                    Bin::Ne => Some(1),
+                    Bin::Lt => Some(11),
+                    Bin::Le => Some(13),
+                    Bin::Gt => Some(12),
+                    Bin::Ge => Some(10),
+                    _ => unreachable!(),
+                };
+                if let Some(cond) = condition {
+                    self.word(0xeb0a013f); // cmp x9, x10 (signed conditions below)
+                    self.word(0x9a9f07eb | ((cond ^ 1) << 12)); // cset x11, cond
+                }
+                // Both inputs and all slow-path decisions precede any write:
+                // d may alias a, b, or both for arithmetic.
+                self.store(11, 20, d as usize * 16);
+                if condition.is_some() {
+                    self.imm(9, 2); // Bool tag
+                    self.store(9, 20, d as usize * 16 + 8);
+                } else {
+                    self.store(31, 20, d as usize * 16 + 8); // Int tag from XZR
+                }
+                done = Some(self.local_branch(0x14000000));
+                let slow = self.w.len();
+                self.local_patch(tag_slow, slow);
+                if let Some(at) = overflow_slow {
+                    self.local_patch(at, slow);
+                }
+            }
+            // Identical checked helper ABI for floats, mixed numbers, overflow,
+            // division and remainder. It sees the original, unmodified inputs.
+            self.ctx();
+            self.arg(1, a as usize * 16);
+            self.arg(2, b as usize * 16);
+            self.arg(3, d as usize * 16);
+            self.call(imports.binary[op as usize]);
+            if let Some(at) = done {
+                self.local_patch(at, self.w.len());
+            }
+        }
         fn stack(&mut self, n: usize, sub: bool) {
             let mut rem = n;
             while rem > 0 {
@@ -304,12 +475,15 @@ mod arm64 {
                         e.store(9, 20, *d as usize * 16 + 8);
                     }
                     Inst::Copy(d, s) => e.copy(*d as usize * 16, *s as usize * 16),
-                    Inst::Binary(d, op, a, b) => {
-                        e.ctx();
-                        e.arg(1, *a as usize * 16);
-                        e.arg(2, *b as usize * 16);
-                        e.arg(3, *d as usize * 16);
-                        e.call(i.binary[*op as usize]);
+                    Inst::Binary(d, op, a, b) => e.binary(*d, *op, *a, *b, i),
+                    Inst::Truthy(d, s) if f.slots.get(*s as usize) == Some(&Type::Bool) => {
+                        // Verified Bool values are canonical (bits 0/1, tag 2).
+                        // Truthiness cannot fail or change them. Copy both words
+                        // without crossing the checked host-helper boundary.
+                        // The same-slot case is a no-op; fuel ticks stay intact.
+                        if d != s {
+                            e.copy(*d as usize * 16, *s as usize * 16);
+                        }
                     }
                     Inst::Truthy(d, s) | Inst::Not(d, s) | Inst::Neg(d, s) => {
                         e.ctx();
@@ -414,5 +588,156 @@ mod tests {
         let a = emit(&f, &imports(), Target::LinuxArm64).unwrap();
         assert_eq!(&a[..4], &0xd503245fu32.to_le_bytes());
         assert_eq!(&a[a.len() - 4..], &0xd65f03c0u32.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod arm64_integer_tests {
+    use super::*;
+    fn words(op: Bin) -> Vec<u32> {
+        let imports = Imports {
+            binary: [0; 11],
+            truthy: 0,
+            not: 0,
+            neg: 0,
+            print: 0,
+            call: 0,
+            tick: 0,
+        };
+        let comparison = op as usize >= Bin::Eq as usize;
+        let f = Function {
+            name: "binary".into(),
+            params: 2,
+            slots: vec![Type::Number, Type::Number, Type::Bool],
+            blocks: vec![Block {
+                instructions: vec![Inst::Binary(if comparison { 2 } else { 0 }, op, 0, 1)],
+                term: Term::Return(0),
+            }],
+        };
+        emit(&f, &imports, Target::LinuxArm64)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect()
+    }
+    #[test]
+    fn arm64_guards_signed_operations_and_keeps_helper_paths() {
+        for (op, instruction) in [
+            (Bin::Add, 0xab0a012b),
+            (Bin::Sub, 0xeb0a012b),
+            (Bin::Mul, 0x9b0a7d2b),
+        ] {
+            let w = words(op);
+            let guard = w.iter().position(|w| w & 0xff00001f == 0xb5000009).unwrap();
+            let operation = w.iter().position(|w| *w == instruction).unwrap();
+            assert!(guard < operation);
+            // One unchanged fuel helper and one checked binary slow path.
+            assert_eq!(w.iter().filter(|w| **w == 0xd63f0200).count(), 2);
+            if op == Bin::Mul {
+                assert_eq!(
+                    &w[operation..operation + 3],
+                    &[0x9b0a7d2b, 0x9b4a7d2c, 0xeb8bfd9f]
+                );
+                assert_eq!(w[operation + 3] & 0xff00001f, 0x54000001); // b.ne
+            } else {
+                assert_eq!(w[operation + 1] & 0xff00001f, 0x54000006); // b.vs
+            }
+            let slow = guard + ((w[guard] >> 5) & 0x7ffff) as usize;
+            assert_eq!(w[slow], 0xaa1303e0); // begins unchanged helper Context setup
+        }
+    }
+    #[test]
+    fn arm64_comparisons_use_signed_conditions_and_bool_tag() {
+        for (op, condition) in [
+            (Bin::Eq, 0),
+            (Bin::Ne, 1),
+            (Bin::Lt, 11),
+            (Bin::Le, 13),
+            (Bin::Gt, 12),
+            (Bin::Ge, 10),
+        ] {
+            let w = words(op);
+            let cmp = w.iter().position(|w| *w == 0xeb0a013f).unwrap();
+            assert_eq!(w[cmp + 1], 0x9a9f07eb | ((condition ^ 1) << 12));
+            assert!(w[cmp + 2..].contains(&0xd2800049)); // movz x9, #2
+        }
+    }
+    #[test]
+    fn arm64_division_and_remainder_are_unchanged_helper_only_paths() {
+        for op in [Bin::Div, Bin::Rem] {
+            let w = words(op);
+            assert!(!w.contains(&0xaa0a0129)); // no new integer guard
+            assert_eq!(w.iter().filter(|w| **w == 0xd63f0200).count(), 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bool_truthiness_tests {
+    use super::*;
+
+    fn imports(truthy: usize) -> Imports {
+        Imports {
+            binary: [0; 11],
+            truthy,
+            not: 0,
+            neg: 0,
+            print: 0,
+            call: 0,
+            tick: 0,
+        }
+    }
+
+    #[test]
+    fn only_verified_bool_truthiness_elides_the_helper_on_both_targets() {
+        for target in [Target::LinuxX64, Target::LinuxArm64] {
+            for constant in [
+                Constant::Bool(false),
+                Constant::Bool(true),
+                Constant::Int(0),
+                Constant::Float((-0.0f64).to_bits()),
+                Constant::String(0),
+            ] {
+                let boolean = constant.ty() == Type::Bool;
+                let f = Function {
+                    name: "truthiness".into(),
+                    params: 0,
+                    slots: vec![constant.ty(), Type::Bool, Type::Number],
+                    blocks: vec![Block {
+                        instructions: vec![
+                            Inst::Const(0, constant),
+                            Inst::Truthy(1, 0),
+                            Inst::Const(2, Constant::Int(0)),
+                        ],
+                        term: Term::Return(2),
+                    }],
+                };
+                Module { entry: 0, strings: vec!["text".into()], functions: vec![f.clone()] }
+                    .verify().unwrap();
+                let first = emit(&f, &imports(0x12345678), target).unwrap();
+                let second = emit(&f, &imports(0x87654321), target).unwrap();
+                assert_eq!(first == second, boolean,
+                    "Only Bool can be independent of the truthiness helper address");
+            }
+        }
+    }
+
+    #[test]
+    fn bool_self_truthiness_emits_no_instructions_on_both_targets() {
+        for target in [Target::LinuxX64, Target::LinuxArm64] {
+            let mut f = Function {
+                name: "self_truthiness".into(), params: 0,
+                slots: vec![Type::Bool, Type::Number],
+                blocks: vec![Block {
+                    instructions: vec![Inst::Const(0, Constant::Bool(true)),
+                                       Inst::Const(1, Constant::Int(0))],
+                    term: Term::Return(1),
+                }],
+            };
+            let before = emit(&f, &imports(1234), target).unwrap();
+            f.blocks[0].instructions.push(Inst::Truthy(0, 0));
+            Module { entry: 0, strings: vec![], functions: vec![f.clone()] }.verify().unwrap();
+            assert_eq!(before, emit(&f, &imports(1234), target).unwrap());
+        }
     }
 }

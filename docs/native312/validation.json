@@ -1,0 +1,28 @@
+{
+  "version": "3.12.0",
+  "package_format": "2.0",
+  "legacy_mir_format": "1.0",
+  "runtime_abi": 1,
+  "machine": "x86_64",
+  "toolchain": "Rust 1.100.1; system cc GNU BFD; pinned 1.85 CI not dispatched",
+  "rust_workspace": {
+    "passed": 52,
+    "failed": 0,
+    "ignored": 1
+  },
+  "universal_cli_passed": 19,
+  "stdin_passed": 21,
+  "legacy_integration_passed": 26,
+  "legacy_docs_passed": 2,
+  "standalone_passed": 6,
+  "package_mutations": 300,
+  "source_mir_mutations": 1000,
+  "mutation_seed": 312,
+  "trace_modes": 5,
+  "wx_attempts": 0,
+  "sha256_crosscheck": "hashlib; 130 payload lengths plus published empty/abc/long/million-a vectors",
+  "arm64": "Not run or cross-built for this change",
+  "other_platforms": "Windows/macOS/WASM not implemented",
+  "published": false,
+  "legacy_golden_sha256": "95a6b2f1786adc3ffb4dc15b896586c4866548af70a4ba1e87f89a6910b95769"
+}

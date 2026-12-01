@@ -1,6 +1,25 @@
 # Native CLI + importable source
 
-Build/install `mozhi-fast` and a C compiler first (see `docs/BUILD.md`).
+> **3.10 example:** this project's package sections, `mode = "native"` and
+> multi-argument `echo` belong to the 3.10 CLI; do not use this directory unchanged
+> with the experimental 3.11 scalar CLI. Follow its
+> [getting-started example](../../docs/native311/getting-started.md) instead:
+> `mz run h.mz`, `mz build h.mz`, `mz run h.mzx`, or
+> `mz build h.mz --standalone -o h` then `./h`.
+> See [functions](../../docs/native311/functions.md) and
+> [variables](../../docs/native311/variables.md) for supported syntax.
+
+Install Mozhi 3.10.0+ and a host C compiler (`cc`, or an executable path
+in `CC`). The Linux npm CLI already contains the internal compiler; no
+separate Mozhi command or Rust installation is needed.
+See the [build guide](../../docs/BUILD.md) for platform support and limits.
+
+From the repository root:
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+cd examples/native-cli
+```
 
 ```sh
 mz build                         # actual machine code: dist/release/native-demo

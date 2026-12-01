@@ -27,6 +27,8 @@ on:
           - pkgs-publish
           - lexer-check
           - lexer-publish
+          - mz-installer-check
+          - mz-runtime-publish
       packages:
         description: 'Package folder for pkgs-check or pkgs-publish'
         type: choice
@@ -37,6 +39,16 @@ env:
   DOC_REPO: crossberry-in/mozhi-doc
 
 jobs:
+  native-installer:
+    if: inputs.component == 'mz-installer-check' || inputs.component == 'mz-runtime-publish'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/mz-installer.yml
+    with:
+      publish_runtime: ${{ inputs.component == 'mz-runtime-publish' }}
+    secrets: inherit
+
   native-lexer:
     if: inputs.component == 'lexer-check' || inputs.component == 'lexer-publish'
     uses: ./.github/workflows/lexer-release.yml
@@ -70,7 +82,7 @@ jobs:
   # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
   # ============================================================
   build-interpreter:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
     name: Interpreter ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
@@ -182,7 +194,7 @@ jobs:
   # Job 2: Build Go TUI (5 targets)
   # ============================================================
   build-tui:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish'
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
     name: TUI ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
     strategy:
@@ -230,7 +242,7 @@ jobs:
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' }}
+    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
     permissions:

@@ -1,4 +1,8 @@
-# Native 3.11 development implementation record
+# Historical native development checkpoint
+
+Current target is exactly **3.11.0**; see [current work](NATIVE_311_WORK.md) and
+[offline manual](native311/index.md). The results below are the historical
+`e3ba950` checkpoint, not the latest version/test/performance evidence.
 
 Recorded 2026-11-27. **Experimental `3.11.0-dev.1`, not release 3.11.0.**
 Repository branch: `arena/5489fe5b-mozhi`; base of the current implementation work:

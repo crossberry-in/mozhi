@@ -1,0 +1,43 @@
+name: Universal 3.12 package-core conformance (no publication)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'runtime/engine/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'docs/native312/**'
+      - 'tests/universal312_test.py'
+      - '.github/workflows/universal-312.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+      - name: Build and test native package core, no adapters or publication
+        env:
+          MOZHI_EXPECT_VERSION: '3.12.0'
+          MOZHI_311_BIN: ${{ github.workspace }}/target/release/mz
+          MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
+        run: |
+          cargo test --offline --locked --workspace --all-targets
+          cargo build --offline --locked --release -p mozhi -p mozhi-engine
+          python3 -B tests/universal312_test.py
+          python3 -B tests/native311_stdin_test.py
+          python3 -B tests/native311_docs_test.py
+          python3 -B tests/native311_standalone_test.py
+          make -C interpreter -j2 MOZHI_NATIVE=0 BUILD_DIR=build/universal312-reference CFLAGS='-O2 -DMOZHI_NO_DB -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE' LDLIBS='-lm -lpthread'
+          MOZHI_BIN="$PWD/interpreter/build/universal312-reference/mozhi" python3 -B tests/native311_test.py
+          python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 1000 --seed 312
+      # No upload/release/publish steps, no secrets, no target-parity claim.

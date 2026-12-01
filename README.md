@@ -1,35 +1,194 @@
 # Mozhi Programming Language
 
 <div align="center">
+  <img src="docs/assets/mozhi-logo.png" alt="Official Mozhi logo" width="160" />
+  <br />
+  <img src="docs/assets/mozhi-banner.png" alt="Official Mozhi banner — Code in Your Language · மொழி" width="960" />
 
-**A full-stack programming language with a native web platform.**
-
-Mozhi language · CLI · web platform · packages · apps
+**Mozhi language · native compiler/runtime · web platform · packages · apps**
 
 </div>
 
-Mozhi runs `.mz` programs, serves web applications, manages packages, and builds installable app bundles. It includes a command-line workflow for development, testing, and distribution.
+The banner represents Mozhi's vision. Current implementation and platform
+support are described below; not every capability shown is available in 3.12.
 
-> **3.11 native development:** an opt-in Rust `mz` now implements experimental
-> typed MIR/MZX, lazy native JIT, shared hosting and embedded standalone execution.
-> It is **not a complete 3.11.0 release or full-language replacement**. The
-> published 3.10.0 package is unchanged. See [native development status and commands](docs/NATIVE_311.md).
+Mozhi has two distinct CLI profiles. Check `mz --version` before following a
+workflow: the experimental native toolchain does not yet implement the full
+language, web APIs or package commands available in the older npm distribution.
 
-> **npm release 3.10.0:** one public CLI (`mozhi` / `mz`), with native
-> compilation integrated internally. No separate Mozhi compiler installation
-> is needed. A host C compiler is still required for native builds, which
-> support the numeric subset documented below.
+| Profile | Status | What it supports |
+| --- | --- | --- |
+| **3.12.0 experimental native** | Current source development; no 3.12 package published | Scalar language, lazy native JIT, stdin, legacy MIR and new integrity-checked MZX packages, host-Linux standalone executables |
+| **3.11.0 experimental native** | Earlier NXC runtime publication | Inherited scalar/JIT workflow; cannot read the new MZX package 2.0 envelope |
+| **npm 3.10.0** | Earlier published full-language CLI | Interpreter, web platform, package/app commands and a separate C-based native-build subset |
 
-## Quick start
+## Native 3.12.0 quick start
+
+Build the development CLI from this checkout with a Rust toolchain and host
+linker on supported Linux x86_64 or AArch64 systems:
+
+```sh
+cargo build --offline --locked --release -p mozhi -p mozhi-engine
+./target/release/mz --version       # Mozhi 3.12.0 (experimental native)
+```
+
+Use `./target/release/mz` for the commands below, or add `target/release` to
+`PATH`. This does not update an existing npm/NXC installation. Using the built
+CLI needs neither Rust nor Node.js; building Mozhi itself needs development tools.
+
+Save as `app.mz`:
+
+```mozhi
+fn add(a, b) {
+    return a + b
+}
+echo("Hello from Mozhi")
+echo(add(20, 22))
+```
+
+Expected output: `Hello from Mozhi`, then `42` on the next line.
+
+```sh
+mz run app.mz
+mz build app.mz --format mzx --mode portable -o app.mzx
+mz inspect app.mzx
+mz verify app.mzx
+mz app.mzx                         # also: mz run app.mzx
+mz build app.mzx --format bin --mode native -o app
+./app
+mz inspect app
+mz verify app
+mz help universal
+```
+
+### Universal Build System — phase 1, not the complete system
+
+- **Implemented:** a deterministic, custom **MZX package 2.0** envelope with a
+  bounded manifest/index, one scalar MIR artifact, SHA256 integrity checks and
+  semantic MIR verification before execution. Inspect/verify do not execute code.
+- **Compatible:** default `mz build app.mz` still emits legacy **MIR 1.0**;
+  3.12 reads both formats. The legacy golden artifact bytes are unchanged.
+  A 3.11 reader rejects the new package major version.
+- **Portable data, not universal execution:** `--mode portable` packages
+  architecture-independent MIR, not WASM. Execution still uses the supported
+  Linux native runtime. The standalone ELF is host-specific, embeds the lazy
+  JIT (**not AOT**), and needs normal system libraries and permission to JIT.
+- **Not implemented:** foreign imports/FFI, C/C++/Rust/Go/Zig adapters, embedded
+  Python, WASM/WASI execution, new OS backends, dependency resolution, signatures,
+  caching and multi-target builds. Unsupported modes/targets fail explicitly.
+- **Integrity is not trust:** SHA256 detects corruption, not a malicious author.
+  Standalone verification checks its marked container/embedded MIR, not every
+  machine-code byte or dynamic dependency. Run only code you trust.
+
+The native project reader accepts `mz.toml` or legacy `mozhi.toml`, but only its
+existing scalar schema—not the full proposed universal manifest. Having both
+filenames is an error. MZX packages are not ZIP app/library archives, and an
+`.mzx` file is not made executable with `chmod +x`.
+
+**Validation:** native Linux x86_64: 52 Rust tests passed (1 existing ignored),
+19 package/CLI, 26 integration, 21 stdin, 6 standalone and 2 inherited docs tests
+passed. Mutation smoke tests also completed. ARM64 execution for this change
+has not been verified; earlier ARM64 results belong to earlier 3.11 revisions.
+No Windows/macOS/WASM execution or complete universal-system support is claimed.
+
+Read the [phase-1 guide](docs/native312/universal.md),
+[engineering design and roadmap](docs/UNIVERSAL_312_DESIGN.md),
+[exact package format](docs/UNIVERSAL_312_FORMAT.md), and
+[validation/status report](docs/UNIVERSAL_312_REPORT.md).
+The installer remains 3.11-only; **no 3.12 runtime package has been published**.
+
+## Native terminal input (inherited from 3.11)
+
+```sh
+mz - <<'MZ'
+echo("Hello from Mozhi")
+let x = 100
+echo(x * 2)
+MZ
+```
+
+This prints `Hello from Mozhi` and `200`. Custom quoted heredoc delimiters,
+`cat program.mz | mz -`, `mz - < program.mz` and `mz run -` work without a
+temporary source file. Source uses the existing native pipeline; UTF-8 input is
+bounded to 1 MiB, with existing fuel/output/compiler limits. See
+[stdin help](docs/native311/stdin.md) and the [phase report](docs/NATIVE_311_SCRIPTING_REPORT.md).
+
+This is **phase 1**, not full native scripting. Shell/HTTP/JSON/Base64/fs/pathlib,
+arrays/objects, imports and try/catch remain unimplemented in this native profile.
+`--allow-shell` is not yet accepted. Rebuild/reinstall to get the new CLI/offline
+help. This source feature does not imply a new package publication.
+
+## Inherited native scalar syntax and legacy build workflow
+
+These commands work in the **3.12 experimental native scalar** profile and
+were inherited from 3.11; they are not the npm 3.10 workflow below. The earlier NXC runtime
+`admin/mozhi@3.11.0` was published after native x64/ARM64 CI;
+`admin/mz-installer` remains unpublished. See the [publication report](docs/MZ_INSTALLER_REPORT.md).
+
+Save as `h.mz`:
+
+```mozhi
+fn add(a, b) {
+    return a + b
+}
+let value = 40
+value += 2
+const message = "hello world"
+echo(message)
+echo(add(value, 0))
+```
+
+Expected output: `hello world`, then `42` on the next line.
+
+```sh
+mz run h.mz
+mz build h.mz                       # creates h.mzx, NOT a Linux executable
+mz run h.mzx                        # correct way to run the artifact
+mz build h.mz --standalone -o h      # host Linux executable with embedded lazy JIT
+./h
+```
+
+Do not run `./h.mzx` or try to fix it with `chmod +x`. MZX and standalone are
+different formats; standalone is **not AOT**. Use `let` for mutable variables,
+`const` for constants and `=` / `+=` for updates. Functions take and return
+numbers, with explicit `return`; output calls take one argument. String default
+arguments, concatenation, imports and web APIs shown in the **3.10 examples
+below** are not supported by the 3.12 native scalar profile.
+
+Read the [native manual](docs/native311/index.md):
+[build](docs/native311/build.md), [run](docs/native311/run.md),
+[language](docs/native311/language.md), [variables](docs/native311/variables.md),
+[functions](docs/native311/functions.md) and [examples](docs/native311/examples.md).
+The same topics are available as `mz help build`, `mz help variables`, etc.
+Markdown changes appear in embedded offline help only after rebuilding Mozhi.
+
+## npm 3.10 quick start (full-language CLI)
 
 Install the published CLI with **Node.js 22+**:
 
 ```sh
-npm install -g @crossberryweb/mozhi
-mz --version
+npm install -g @crossberryweb/mozhi@latest
+mz --version                         # Mozhi 3.10.0
+mozhi --version                      # same version and behavior
 ```
 
-The npm distribution provides both `mozhi` and its short alias `mz`.
+The npm distribution provides one CLI as `mozhi` and its short alias `mz`.
+To pin this release, install `@crossberryweb/mozhi@3.10.0` instead of `@latest`.
+See the [verified publication record](docs/releases/3.10.0.md).
+
+### Platform and toolchain requirements
+
+- The npm package bundles static **Linux x64 and ARM64** executables.
+- Running `.mz` scripts needs Node.js 22+ and the bundled runtime; users do
+  not need Rust or a C compiler for interpreted programs.
+- Native builds additionally need a host C compiler (`cc`, or an executable
+  path in `CC`) and its development/linker libraries. Rust is needed only
+  when building Mozhi itself from source.
+- macOS/Windows executables are not bundled in npm. The legacy raw-release
+  paths remain source-only; this release does not claim native-build parity
+  on those platforms.
+- These Linux npm binaries do not include OpenSSL. Native-module HTTPS
+  needs an OpenSSL-enabled Mozhi build; Node package-manager HTTPS is unaffected.
 
 ```mozhi
 # hello.mz
@@ -47,7 +206,7 @@ mz dev
 ```
 
 
-## Native web platform
+## npm 3.10 web platform
 
 The web platform includes HTTP routing, HTML templates, JSON, filesystem operations, math, SQLite, and an HTTP client.
 
@@ -81,7 +240,7 @@ app.listen("127.0.0.1", 8080)
 See the [web guide](docs/WEB_GUIDE.md), [CLI reference](docs/CLI.md), and
 [working web example](examples/mozhi-web/).
 
-## Packages: `mz install` and NxMirror
+## npm 3.10 packages: `mz install` and NxMirror
 
 The npm launcher handles package commands:
 
@@ -138,7 +297,10 @@ do **not** grant extra filesystem sandbox permissions. Install only code
 you trust. See the [package guide](docs/PACKAGES.md) for full resolution,
 integrity, and publishing details.
 
-## Native release builds
+## npm 3.10 C-based native release builds
+
+This is the older npm/native-enabled source workflow, not the Rust 3.12
+MIR/package/JIT workflow above. Its config and flags are not interchangeable.
 
 Select execution/build behavior in `mozhi.toml`:
 
@@ -164,10 +326,10 @@ mz build --mode interpreter -o dist/calculator.mz
 
 Native builds produce standalone executables for the supported language subset. Output paths must stay inside the project; failed builds preserve the previous executable.
 
-**Requirements (native-enabled source builds):** the compiler is internal
+**Requirements (npm 3.10.0 and native-enabled source builds):** the compiler is internal
 to `mozhi`/`mz`; no second Mozhi command is needed. A host C compiler (`cc`
-or an executable path in `CC`) and development libraries are required. The built program does
-not require Mozhi, Rust, or a compiler to run, but may require normal system
+or an executable path in `CC`) and development libraries are required.
+The built program does not require Mozhi, Rust, or a compiler to run, but may require normal system
 C/math libraries. Executables are OS/architecture/ABI-specific, not universal
 or automatically static.
 
@@ -211,7 +373,7 @@ builds or runs downloaded code automatically. `import calculator` still
 loads `src/mod.mz`: **an executable is not an importable machine-code module**.
 See [build/package details](docs/BUILD.md#publish-source-modules-with-an-optional-native-tool).
 
-## Apps: `.mz` → `.pkg` → launcher → window
+## npm 3.10 apps: `.mz` → `.pkg` → launcher → window
 
 ```sh
 mz app new counter --id in.crossberry.counter --label Counter
@@ -228,6 +390,25 @@ and is separate from the `.mz.pkg.zip` library/tool package format above.
 See the [app guide](docs/APPS.md) and [counter example](examples/counter-app/).
 
 ## Tests
+
+### Native 3.12 package core
+
+After building the native CLI above:
+
+```sh
+cargo test --offline --locked --workspace --all-targets
+python3 -B tests/universal312_test.py
+python3 -B tests/native311_stdin_test.py
+python3 -B tests/native311_docs_test.py
+MOZHI_EXPECT_VERSION=3.12.0 python3 -B tests/native311_standalone_test.py
+```
+
+The inherited test filenames retain `native311` for compatibility. Standalone
+strip tests need system binutils. The additional differential integration suite
+requires a separately built C reference; see the [test report](docs/UNIVERSAL_312_REPORT.md)
+for setup, exact coverage and limitations.
+
+### Older interpreter/npm tooling
 
 ```sh
 make -C interpreter test

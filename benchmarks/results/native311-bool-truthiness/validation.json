@@ -1,0 +1,21 @@
+{
+  "version": "3.11.0",
+  "machine": "x86_64",
+  "before_backend_sha256": "7e58ca0ff5d8905e1d617613911bb3dbecf33fdb2f90d066df901a10e7effc7f",
+  "after_backend_sha256": "420974f01341d532c7f85472dda745340ab358af9ab8f08dc86da9a33702cf98",
+  "rust_workspace": {
+    "passed": 47,
+    "failed": 0,
+    "ignored": 1
+  },
+  "integration_passed": 26,
+  "stdin_passed": 21,
+  "docs_passed": 2,
+  "standalone_passed": 6,
+  "packaging_passed": 6,
+  "mutation_cases": 1000,
+  "mutation_seed": 311,
+  "trace_modes": 5,
+  "trace_wx_attempts": 0,
+  "arm64": "Emitter tests only; no hardware execution, cross-build, emulation or performance measurement for this change."
+}

@@ -1,0 +1,85 @@
+{
+  "status": "experimental baseline, not release performance parity",
+  "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+  "cpu": "",
+  "machine": "x86_64",
+  "iterations": 20000,
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "cc_flags": [
+    "-std=c11",
+    "-O3",
+    "-ffp-contract=off"
+  ],
+  "rust_flags": [
+    "--edition=2021",
+    "-C",
+    "opt-level=3"
+  ],
+  "binary_sha256": "264bb593a018f668e29aa7f2b6ae963e4a5533f9defee33e64bbed021f01bbc4",
+  "rustc": "rustc 1.85.0 (4d91de4e4 2025-02-17)",
+  "cc": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+  "method": "1 warmup + 5 randomized CLI samples/engine; compile excluded; CLI includes startup/loading/JIT/output; one first + 5 warm in-process runs separately",
+  "expected": "2323081781",
+  "verified_cli_runs": 18,
+  "cli_p95_s": {
+    "mzx": null,
+    "c": null,
+    "rust": null
+  },
+  "p95_note": "nearest rank, only for >=20 samples; warm has only 5 samples",
+  "compile_s": {
+    "mzx": 0.002820650000103342,
+    "c": 0.035939998000230844,
+    "rust": 0.10813813000004302
+  },
+  "cli_samples_s": {
+    "mzx": [
+      0.001946241000041482,
+      0.0018840879997696902,
+      0.0017847290000645444,
+      0.0018897509999078466,
+      0.0019487590002427169
+    ],
+    "c": [
+      0.0010966910003844532,
+      0.0010495980000087002,
+      0.0010726159998739604,
+      0.0010634500004016445,
+      0.0010316150001017377
+    ],
+    "rust": [
+      0.0013103720002618502,
+      0.0012901830000373593,
+      0.001394010999774764,
+      0.0012729549998766743,
+      0.0012289260002944502
+    ]
+  },
+  "cli_medians_s": {
+    "mzx": 0.0018897509999078466,
+    "c": 0.0010634500004016445,
+    "rust": 0.0012901830000373593
+  },
+  "in_process": {
+    "iterations": 20000,
+    "frontend_s": 6.0607e-05,
+    "serialize_s": 6.77e-06,
+    "deserialize_s": 8.994e-06,
+    "engine_setup_s": 1.93e-06,
+    "first_run_s": 0.000500681,
+    "jit_compile_ns": 12520,
+    "warm_samples_s": [
+      0.000485865,
+      0.000475293,
+      0.000508405,
+      0.000496196,
+      0.000509369
+    ],
+    "mzx_bytes": 464,
+    "code_bytes": 1365,
+    "verified_runs": 6,
+    "warm_median_s": 0.000496196
+  },
+  "binary_bytes": 798480,
+  "codegen": "O0 MIR; x64 guarded integer add/sub/mul/comparisons, checked helper slow paths; ARM helper baseline"
+}

@@ -1,5 +1,12 @@
 # Mozhi Apps — .mz → .pkg → launcher → full window
 
+> **Version scope:** the app/web/package APIs on this page target the 3.10
+> full-language CLI, not the experimental 3.11 native scalar runtime. For 3.11
+> use the [native manual](native311/index.md): `mz run h.mz`, `mz build h.mz`,
+> then `mz run h.mzx`; direct `./h` needs `mz build h.mz --standalone -o h`.
+> See [variables](native311/variables.md) and [functions](native311/functions.md)
+> for supported code syntax. NXC runtime publication is not installer publication.
+
 Mozhi apps use the same shape as Android's app architecture, with the
 parts swapped for Mozhi's own tools. You write app code in **`.mz`**, build
 a **`.pkg`** release, **install** it, and the launcher shows its **logo and
@@ -21,7 +28,12 @@ name** — clicking it **opens the app in a full window**.
         full app window ◀────────────────────────── tap icon ───────┘
 ```
 
-This guide describes the currently supported app workflow and its behavior.
+This guide describes the app workflow available through the npm 3.10.0 CLI.
+Install or upgrade with `npm install -g @crossberryweb/mozhi@latest`.
+`mozhi` and `mz` are equivalent names for the same tool. Web apps use
+interpreter mode: the numeric native compiler does not support their imports
+or dynamic features. An app `.pkg` is not a native machine-code executable.
+See [build-mode limits](BUILD.md#current-native-language-subset).
 
 ---
 

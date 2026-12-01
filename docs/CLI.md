@@ -1,6 +1,58 @@
-# Mozhi CLI Reference (v3.2)
+# Mozhi CLI Reference — select your version
 
-Use the `mozhi` or `mz` command installed with the official distribution.
+> Native 3.11 now accepts `mz -`, `mz run -`, `mz check -`, and
+> `mz build - -o program.mzx` for bounded UTF-8 **source** input.
+> [Stdin/heredoc reference](native311/stdin.md); [implementation scope](NATIVE_311_SCRIPTING_REPORT.md).
+> This does not add shell permissions or host-library APIs.
+
+## Mozhi 3.11.0 experimental native CLI
+
+Check `mz --version` before choosing commands. The native scalar CLI does not
+implement the npm 3.10 package/app/web/REPL commands or `--mode native`.
+
+```sh
+mz check h.mz
+mz run h.mz
+mz build h.mz                       # produces h.mzx
+mz run h.mzx                        # NOT ./h.mzx
+mz build h.mz --standalone -o h
+./h
+mz help variables
+mz help functions
+```
+
+MZX is a typed MIR artifact, not a Linux executable. `chmod +x h.mzx` cannot
+fix that format difference. `--standalone` embeds the program and lazy JIT in a
+host executable (not AOT); without `-o`, its output is `h.native`.
+`run`/`build`/`check` without a path use current-directory `mozhi.toml` or `main.mz`.
+Explicit paths bypass project settings. Use `-O0` (default) or `-O1`; place
+`--json` before the command for JSON errors.
+
+Use `let x = 1`, `x = 2`, `x += 1` and `const limit = 5`. A numeric function is
+`fn add(a, b) { return a + b }`; use `echo(add(20, 22))` to print `42`.
+Each `echo`/`print` call takes exactly one value. String/default function
+arguments and imports shown in the 3.10 docs are not implemented here.
+
+See the [native CLI reference](native311/cli.md), [build](native311/build.md),
+[run](native311/run.md), [language](native311/language.md),
+[variables](native311/variables.md) and [functions](native311/functions.md).
+
+## Mozhi 3.10.0 reference (legacy/full-language CLI)
+
+**The remaining commands and flags on this page target 3.10, not native 3.11.**
+
+Mozhi is one language with one public CLI, available as `mozhi` and the
+identical short alias `mz`.
+
+```sh
+npm install -g @crossberryweb/mozhi@latest
+mz --version                       # Mozhi 3.10.0
+mozhi --version                    # Mozhi 3.10.0
+```
+
+Use `@crossberryweb/mozhi@3.10.0` to pin this release. The npm package bundles
+Linux x64/ARM64 runtimes. Native builds need a host C compiler, not a separate
+Mozhi compiler or Rust installation. See [platform and build details](BUILD.md).
 
 ## Commands
 
@@ -8,7 +60,12 @@ Use the `mozhi` or `mz` command installed with the official distribution.
 Starts the interactive REPL with all native modules available.
 
 ### mozhi run [file.mz]  |  mozhi <file.mz>
-Executes a script. Errors are reported as structured diagnostics on
+With a file, executes it in interpreter mode, regardless of `[build] mode`.
+Without a file, `mozhi run` loads `mozhi.toml` and uses the configured project
+mode; native mode builds and runs the executable. Without a project or file,
+it reports the missing-script diagnostic.
+
+Interpreter errors are reported as structured diagnostics on
 stderr (codes, caret spans, suggested fixes, docs links — see
 "Diagnostics" below) and the process exits 1. Program output goes to
 stdout, diagnostics to stderr, so both can be piped independently.
@@ -57,8 +114,21 @@ modules are stripped; native imports stay). Fails on unresolved imports.
 
 `[build] mode = "native"` selects the native executable build mode;
 `output = "dist/release/app"` sets the executable location and `release =
-true/false` selects optimization/debug settings. Requires the supported native build tools. `mz run` with no file runs the
-configured project mode; explicit `.mz` execution stays interpreted.
+true/false` selects optimization/debug settings. In npm 3.10.0 the compiler is
+linked into the same executable: no `mozhi-fast` installation is required and
+`MOZHI_FAST_BIN` is ignored. A host `cc` (or an executable path in `CC`) and
+its development libraries are required only when creating native binaries.
+
+```sh
+mozhi build --mode native --release -o dist/release/tool
+mz build --mode native --debug -o debug/tool
+mz build --mode interpreter -o dist/tool.mz
+```
+
+`mz run` with no file runs the configured project mode; explicit `.mz`
+execution stays interpreted. Native compiler failures currently use plain
+`mozhi build:` diagnostics; do not assume the interpreter JSON schema for
+that path.
 Native mode currently supports a numeric subset and rejects imports and
 dynamic features. See **[Project builds and native releases](BUILD.md)** for
 configuration, supported features, limits and package binary publishing.
@@ -67,7 +137,7 @@ configuration, supported features, limits and package binary publishing.
 
 Handled natively by the npm launcher (no interpreter start). The full
 lifecycle — `.mz` sources -> `.pkg` release -> install -> launcher -> full
-window — is documented in **docs/APPS.md**.
+window — is documented in the **[app guide](APPS.md)**.
 
 ```
 mz app new <name> [dir]        scaffold an app project (--id, --label, --port)

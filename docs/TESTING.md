@@ -1,5 +1,50 @@
 # Testing in Mozhi
 
+## Native stdin phase tests
+
+After building the native runtime, run `python3 -B tests/native311_stdin_test.py`.
+The runner tests direct stdin, actual shell heredocs/custom delimiters/pipelines,
+redirection, limits, read/UTF-8/syntax/runtime errors, JSON diagnostics, check and
+MZX/standalone build round trips. Python and bash drive the tests only; native
+execution also passes with `PATH` empty. Scope and exact results are recorded in
+[NATIVE_311_SCRIPTING_REPORT.md](NATIVE_311_SCRIPTING_REPORT.md).
+
+
+## Native 3.11 documentation examples
+
+The experimental native CLI has no `mz test`/assertion-library command. The
+3.10 test-runner instructions below are not native 3.11 APIs. For native programs:
+
+```sh
+mz check h.mz
+mz run h.mz
+mz build h.mz
+mz verify h.mzx
+mz run h.mzx
+mz build h.mz --standalone -o h
+./h
+```
+
+MZX is not directly executable. The [native language](native311/language.md),
+[variables](native311/variables.md), [functions](native311/functions.md) and
+[examples](native311/examples.md) include expected output. Contributor checks:
+
+```sh
+cargo build --offline --locked --release -p mozhi -p mozhi-engine
+python3 -B tests/native311_docs_test.py
+python3 -B tests/native311_standalone_test.py
+```
+
+Docs tests compare bundled help with Markdown, then run every paired
+`mozhi`/expected-output block under O0/O1 as source and MZX. Rebuild after Markdown
+changes because help text is embedded, not loaded from the working directory.
+
+## 3.10 language test runner
+
+
+These instructions target Mozhi 3.10.0. `mz` and `mozhi` are equivalent
+commands; language tests remain interpreted regardless of project build mode.
+
 ## Native assertions
 
 Assertions are built into the language — no import needed. On failure
@@ -31,7 +76,7 @@ assert_eq(math.round(3.14159, 2), 3.14, "round")
 
 ```bash
 mozhi test              # runs every tests/*.test.mz
-mozhi test tests/db.test.mz   # one file
+mozhi test tests/math.test.mz   # one file
 ```
 
 Output:
@@ -66,3 +111,56 @@ bash tests/integration_test.sh
   write files should clean up with `fs.remove`.
 - Paths that escape the sandbox raise runtime errors by design — cover them
   in shell-level integration tests where a nonzero exit is the assertion.
+
+## Contributor build and regression checks
+
+Running `.test.mz` files through the installed CLI does not require Rust or a
+C compiler. Building Mozhi from source does: install C/SQLite development
+files, a Rust toolchain, Python 3 and Node.js 22+ before running these commands
+from the repository root.
+
+```sh
+make -C interpreter
+python3 tests/unified_build_test.py
+python3 tests/native_build_test.py
+python3 tests/pkg_resolve_test.py
+python3 tests/npm_package_test.py
+node --test tests/nxmirror.test.js tests/native_package.test.js
+cargo test --manifest-path mozhi-fast/Cargo.toml
+python3 tests/runtime_perf_test.py
+python3 tests/benchmark_runner_test.py
+```
+
+The unified-build tests verify both public command aliases, independence from
+an external Mozhi compiler, TOML mode selection, standalone executables,
+output-path validation and preservation of a previous executable on failure.
+Native tests need a working host `cc` (or an executable path in `CC`).
+The standalone Cargo VM is contributor tooling only; `MOZHI_FAST_BIN` can
+select it for runtime/benchmark tests but is ignored by the public CLI.
+
+Run the broader unit/integration suite with:
+
+```sh
+make -C interpreter test
+```
+
+Some HTTP/AI tests depend on live network services or TLS support. The npm
+Linux executables do not bundle OpenSSL; native-module HTTPS is unavailable
+in those builds. The previously observed full-suite HTTPS failure must not
+be treated as a green run. See [performance validation](RUNTIME_PERFORMANCE.md)
+and the [3.10.0 publication record](releases/3.10.0.md) for the actual scope
+and known caveats. Benchmark methodology is documented in the
+[benchmark guide](../benchmarks/README.md); the large matrix remains partial.
+
+### Sanitizer checks
+
+```sh
+make -C interpreter debug
+ASAN_OPTIONS=detect_leaks=0 python3 tests/unified_build_test.py
+ASAN_OPTIONS=detect_leaks=0 python3 tests/native_build_test.py
+```
+
+The C debug target enables AddressSanitizer and fatal UndefinedBehaviorSanitizer.
+Rust code is not sanitizer-instrumented by this target. Leak checks are disabled
+because of pre-existing exit-time retention; passing these checks does not
+prove leak freedom. Clean before switching back to a release configuration.

@@ -1,6 +1,6 @@
 [package]
 name = "mozhi-optimizer"
-version = "0.1.0"
+version = "3.12.0"
 edition = "2021"
 license = "MIT"
 description = "Verified local constant propagation and unreachable CFG pruning"

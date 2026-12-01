@@ -1,11 +1,38 @@
 # Mozhi 3.11 native development toolchain
 
-**Implemented, experimental: `3.11.0-dev.1`. Not the completed 3.11.0 release.**
+**Implemented, experimental: `3.11.0`. Not the completed 3.11.0 release.**
 The published `@crossberryweb/mozhi@3.10.0` remains unchanged and Node-launched.
 Its existing language, package, app and web features have not been deleted or
 silently redirected into this incomplete native implementation. The opt-in Rust
 binary below is a build mode of the same language project, not a separately
 installed compiler product. Do not replace a working 3.10 installation yet.
+
+## User guide: build, run and syntax
+
+Start with the [getting-started walkthrough](native311/getting-started.md).
+`mz build h.mz` produces `h.mzx` for `mz run h.mzx`, **not** direct `./h.mzx`.
+Use `mz build h.mz --standalone -o h` then `./h` for an executable; `chmod +x`
+cannot turn MZX into one. Standalone still uses lazy JIT, not AOT.
+
+For source code, use [variables](native311/variables.md) (`let`, `const`, `=`,
+`+=`) and [numeric functions](native311/functions.md) (`fn`, explicit `return`).
+The [language reference](native311/language.md) and [examples](native311/examples.md)
+show complete supported programs. Do not copy default/string function arguments,
+imports or web APIs from the 3.10 manual into this experimental scalar profile.
+
+The NXC runtime `admin/mozhi@3.11.0` was published after native x64/ARM64 CI;
+`admin/mz-installer` is still unpublished. See [publication evidence](MZ_INSTALLER_REPORT.md).
+This does not make the native profile full-language ready or publish npm 3.11.
+
+## Offline documentation
+
+`mz help` and `mz help language|compiler|runtime|jit|mzx|build|run|install|examples`
+work offline, outside the checkout. Topics are compiled into the executable so
+runtime help never depends on cwd, environment paths or a missing registry.
+The same [local manual](native311/index.md) is included under `docs/` in packed npm
+candidates. Unknown topics exit 1 and list available names. All runnable manual
+examples are validated as source and MZX at O0/O1 by `tests/native311_docs_test.py`.
+This is a manual for the implemented profile, not full-language compatibility.
 
 ## Build and execute
 
@@ -34,9 +61,14 @@ OS/system libraries. `--native` fails explicitly: AOT is not implemented.
 Direct `./file.mzx` is not an OS executable and has no binfmt registration; use
 `mz run file.mzx`. The standalone launcher executes its embedded entry, not CLI args.
 
-The standalone trailer is 24 bytes: `MZEMBED\0` (8), payload length u64 LE,
-embedding format u32 LE=1, reserved u32=0. Bounded MZX immediately precedes it.
-This is an embedding container, not signing, encryption or anti-tamper protection.
+Standalone container v2 stores raw MZX in the ELF `.mozhi.mzx` section and a
+read-only/loadable `.mozhi.mode` marker. A dedicated startup entry executes it
+before CLI argument/project processing. Normal GNU strip variants preserve both;
+missing/invalid payloads produce an error, not CLI help. Program arguments are
+currently ignored. See [offline standalone help](native311/standalone.md).
+The earlier EOF-trailer container did not survive stripping: rebuild old outputs
+with the fixed compiler; deleted payloads cannot be recovered from stripped files.
+MZX 1.0 and runtime ABI 1 do not change. This is not signing or encryption.
 
 ### Project configuration and flags
 
@@ -82,7 +114,8 @@ project deliberately when trying the development CLI.
 - Exact signed i64 and binary64 numbers, booleans, immutable UTF-8 string literals.
 - `let`, `const`, implicit local assignment, compound arithmetic assignment.
 - `+ - * / %`, numeric comparisons, boolean `!`, lazy `and`/`or`, truthiness.
-- Braced blocks, `if`/`else` blocks, `while`, `break`, `continue`.
+- Braced blocks, `if`/`else if`/`else`, `while`, C-style `for`, `break`, `continue`.
+  Native `for` conditions must be Bool or omitted; for-in/ranges are unsupported.
 - Named functions with Number parameters, explicit Number returns on all paths,
   recursion and mutual recursion. No function captures or mutable global capture.
 - One-argument `echo`/`print` with legacy scalar float formatting.
@@ -99,7 +132,7 @@ Output is buffered and committed on successful completion, not streamed before a
 error. Runtime errors therefore currently discard earlier buffered output.
 
 **Not implemented in this native profile:** null/collections, string operations,
-closures, captured globals, default/variadic arguments, for/match, else-if shorthand,
+closures, captured globals, default/variadic arguments, for-in/ranges/match,
 classes/enums/traits, exceptions, async, language threads, native stdlib modules,
 package/app management, web/SQLite/HTTP, a managed heap or GC. Existing 3.10 support
 for those features remains on the original path. Unsupported syntax is an explicit
@@ -117,8 +150,9 @@ only after complete structural and MIR validation. Signing/trust enforcement rem
 unimplemented. No arbitrary native library/symbol imports or plugin payloads.
 
 Functions compile once on first call, using native control flow and individual
-checked numeric runtime intrinsics. The emitter is a conservative spill-everything
-baseline, not an optimizing Rust/C-speed backend. A OnceLock serializes compilation;
+checked numeric runtime intrinsics. The emitter retains stack slots between operations. x64 has guarded signed
+integer add/subtract/multiply/comparison fast paths and checked helper slow paths;
+ARM is still the helper baseline. There is no register allocator or Rust/C-speed claim. A OnceLock serializes compilation;
 success/failure is cached, recursive dispatch occurs after publication, and shared
 Engine calls have isolated output/fuel/errors. Code is retained to Engine teardown
 (no eviction); active Arc ownership keeps RX memory alive. No self-modification.
@@ -164,6 +198,12 @@ python3 scripts/native311_package.py --binary target/release/mz \
 npm install --prefix /tmp/mozhi-native-test --ignore-scripts /absolute/path/to/package.tgz
 ```
 
+Native staging currently emits `private:true` packages to prevent accidental
+publication before release gates pass. `--primary` stages a main-name
+`@crossberryweb/mozhi@3.11.0` candidate restricted to the actual runner tuple,
+not a fake universal package. Historical `npm/package.json` remains the old 3.10
+shipping manifest; `npm/native-package.json` is the new 3.11.0 candidate template.
+
 Per-target packages use native ELF `bin` targets and `os`, `cpu`, `libc` metadata,
 no JS, no Node engines and no lifecycle downloaders. Both aliases link to the
 same native executable. There is no untested meta-package bin forwarding. npm needs
@@ -190,6 +230,8 @@ cargo build --locked --offline --release -p mozhi -p mozhi-engine
 MOZHI_311_BIN="$PWD/target/release/mz" \
 MOZHI_311_LIB="$PWD/target/release/libmozhi_engine.so" python3 -B tests/native311_test.py
 python3 -B tests/native311_package_test.py
+python3 -B tests/native311_docs_test.py
+python3 -B tests/native311_standalone_test.py
 python3 -B tests/native311_trace.py --binary target/release/mz
 python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 2000
 cargo build --locked --offline --release -p mozhi-engine --example native311_bench

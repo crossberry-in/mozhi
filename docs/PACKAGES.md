@@ -1,5 +1,12 @@
 # Mozhi Packages
 
+> **Version scope:** the app/web/package APIs on this page target the 3.10
+> full-language CLI, not the experimental 3.11 native scalar runtime. For 3.11
+> use the [native manual](native311/index.md): `mz run h.mz`, `mz build h.mz`,
+> then `mz run h.mzx`; direct `./h` needs `mz build h.mz --standalone -o h`.
+> See [variables](native311/variables.md) and [functions](native311/functions.md)
+> for supported code syntax. NXC runtime publication is not installer publication.
+
 The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`, commands `mozhi` / `mz`).
 
 ## For users
@@ -79,7 +86,11 @@ install with `mz install @<you>/mytool`, or get listed in the public registry
 
 ## Optional native executable in a package
 
-A source package can include `[package] binary = "dist/release/tool"`.
+With npm 3.10.0, a source package can include
+`[package] binary = "dist/release/tool"`. Both public command names use the
+same embedded compiler; authors do not install a second Mozhi executable.
+A host C compiler (`cc`, or an executable path in `CC`) is required to build
+the optional tool, but not to install a package or import its source.
 `mz pkg build . --native` and `mz pkg publish . --native` explicitly compile
 the tool before packaging/publishing. Installs restore its executable bit
 without running it; imports still load the `.mz` library entry. Executables

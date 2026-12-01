@@ -1,14 +1,16 @@
 //! Native development CLI. The 3.10 distribution is intentionally not replaced yet.
+mod help;
 mod project;
+mod standalone;
+mod stdin_source;
 use mozhi_engine::{Engine, Limits};
 use mozhi_mir::Module;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-const EMBED: &[u8; 8] = b"MZEMBED\0";
 fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let f = File::open(path).map_err(|e| format!("CLI001: {}: {e}", path.display()))?;
     let mut b = vec![];
@@ -23,7 +25,7 @@ fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
 fn load(path: &Path) -> Result<Module, String> {
     let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
     if path.extension().is_some_and(|x| x == "mzx") || b.starts_with(b"MZX\0") {
-        mozhi_mzx::decode(&b)
+        mozhi_mzx::decode_program(&b)
     } else {
         let s = std::str::from_utf8(&b).map_err(|_| "SRC001: invalid UTF-8 source")?;
         mozhi_frontend::compile(s)
@@ -72,33 +74,6 @@ fn output(path: &Path, input: &Path, bytes: &[u8], executable: bool) -> Result<(
     drop(f);
     fs::rename(&tmp, path).map_err(|e| format!("CLI002: {e}"))
 }
-fn embedded() -> Result<Option<Module>, String> {
-    let mut f = File::open(std::env::current_exe().map_err(|e| format!("CLI001: {e}"))?)
-        .map_err(|e| format!("CLI001: {e}"))?;
-    let n = f.metadata().map_err(|e| format!("CLI001: {e}"))?.len();
-    if n < 24 {
-        return Ok(None);
-    }
-    f.seek(SeekFrom::End(-24)).map_err(|e| e.to_string())?;
-    let mut footer = [0; 24];
-    f.read_exact(&mut footer).map_err(|e| e.to_string())?;
-    if &footer[..8] != EMBED {
-        return Ok(None);
-    }
-    let len = u64::from_le_bytes(footer[8..16].try_into().unwrap());
-    if footer[16..20] != 1u32.to_le_bytes()
-        || footer[20..] != [0; 4]
-        || len > mozhi_mzx::MAX_FILE as u64
-        || len > n - 24
-    {
-        return Err("MZX001: malformed embedded trailer".into());
-    }
-    f.seek(SeekFrom::Start(n - 24 - len))
-        .map_err(|e| e.to_string())?;
-    let mut b = vec![0; len as usize];
-    f.read_exact(&mut b).map_err(|e| e.to_string())?;
-    Ok(Some(mozhi_mzx::decode(&b)?))
-}
 fn run(m: Module, limits: Limits, stats: bool) -> Result<(), String> {
     let e = Engine::new(m)?;
     let r = e.run(limits)?;
@@ -122,23 +97,46 @@ fn help() {
         "Mozhi {} — EXPERIMENTAL native scalar toolchain\n\
 Not a full-language replacement for 3.10.0. -O0 (default), -O1 local constants/CFG. No VM fallback or external compiler.\n\
 Usage: mz [--json] <command> <file> [options]\n\
-  run [file.mz|file.mzx] [--fuel N] [--deny-output] [--stats]\n\
-  build [file.mz|file.mzx] [-o output.mzx] [--standalone]\n\
+  - [--fuel N] [--deny-output] [--stats] [-O0|-O1]  execute UTF-8 source from stdin\n\
+  run [file.mz|file.mzx|-] [--fuel N] [--deny-output] [--stats]\n\
+  build [file.mz|file.mzx|-] [-o output.mzx] [--standalone]\n\
   check <file.mz>    compile and verify, without executing\n\
   verify <file.mzx>  validate the MZX format and MIR, without executing\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
+  build [file] --format mzx --mode portable [-o app.mzx]  package 2.0, scalar MIR only\n\
+  build [file] --format bin --mode native [-o app]  host Linux standalone\n\
+  mz app.mzx        execute legacy MIR or package 2.0 (no foreign adapters yet)\n\
   --version | --help\n\
-Standalone means embedded lazy JIT, NOT AOT. --native/AOT is not implemented.\n\
-Supported scalar syntax and remaining release gates: docs/NATIVE_311_DESIGN.md",
+Standalone means embedded lazy JIT, NOT AOT. See mz help standalone for startup/stripping. --native/AOT is not implemented.\n\
+Stdin is source-only, max 1 MiB; build - requires -o. Stdin does not enable shell or HTTP access.\n\
+Offline documentation: mz help [topic]; try universal, stdin, language, compiler, runtime, jit, mzx, build, run, install, examples.",
         env!("CARGO_PKG_VERSION")
     );
 }
 fn cli(args: &[String]) -> Result<(), String> {
-    if let Some(m) = embedded()? {
-        return run(m, Limits::default(), false);
-    }
     if args.is_empty() {
         help();
+        return Ok(());
+    }
+    // `mz -` is a source-stream execution shorthand, not a filename. Keep
+    // argument parsing and all runtime limits shared with the normal run path.
+    let stdin_args;
+    let args = if args[0] == "-" || (!args[0].starts_with('-') && Path::new(&args[0]).extension().is_some_and(|e| e == "mzx")) {
+        stdin_args = std::iter::once("run".to_string())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>();
+        stdin_args.as_slice()
+    } else {
+        args
+    };
+    if args[0] == "help" {
+        if args.len() > 2 {
+            return Err("CLI004: usage: mz help [topic]".into());
+        }
+        print!(
+            "{}",
+            help::topic(args.get(1).map(String::as_str).unwrap_or("index"))?
+        );
         return Ok(());
     }
     match args[0].as_str() {
@@ -159,7 +157,13 @@ fn cli(args: &[String]) -> Result<(), String> {
     ) {
         return Err(format!("CLI003: unknown command '{command}'"));
     }
-    let explicit = args.get(1).filter(|s| !s.starts_with('-'));
+    let from_stdin = args.get(1).is_some_and(|s| s == "-");
+    if from_stdin && !matches!(command.as_str(), "run" | "build" | "check") {
+        return Err("CLI003: stdin is source-only; verify/inspect require an MZX file".into());
+    }
+    let explicit = args
+        .get(1)
+        .filter(|s| s.as_str() == "-" || !s.starts_with('-'));
     let config = if explicit.is_none() && matches!(command.as_str(), "run" | "build" | "check") {
         project::load()?
     } else {
@@ -177,10 +181,21 @@ fn cli(args: &[String]) -> Result<(), String> {
     let mut limits = Limits::default();
     let mut p = if explicit.is_some() { 2 } else { 1 };
     let mut output_flag = false;
+    let mut format: Option<String> = None;
+    let mut mode: Option<String> = None;
+    let mut target: Option<String> = None;
     while p < args.len() {
         match args[p].as_str() {
             "-O0" if matches!(command.as_str(), "build" | "run" | "check") => optimize = false,
             "-O1" if matches!(command.as_str(), "build" | "run" | "check") => optimize = true,
+            "--format" | "--mode" | "--target" if command == "build" => {
+                let flag = args[p].as_str();
+                p += 1;
+                let value = args.get(p).ok_or_else(|| format!("CLI003: {flag} requires a value"))?;
+                let slot = match flag { "--format" => &mut format, "--mode" => &mut mode, _ => &mut target };
+                if slot.is_some() { return Err(format!("CLI003: duplicate {flag}")); }
+                *slot = Some(value.clone());
+            }
             "-o" if command == "build" => {
                 p += 1;
                 if output_flag {
@@ -216,9 +231,55 @@ fn cli(args: &[String]) -> Result<(), String> {
         }
         p += 1;
     }
+    let package_output = format.as_deref() == Some("mzx");
+    if format.is_none() && (mode.is_some() || target.is_some()) {
+        return Err("CLI003: --mode/--target require explicit --format".into());
+    }
+    if let Some(kind) = format.as_deref() {
+        if standalone { return Err("CLI003: do not combine standalone project/flag mode with --format; use an explicit input or a mzx project mode".into()); }
+        match kind {
+            "mzx" => {
+                if mode.as_deref().unwrap_or("portable") != "portable" || target.is_some() {
+                    return Err("CLI003: phase 1 packages support --mode portable (Mozhi MIR only), without --target; native/both/WASM adapters not implemented".into());
+                }
+            }
+            "bin" => {
+                if mode.as_deref().unwrap_or("native") != "native" || target.is_some() {
+                    return Err("CLI003: phase 1 bin output supports host Linux only, --mode native, without --target".into());
+                }
+                standalone = true;
+            }
+            "all" => return Err("CLI003: --format all/multi-target builds are not implemented; build mzx and host bin separately".into()),
+            _ => return Err("CLI003: --format must be mzx or bin; all is not implemented yet".into()),
+        }
+    }
+    // Validate all options before blocking for input. No implicit filename or
+    // project output is appropriate for a source stream with no source path.
+    if from_stdin && command == "build" && out.is_none() {
+        return Err("CLI003: mz build - requires an explicit -o output path".into());
+    }
+    if from_stdin && out.as_deref() == Some(Path::new("-")) {
+        return Err("CLI003: '-' is a source stream, not a build output path".into());
+    }
     if command == "verify" || command == "inspect" {
+        // Inspection is non-executing. Standalone images can be larger than MIR;
+        // keep an independent bounded reader and validate their embedded payload.
+        let mut probe = [0u8; 4];
+        let n = File::open(path).and_then(|mut f| f.read(&mut probe))
+            .map_err(|e| format!("CLI001: {e}"))?;
+        if n == 4 && &probe == b"\x7fELF" {
+            let image = read_bounded(path, 160 << 20)?;
+            let m = standalone::decode_image(&image)?;
+            println!("verified standalone ELF; embedded MIR 1.0; runtime ABI {}; functions {}; bytes {}; integrity CRC32 only, not signed; dependencies not certified", mozhi_mzx::RUNTIME_ABI, m.functions.len(), image.len());
+            return Ok(());
+        }
         let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
-        let m = mozhi_mzx::decode(&b)?;
+        let packaged = b.get(..6) == Some(&b"MZX\0\x02\0"[..]);
+        let m = if packaged {
+            let package = mozhi_mzx::package::decode(&b)?;
+            println!("MZX package 2.0; name {}; profile {}; minimum runtime {}; artifact MIR 1.0; integrity SHA256; unsigned", package.manifest.name, package.manifest.profile, package.manifest.minimum_runtime);
+            package.module
+        } else { mozhi_mzx::decode(&b)? };
         if command == "verify" {
             println!(
                 "verified: MZX {}.{} runtime ABI {}",
@@ -248,19 +309,33 @@ fn cli(args: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut m = load(path)?;
+    let mut m = if from_stdin {
+        stdin_source::compile(std::io::stdin().lock())?
+    } else {
+        load(path)?
+    };
     if optimize {
         mozhi_optimizer::local_constants_and_cfg(&mut m)?;
     }
     match command.as_str() {
-        "run" => run(m, limits, stats),
+        "run" => run(m, limits, stats).map_err(|error| {
+            if from_stdin {
+                format!("<stdin>: {error}")
+            } else {
+                error
+            }
+        }),
         "check" => {
             m.verify()?;
             println!("checked (experimental scalar profile)");
             Ok(())
         }
         "build" => {
-            let data = mozhi_mzx::encode(&m)?;
+            let data = if package_output {
+                // A bounded canonical name, not a filesystem path in the package.
+                let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| *s != "-").unwrap_or("app");
+                mozhi_mzx::package::encode(&m, name)?
+            } else { mozhi_mzx::encode(&m)? };
             let output_path = out
                 .unwrap_or_else(|| path.with_extension(if standalone { "native" } else { "mzx" }));
             let bytes = if standalone {
@@ -271,13 +346,7 @@ fn cli(args: &[String]) -> Result<(), String> {
                     return Err("CLI003: standalone target unsupported".into());
                 }
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                let mut b = read_bounded(&exe, 128 << 20)?;
-                b.extend(&data);
-                b.extend(EMBED);
-                b.extend((data.len() as u64).to_le_bytes());
-                b.extend(1u32.to_le_bytes());
-                b.extend(0u32.to_le_bytes());
-                b
+                standalone::build(read_bounded(&exe, 128 << 20)?, &data)?
             } else {
                 data
             };
@@ -305,6 +374,22 @@ fn json_escape(s: &str) -> String {
     out
 }
 fn main() {
+    // Select program startup before argument decoding, project lookup or CLI help.
+    // Marked executables fail closed if the embedded program is damaged/missing.
+    match standalone::is_standalone() {
+        Ok(true) => {
+            if let Err(e) = standalone::entry() {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     let mut args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(|s| s.into_string())

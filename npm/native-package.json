@@ -1,0 +1,24 @@
+{
+  "name": "@crossberryweb/mozhi",
+  "version": "3.11.0",
+  "private": true,
+  "description": "Experimental native Mozhi MIR/MZX toolchain; full-language and release gates incomplete",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crossberry-in/mozhi.git"
+  },
+  "bin": {
+    "mz": "bin/mz",
+    "mozhi": "bin/mz"
+  },
+  "files": [
+    "bin/mz",
+    "docs/",
+    "LICENSE",
+    "RUST-*",
+    "README.md",
+    "checksums-sha256.txt",
+    "sbom.cdx.json"
+  ]
+}

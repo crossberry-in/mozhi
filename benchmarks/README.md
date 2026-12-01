@@ -6,6 +6,11 @@ benchmark answers or invents timings. Existing `bench/` scripts are retained;
 this harness adds Rust references, stricter validation, separate compilation
 measurements, raw samples and machine-readable reports.
 
+The `mozhi-fast` binary paths below are **contributor-only VM tooling**.
+Users install one Mozhi CLI (`mozhi` / `mz`) and build through `mz build`;
+the npm 3.10.0 release does not require a separate compiler installation.
+See [the single-CLI architecture](../docs/SINGLE_CLI.md).
+
 ## Build a controlled before/after pair
 
 Requires Python 3.11+, Rust, make, a C compiler, SQLite development headers and
@@ -141,3 +146,52 @@ pre-existing VM compiler stack-growth issue. Each report records its template
 hash. Comparisons are valid **within** a report, not as cross-experiment speedup
 claims between different templates. See the final report for completed cases,
 measured speedups and remaining validation work.
+
+## Native C-emitter LCG benchmark
+
+The separate [native LCG harness](native_lcg.py) compares the captured
+pre-change native emitter, current emitter, optimized C and optimized Rust
+for the requested 500,000,000-step recurrence. It validates every output,
+keeps compilation separate and saves medians, raw samples, flags, generated
+C, binary sizes/hashes and CPU metadata.
+
+```sh
+python3 benchmarks/native_lcg.py --iterations 500000000 --warmups 1 \
+  --repetitions 5 --output benchmarks/results/native-lcg-new-run
+```
+
+The checked baseline source is a pre-change capture, not a new public CLI.
+See the [measured report](../docs/NATIVE_OPTIMIZATION_REPORT.md) and
+[optimization scope](../docs/NATIVE_INTEGER_OPTIMIZATION.md). This completed
+native benchmark does not complete the earlier mixed-runtime workload matrix.
+
+## Native 3.11 source-stdin smoke benchmark
+
+After building the native `target/release/mz`:
+
+```sh
+python3 -B benchmarks/native311_stdin.py --warmups 3 --samples 15 \
+  --output target/native311-stdin-benchmark.json
+```
+
+This verifies output and measures startup + source ingestion + compilation/JIT +
+output for a small file, small stdin script and 1 MiB whitespace-padded source.
+It is not JSON throughput, filesystem API throughput or shell creation timing.
+Those native APIs are not implemented yet. See the
+[scripting phase report](../docs/NATIVE_311_SCRIPTING_REPORT.md) for measured scope,
+results and outstanding implementation phases. No package publication occurs.
+
+## Native Boolean-condition fast path (3.11.0)
+
+The native emitters now copy verified Bool truthiness directly instead of
+calling the general runtime helper. Numeric/String conversion and all block
+fuel checks are unchanged. On one x64 sandbox, paired warm loops measured
+1.10x–1.38x throughput gains; this is **not** nanosecond startup or universal
+Rust-performance parity. See the
+[implementation, ns/iteration results and validation](../docs/NATIVE_311_BOOL_SPEED_REPORT.md).
+
+`benchmarks/native311_bool.py` compares separately built before/after retained
+Engine workers, validates output/fuel, randomizes sample order and refuses to
+overwrite evidence. Raw samples are retained under
+`benchmarks/results/native311-bool-truthiness/`. ARM code-generation tests pass,
+but there is no ARM hardware timing for this change.

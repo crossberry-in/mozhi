@@ -46,7 +46,8 @@ class NativeTests(unittest.TestCase):
         return out
 
     def test_native_version_and_help(self):
-        self.assertIn(b'3.11.0-dev.1', self.invoke('--version').stdout)
+        expected = os.environ.get('MOZHI_EXPECT_VERSION', '3.11.0')
+        self.assertEqual(f'Mozhi {expected} (experimental native)\n'.encode(), self.invoke('--version').stdout)
         self.assertIn(b'EXPERIMENTAL', self.invoke('--help').stdout)
         self.assertEqual(BIN.read_bytes()[:4], b'\x7fELF')
 
@@ -95,6 +96,59 @@ class NativeTests(unittest.TestCase):
                            env={**os.environ, 'MOZHI_NO_AI': '1'}, timeout=5)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.invoke('run', self.source).stdout, r.stdout)
+
+    def test_c_style_for_continue_break_nested_and_scope(self):
+        source = 'total=0 for i=0; i<6; i+=1 {if i==2 {continue} if i==5 {break} for j=0; j<2; j+=1 {total+=i}} echo(total)'
+        self.source.write_text(source)
+        for opt in ['-O0','-O1']:
+            self.assertEqual(self.invoke('run',self.source,opt).stdout,b'16\n')
+        if REFERENCE.exists():
+            ref=subprocess.run([str(REFERENCE),str(self.source)],capture_output=True,
+                               timeout=5,env={**os.environ,'MOZHI_NO_AI':'1'})
+            self.assertEqual(ref.returncode,0,ref.stderr)
+            self.assertEqual(ref.stdout,b'16\n')
+        self.source.write_text('i=0 for ; i<3; {i+=1 continue} echo(i) for ;; {break}')
+        self.assertEqual(self.invoke('run',self.source).stdout,b'3\n')
+        for source in ['for i=0; i<2; i+=1 {} echo(i)', 'for ;1; {}',
+                       'for x in [1] {}', 'for i=0 i<2 i+=1 {}']:
+            self.source.write_text(source)
+            self.invoke('check',self.source,ok=False)
+        self.source.write_text('for ;; {}')
+        self.assertIn(b'fuel',self.invoke('run',self.source,'--fuel','5',ok=False).stderr)
+
+    def test_else_if_execution_type_errors_and_chain_limit(self):
+        source = 'fn choose(n){if n<0{return -1} else if n==0{return 0} else if n<10{return 1} else{return 2}} echo(choose(-1)) echo(choose(0)) echo(choose(5)) echo(choose(12))'
+        for opt in ['-O0', '-O1']:
+            self.source.write_text(source)
+            self.assertEqual(self.invoke('run', self.source, opt).stdout, b'-1\n0\n1\n2\n')
+        for bad in ['if true {} else if {}', 'if true {} else if true {echo(missing)}',
+                    'if false {} else ' + 'if false {} else '*100 + '{}']:
+            self.source.write_text(bad)
+            self.invoke('check', self.source, ok=False)
+        self.source.write_text('echo(!1)')
+        self.invoke('check', self.source, ok=False)
+
+    @unittest.skipUnless(REFERENCE.exists(), 'C reference binary unavailable')
+    def test_native_integer_fast_path_edges_match_c_and_float_helpers(self):
+        # Includes overflow, float guards, integer precision, signed comparison,
+        # and destination/source aliasing through compound assignments.
+        statements = ['x=9223372036854775807 x=x+1 echo(x)',
+                      'x=(-9223372036854775807-1) x=x-1 echo(x)',
+                      'x=3037000500 x=x*3037000500 echo(x)',
+                      'echo(0.0/1.0<0) echo(1.5+2) echo(2*1.5)']
+        for a,b in [(-9223372036854775808,9223372036854775807),
+                    (9007199254740993,9007199254740992),(-1,0),(0,0),(8,-5)]:
+            for op in ['+','-','*','==','!=','<','<=','>','>=']:
+                left = '(-9223372036854775807-1)' if a == -(1<<63) else str(a)
+                right = '(-9223372036854775807-1)' if b == -(1<<63) else str(b)
+                statements.append(f'echo(({left}){op}({right}))')
+        for line in statements:
+            self.source.write_text(line)
+            ref = subprocess.run([str(REFERENCE),str(self.source)],capture_output=True,
+                                 timeout=5,env={**os.environ,'MOZHI_NO_AI':'1'})
+            self.assertEqual(ref.returncode,0,ref.stderr)
+            for opt in ['-O0','-O1']:
+                self.assertEqual(self.invoke('run',self.source,opt).stdout,ref.stdout,line)
 
     def test_short_circuit_and_control_flow(self):
         p = self.build('echo(false and (1/0>0)) echo(true or (1/0>0)) x=0 y=0 while x<10 {x=x+1 if x==3 {continue} if x==8 {break} y=y+x} echo(y)')
@@ -237,14 +291,17 @@ class NativeTests(unittest.TestCase):
             r = subprocess.run([str(BIN), 'verify', str(self.artifact)], capture_output=True, timeout=2)
             self.assertIn(r.returncode, (0, 1), (i, r.stderr))
 
-    def test_corrupt_embedded_trailer_rejected(self):
+    def test_corrupt_embedded_payload_rejected(self):
         p = self.build('echo(42)', standalone=True)
         b = bytearray(p.read_bytes())
-        b[-16:-8] = (2**64 - 1).to_bytes(8, 'little')
+        payload = b.rfind(b'MZX\0')
+        self.assertGreater(payload, 0)
+        b[payload + 40] ^= 1  # invalidate MZX CRC, not executable instructions
         p.write_bytes(b)
         r = subprocess.run([str(p)], capture_output=True, timeout=3)
         self.assertEqual(r.returncode, 1)
-        self.assertIn(b'malformed embedded trailer', r.stderr)
+        self.assertIn(b'standalone embedded program invalid', r.stderr)
+        self.assertNotIn(b'Usage:', r.stdout + r.stderr)
 
     def test_lcg_integer_regression(self):
         n = 20000

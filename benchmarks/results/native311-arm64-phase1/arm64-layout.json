@@ -1,0 +1,27 @@
+[
+  {
+    "workload": "add",
+    "before": 1132,
+    "after": 1280
+  },
+  {
+    "workload": "sub",
+    "before": 1132,
+    "after": 1280
+  },
+  {
+    "workload": "mul",
+    "before": 1224,
+    "after": 1380
+  },
+  {
+    "workload": "compare",
+    "before": 1436,
+    "after": 1644
+  },
+  {
+    "workload": "lcg",
+    "before": 1412,
+    "after": 1612
+  }
+]
