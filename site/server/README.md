@@ -140,6 +140,32 @@ node site/agent/releases.mjs publish --version 3.12.0
 node site/agent/releases.mjs rollback --version PREVIOUS_PUBLISHED_VERSION
 ```
 
+### Version-pinned 3.12.0 command
+
+The `release:3.12` script pins `--version 3.12.0`; it contains no credential and
+never publishes automatically. On your trusted Bash terminal, load the **same**
+strong upload key configured as `NXMIRROR_API_KEY` in the target Netlify context:
+
+```bash
+read -rsp 'Mozhi upload API key: ' NXMIRROR_API_KEY; printf '\n'
+export NXMIRROR_API_KEY
+# These are paths to verified raw ELF binaries, not .tar.gz archives.
+npm --prefix site run release:3.12 -- upload --arch linux-x86_64 --file /path/to/linux-x86_64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
+npm --prefix site run release:3.12 -- upload --arch linux-aarch64 --file /path/to/linux-aarch64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
+npm --prefix site run release:3.12 -- inspect
+# Only after reviewing both binaries and separately approving publication:
+# npm --prefix site run release:3.12 -- publish
+unset NXMIRROR_API_KEY
+```
+
+Commands default to production, which must have the API deployed first. For the
+currently working preview, append
+`--origin https://deploy-preview-13--cbmz.netlify.app` to each command. The client
+rejects missing keys, keys shorter than 32 characters and header newlines before
+making requests. Never use `set -x`, paste the key into source, or send database
+credentials to the release client. This does not provision or rotate Netlify
+secrets; the operator sets those privately.
+
 Set the upload key privately in the agent environment. `--origin` accepts only a
 trusted HTTPS deployment origin; redirects are rejected to prevent leaking keys.
 Native runtime version/startup execution remains a publisher/installer check;

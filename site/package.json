@@ -11,7 +11,8 @@
     "preview": "node scripts/serve.mjs",
     "test:browser": "playwright test",
     "format:check": "prettier --check app components lib tests scripts styles-content.css next.config.ts playwright.config.ts",
-    "test:distribution": "node --test server/*.test.mjs"
+    "test:distribution": "node --test server/*.test.mjs",
+    "release:3.12": "node agent/releases.mjs --version 3.12.0"
   },
   "engines": {
     "node": ">=22"
