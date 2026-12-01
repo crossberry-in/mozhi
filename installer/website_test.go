@@ -152,7 +152,7 @@ func TestWebsitePinsAndCorruption(t *testing.T) {
 			case "wrong-version":
 				releasePins = bytes.ReplaceAll(releasePins, []byte("3.12.0"), []byte("3.11.0"))
 			case "wrong-url":
-				releasePins = bytes.ReplaceAll(releasePins, []byte("github.com"), []byte("evil.test"))
+				releasePins = bytes.ReplaceAll(releasePins, []byte("cbmz.netlify.app"), []byte("evil.test"))
 			}
 			if e := c.install(""); e == nil {
 				t.Fatal("unsafe data accepted")
