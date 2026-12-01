@@ -457,9 +457,13 @@ func (c *config) install(version string) error {
 		return e
 	}
 	if old != "" {
-		if _, e = c.receipt(old); e != nil {
-			return e
-		}
+        prior, err := c.receipt(old)
+        if err != nil { return err }
+        if owned && len(c.Launcher)>0 && prior.Files["bin/mz"]==sum(c.Launcher) && prior.Files["bin/mz-runtime"]!="" && prior.ArchiveSHA256==v.SHA256 {
+            if e=c.Verify(c.bin());e!=nil{return e}
+            fmt.Println("Already up to date; verified installation retained without replacing links or creating a release")
+            return nil
+        }
 	} else if owned {
 		return errors.New("orphaned mz link; doctor required")
 	}

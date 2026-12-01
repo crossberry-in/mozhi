@@ -131,7 +131,10 @@ func (c *config) reportStatus()error{
  }
  if !owned{fmt.Printf("Installation type: None active\nVersion: Not installed\nArchitecture: %s\nBinary path: %s\nOwnership: None\nIntegrity verification: Not applicable\nUpdate availability: %s available for installation\n",c.Target,c.bin(),languageVersion);return nil}
  if e=c.doctor();e!=nil{return e}
- fmt.Printf("Installation type: Native binary installer\nVersion: %s\nArchitecture: %s\nBinary path: %s\nOwnership: admin/mz-installer schema 1 (verified)\nIntegrity verification: SHA256 and execution verified\nUpdate availability: None newer approved; update reinstalls %s\n",languageVersion,c.Target,c.bin(),languageVersion)
+ g,err:=c.current();if err!=nil{return err};r,err:=c.receipt(g);if err!=nil{return err}
+ layout:="original layout";availability:="Installer layout upgrade to "+installerVersion+" available; native runtime remains "+languageVersion
+ if r.Files["bin/mz-runtime"]!=""{layout="compiled dispatcher";availability="None newer approved; already-current updates are idempotent"}
+ fmt.Printf("Installation type: Native binary installer (%s)\nVersion: %s\nArchitecture: %s\nBinary path: %s\nOwnership: admin/mz-installer schema 1 (verified)\nIntegrity verification: SHA256 and execution verified\nUpdate availability: %s\n",layout,languageVersion,c.Target,c.bin(),availability)
  return nil
 }
 func readSelf()([]byte,error){
