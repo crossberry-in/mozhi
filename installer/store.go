@@ -35,7 +35,7 @@ type transaction struct {
 	CreatedBin bool   `json:"created_bin"`
 }
 
-var generationPattern = regexp.MustCompile(`^3\.11\.0-[a-f0-9]{16}-[A-Za-z0-9]+$`)
+var generationPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(languageVersion) + `-[a-f0-9]{16}-[A-Za-z0-9]+$`)
 
 func validGeneration(g string) bool {
 	return strings.HasPrefix(g, "releases/") && generationPattern.MatchString(strings.TrimPrefix(g, "releases/"))

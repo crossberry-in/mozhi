@@ -6,7 +6,7 @@ import { CodeBlock } from "@/components/ui";
 export const metadata: Metadata = {
   title: "Release status",
   description:
-    "Understand Mozhi’s current development version, earlier native publication, and published npm CLI before installing.",
+    "Understand Mozhi’s current experimental native release, earlier native publication, and published npm CLI before installing.",
 };
 export default function Releases() {
   return (
@@ -28,7 +28,7 @@ export default function Releases() {
       <div className="release-grid">
         <article className="release-card release-current">
           <div className="release-top">
-            <span className="tag tag-green">CURRENT NATIVE DEVELOPMENT</span>
+            <span className="tag tag-green">PUBLISHED EXPERIMENTAL NATIVE</span>
             <GitBranch size={21} />
           </div>
           <h2>
@@ -58,10 +58,11 @@ export default function Releases() {
           </ul>
           <div className="release-warning">
             <Info size={15} />
-            No 3.12 runtime package has been published.
+            Linux x86_64 and ARM64 binaries; experimental scalar/package-core
+            only.
           </div>
-          <Link href="/install/" className="button button-green">
-            Read the compatibility guide
+          <Link href="/install" className="button button-green">
+            Install the native binary
             <ArrowRight size={15} />
           </Link>
         </article>
@@ -80,7 +81,8 @@ export default function Releases() {
           <p>
             <code>admin/mozhi@3.11.0</code> remains an immutable artifact. It
             does not include the 3.12 package core or the new C++ migration. The
-            installer is still 3.11-only.
+            earlier NXC installer is still 3.11-only. The website binary
+            installer serves 3.12.
           </p>
           <Link href="/docs/#profiles" className="text-link">
             Compare the native profiles
@@ -107,8 +109,8 @@ export default function Releases() {
             Development updates do not automatically change packaged binaries.
             Check your CLI version before using native 3.12 build flags.
           </p>
-          <Link href="/install/" className="text-link">
-            Install the verified Linux interpreter
+          <Link href="/install" className="text-link">
+            Compare with the native binary installer
             <ArrowRight size={14} />
           </Link>
         </article>
@@ -119,9 +121,10 @@ export default function Releases() {
           Package-core validation on native Linux x86_64 recorded 52 passing
           Rust tests (one existing ignored), 19 package/CLI tests and 26
           integration tests. The C++17 interpreter migration passed its local
-          regression and sanitizer checks. These results are not ARM64, Clang or
-          cross-platform certification. Use only the features supported by your
-          installed profile.
+          regression and sanitizer checks. The separate 3.12 release gates run
+          the runtime and compiled installer on native Linux x86_64 and ARM64.
+          This is not general cross-platform certification. Use only the
+          features supported by your installed profile.
         </p>
         <div>
           <Link href="/docs/#packages">

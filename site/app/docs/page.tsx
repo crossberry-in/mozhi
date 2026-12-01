@@ -120,14 +120,14 @@ export default function Docs() {
           />
           <p>
             Run <code>mz --version</code> to identify your installed CLI. Native
-            3.12 is in development with no public package documented yet; its
+            3.12 is available as an experimental native binary release; its
             package and standalone commands below require that matching runtime
             and are not supported by the npm 3.10 CLI.
           </p>
           <p>
             On Ubuntu or Debian, the{" "}
-            <Link href="/install/">official verified Linux installer</Link>{" "}
-            installs the 3.10 interpreter without Node.js. It does not include
+            <Link href="/install">official verified Linux installer</Link>{" "}
+            installs native 3.12 without Node.js. It does not include
             npm-launcher package/app commands.
           </p>
           <h3>Write your first program</h3>
@@ -160,12 +160,12 @@ export default function Docs() {
           </p>
           <div className="profile-list">
             <div>
-              <span className="tag tag-green">NATIVE DEVELOPMENT</span>
+              <span className="tag tag-green">EXPERIMENTAL NATIVE RELEASE</span>
               <h3>Native 3.12.0</h3>
               <p>
                 Scalar syntax, Rust native JIT, stdin, MIR and the new MZX
-                package core. No published 3.12 package. No imports, web APIs or
-                foreign adapters in this profile.
+                package core, published for Linux x86_64 and ARM64. No imports,
+                web APIs or foreign adapters in this profile.
               </p>
             </div>
             <div>
@@ -174,7 +174,8 @@ export default function Docs() {
               <p>
                 The NXC runtime <code>admin/mozhi@3.11.0</code> supports the
                 earlier scalar toolchain. It cannot read new package 2.0
-                containers. The installer remains 3.11-only.
+                containers. The earlier NXC installer remains 3.11-only; the
+                website binary installer is separate.
               </p>
             </div>
             <div>

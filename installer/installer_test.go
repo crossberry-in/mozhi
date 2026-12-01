@@ -1,3 +1,5 @@
+//go:build !website
+
 package main
 
 import (

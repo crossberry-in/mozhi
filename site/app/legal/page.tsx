@@ -38,10 +38,10 @@ export default function SoftwareTerms() {
             Mozhi’s implementation is proprietary and closed source. This
             website does not provide implementation internals for public
             browsing or unrestricted redistribution. The installation page
-            provides a verified compiled interpreter from a previously published
-            official release, governed by the terms supplied with that release.
-            No permission to copy, modify or distribute proprietary software is
-            granted by viewing this website.
+            provides verified compiled binaries from an official release,
+            governed by the terms supplied with that release. No permission to
+            copy, modify or distribute proprietary software is granted by
+            viewing this website.
           </p>
         </section>
         <section className="doc-section">

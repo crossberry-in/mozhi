@@ -119,7 +119,7 @@ export function InstallCommand() {
           aria-pressed={mode === "native"}
           onClick={() => setMode("native")}
         >
-          Native <span>3.12 dev</span>
+          Native <span>3.12 native</span>
         </button>
       </div>
       <div className="install-command">
@@ -130,7 +130,7 @@ export function InstallCommand() {
       <p>
         {mode === "npm"
           ? "Node.js 22+ · Published full-language CLI"
-          : "Check your CLI · Native 3.12 is in development, not a public download"}
+          : "Check your CLI · Experimental native 3.12 binaries are available at /install"}
       </p>
     </div>
   );

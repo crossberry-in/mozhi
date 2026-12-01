@@ -1,29 +1,38 @@
 {
-  "version": "3.10.0",
-  "profile": "Published interpreter executable (not the npm command launcher)",
-  "archive": {
-    "url": "https://registry.npmjs.org/@crossberryweb/mozhi/-/mozhi-3.10.0.tgz",
-    "sha256": "5d445c1e43b73d59bda1e2ae9bf64fda7fe2831f0e483615709b10eeeca8f262",
-    "size": 8097555,
-    "npmIntegrity": "sha512-idGDCYvKmp3klSSaKtw0+weHWWpa/vJT0oaBaf9HQDjJMhIuWkrtSK5+82PLIyGkdAPTwFzz+aIh1OeNelwPCQ==",
-    "metadata": "https://registry.npmjs.org/@crossberryweb%2fmozhi/3.10.0"
-  },
-  "terms": {
-    "member": "package/LICENSE",
-    "sha256": "8015faa96f4668fcaeb70be04f853fab71999b804f6c7edb0ae5d859b03d7216"
-  },
+  "version": "3.12.0",
   "targets": {
-    "x86_64": {
-      "member": "package/bin/mozhi-linux-x86_64",
-      "sha256": "caf0da617fb956f761457bb847a120197f648253e51c51e735d3191dc256b6ca",
-      "size": 13637272,
-      "validation": "Official binary SHA256 and native Linux x86_64 version/program execution verified"
+    "linux-x86_64": {
+      "version": "3.12.0",
+      "url": "https://cbmz.netlify.app/install/mozhi-3.12.0-linux-x86_64.tar.gz",
+      "size": 387810,
+      "sha256": "e97771d8dff8532e7afc1c56cf128945a1381f5c2a52c2e27b583878ab1d6455"
     },
-    "arm64": {
-      "member": "package/bin/mozhi-linux-arm64",
-      "sha256": "8ea049fb90cf8d7f02e8a17427830c1639262e4c7a7607aa27cb6a4c1505945b",
-      "size": 14309192,
-      "validation": "Official binary SHA256 and ELF64 AArch64 structure verified; not hardware execution in this task"
+    "linux-aarch64": {
+      "version": "3.12.0",
+      "url": "https://cbmz.netlify.app/install/mozhi-3.12.0-linux-aarch64.tar.gz",
+      "size": 382737,
+      "sha256": "332faa181331d452f9eefbf7f94ab0b0e7d8f0354733512cc2eb0244189e59aa"
+    }
+  },
+  "installerVersion": "0.2.0",
+  "profile": "Experimental native scalar/package-core",
+  "source": "157fe98",
+  "validationRun": "46578808452",
+  "requirements": {
+    "glibc": "2.34"
+  },
+  "installers": {
+    "linux-x86_64": {
+      "path": "/install/linux-x86_64.bin",
+      "url": "https://cbmz.netlify.app/install/linux-x86_64.bin",
+      "size": 6365332,
+      "sha256": "aef8d02ebbe0da5733200af834f8dcfb93e4ba9052e96457cc62392b1f8efddb"
+    },
+    "linux-aarch64": {
+      "path": "/install/linux-aarch64.bin",
+      "url": "https://cbmz.netlify.app/install/linux-aarch64.bin",
+      "size": 6029460,
+      "sha256": "fde2c0b787d7e37c75f8c48f525f41375bb084c6017217fc51044b24432e638f"
     }
   }
 }

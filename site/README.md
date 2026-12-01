@@ -6,174 +6,95 @@
 
 Official website: https://cbmz.netlify.app/
 
-This independent Next.js 16 / React 19 / TypeScript website exports static
-HTML/CSS/JS to `site/out/`. It does not build or publish Mozhi binaries; the
-website ships a shell installer for an existing official compiled release.
-The proprietary notice for this website is in `LICENSE.txt`; it does not change
-any language implementation files or the terms accompanying earlier releases.
+Next.js / React / TypeScript static export. The single public installation page
+is **https://cbmz.netlify.app/install**. It is HTML with verified binary-download
+commands, not an executable script. Only compiled ELF installers and compiled-runtime payloads with their
+original terms/notices/docs are served beneath that page. Installer implementation is outside `site/` and is
+never copied into the public export.
 
-## Website content policy
-
-- Present Mozhi as a proprietary closed-source programming language.
-- Do not publish implementation browsing, unrestricted implementation download or contribution links.
-  Approved compiled releases and their original distribution terms remain available.
-- Preserve language documentation, user-authored `.mz` examples, API/CLI guidance,
-  installation information, compiler/interpreter explanations and MZX details.
-- Keep implemented, experimental and planned features clearly distinguished.
-- Do not invent a 3.12 installer or public package. The documented npm 3.10
-  installation remains version-scoped and subject to its accompanying terms.
-- Keep third-party package metadata, attributions and required notices intact.
-  They describe those components, not Mozhi's ownership status. The website
-  package itself is private and marked `UNLICENSED` (no public permission grant).
-
-The logo is unchanged. The website's social banner retains its original layout
-and imagery, with the earlier “OPEN” label replaced by “PROPRIETARY”. No original
-brand file outside `site/` is changed.
-
-## Local development
-
-Requires Node.js 22+ and npm:
+## Development and deployment
 
 ```sh
 cd site
 npm ci
-npm run dev
-```
-
-The server listens on `0.0.0.0:3000`. To preview the actual static export:
-
-```sh
 npm run build
+npm run typecheck
+npm run format:check
+npm test
 npm run preview
 ```
 
-`npm start` also serves the static export, not a Next server. Fonts are bundled
-locally, including Tamil support. There is no backend, analytics, credential,
-runtime API or database requirement.
+Node.js 22+ is needed to build this website, not to use the compiled installer or
+native Mozhi. The preview binds `0.0.0.0:3000`, serves only `out/`, and accepts
+proxied preview hosts. `npm run dev` starts Next development mode.
 
-## Pages and interactions
+The root Netlify configuration remains site-only: base `site`, publish `out`,
+command `npm run build`. Upload only `site/out/` for a manual deploy. No backend,
+account IDs, tokens, runtime builds or language publication are part of a website
+build. Fonts remain local. `SITE_URL`, `DEPLOY_PRIME_URL` and `URL` control general
+metadata; the installation page declares the official canonical URL explicitly.
+Existing security headers, immutable framework asset caching, search, mobile menu,
+clipboard controls, documentation, examples, roadmap, legal page and 404 remain.
+The language release exclusions still omit the website.
 
-- `/`: homepage, CLI profile selector, examples, feature overview and FAQ.
-- `/docs/`: installation, language basics, compiler/interpreter information,
-  stdin, MZX compatibility and standalone builds.
-- `/playground/`: read-only example explorer with honest reference output.
-- `/roadmap/`: implemented package core versus proposed foreign adapters,
-  additional platforms, and security/supply-chain work.
-- `/releases/`: profile-specific availability, announcements and validation.
-- `/install/`: checksummed Linux interpreter installation, platform instructions,
-  verified update/status/uninstall commands and Android Linux caveats.
-- `/install.sh` and `/install.sha256`: static installer and matching integrity record.
-- `/legal/`: proprietary ownership notice and software distribution terms.
-- Custom 404, keyboard docs search, mobile navigation, copy buttons and FAQ
-  disclosures retain their existing behavior.
+## Binary installation delivery
 
-## Netlify deployment
+`lib/install-release.json` records real native-CI-built deployment assets and SHA256 pins
+for both native Linux architectures. `scripts/prepare-installer.mjs` validates the approved compiled installers and runtime payloads with exact byte
+sizes, SHA256 and ELF CPU before static export. All assets are rechecked;
+corruption fails the build instead of being silently trusted.
+No executable is run during the website build. The four reviewed compiled release assets under `public/install/` are intentional
+deployment inputs (about 13 MB uncompressed in total), committed so Netlify can
+atomically deploy the page, installers and runtime without private-registry
+credentials. These required publication assets are the exception to the normal
+no-build-output rule; intermediate toolchains/staging and `out/` remain ignored.
+The build fails if artifacts are missing; no placeholder or source-build
+fallback is allowed.
 
-Existing root `netlify.toml` remains unchanged:
+`lib/installation.ts` makes copyable commands from these exact pins. Commands
+detect Linux/CPU with uname, download the selected binary, verify before chmod or
+execution, then invoke install/update/status/uninstall. The native installer also
+detects its platform, verifies the matching official runtime archive before
+parsing it, validates its member hashes and ELF, and execution-tests it before
+activation. Native source and release engineering live in `installer/` and
+`scripts/website_release.py`, not the website. See `installer/WEBSITE.md`.
 
-| Setting           | Value                                                |
-| ----------------- | ---------------------------------------------------- |
-| Base directory    | `site`                                               |
-| Build command     | `npm run build`                                      |
-| Publish directory | `out` (relative to base)                             |
-| Node version      | `22`                                                 |
-| Output            | Static website only; no functions or runtime adapter |
+The approved release is **3.12.0 experimental native scalar/package-core**, not
+the npm interpreter/launcher or full universal multi-language implementation.
+The existing npm 3.10 and NXC 3.11 releases remain distinct and unchanged.
+Original distributed release terms and third-party notices remain intact; this
+website's proprietary notice does not retroactively replace them.
 
-The existing Netlify integration should build the branch containing the approved
-website changes. A manual deploy must upload only the contents of `site/out/`,
-never the entire project or `.next/`.
+Always installs `~/.local/bin/mz`, with receipt-verified generations under
+`~/.local/share/mozhi-native/`. No sudo, shell-profile changes or system-bin
+fallback. Unrelated earlier mz commands are never silently migrated. The user
+sets PATH explicitly. Updates reinstall this installer's approved version; a
+future version requires reviewed pins and an explicit receipt migration policy.
+Uninstall/status are local with a saved verified installer. Safe uninstall keeps
+ownership/lock metadata and does not remove user programs or modified releases.
+Normal failure recovery uses staging, atomic activation and a synced journal;
+there is no exhaustive power-loss or hostile-same-user guarantee.
 
-`SITE_URL`, `DEPLOY_PRIME_URL` or `URL` can set the metadata origin. The default
-is the supplied official URL, `https://cbmz.netlify.app`. No account ID or token
-is embedded in the website. Keep credentials out of all public build variables.
-
-The existing ignore hook builds initial deploys and website/config changes,
-skips runtime-only changes, and builds if Git history cannot be checked safely.
-Website updates remain isolated from language releases and package publication.
-Generated output, dependency directories, reports and local environment files
-remain ignored.
-
-This content update does not itself publish a deployment. Commit, push, merge
-and hosting deployment remain separate operations.
+The website publishes no implementation browsing links, installer source,
+source archives or unverified executable fallbacks. No installer source or release source archive is in the public directory.
 
 ## Validation
 
 ```sh
-npm run format:check
-npm run typecheck
-npm run build
-npm test
 npx playwright install --with-deps chromium
 npm run test:browser
 ```
 
-The checks cover static pages, internal links/assets, profile-specific commands,
-proprietary notices, absence of public implementation links, dependency notice
-preservation, release isolation, responsive layouts, keyboard search, mobile
-navigation, clipboard, example output, FAQ/404 behavior and automated WCAG AA
-scans. Automated accessibility checks are not full certification.
+Static tests check all pages/links/assets, ownership notices, third-party metadata,
+release isolation, canonical installation entry, both compiled ELF downloads,
+SHA256 pins, and absence of legacy script delivery or exposed installer source.
+Browser tests check seven pages at four viewport widths, keyboard search/mobile
+navigation, examples, clipboard, binary downloads, bootstrap tamper rejection,
+FAQ/404 and automated WCAG AA scans (not full accessibility certification).
 
-## Installer maintenance and security
-
-The official endpoint is `https://cbmz.netlify.app/install.sh`. `/install/` embeds
-copyable download → SHA256 check → execute commands. Never document an unchecked
-pipe-to-shell command. `lib/installation.ts` computes the bootstrap hash from the
-exact public script at build time. The build prepares `public/install.sha256`
-and rejects disagreement between `public/install.sh` and
-`lib/install-release.json`. Netlify headers prevent transformation/caching of the
-bootstrap/checksum. Deploy the complete export together; if stale content causes
-a mismatch, refresh the official page, never bypass verification.
-
-The fixed artifact is the real official npm `@crossberryweb/mozhi` 3.10.0 tarball.
-Its archive SHA256 was independently calculated after checking the published npm
-SHA512 integrity; executable hashes agree with the package's bundled checksums.
-Only the selected fixed executable and original release terms are read, after
-archive verification. The downloaded executable's SHA256, size and ELF64 CPU are
-verified before it is given execution permission or run. No package scripts,
-Node/npm dependency, custom URL overrides, sudo or arbitrary latest resolution.
-
-This is the interpreter, **not** the npm launcher or the native 3.12 development
-runtime. No unpublished 3.12 URL is invented. Current `update` safely reinstalls
-the approved 3.10.0 version. When approving a different version, review the real
-published artifact, archive and executable pins, ELF targets, original terms,
-and the old-generation receipt migration policy together; the current installer
-fails closed on unknown versions. Never silently broaden that policy.
-
-Managed files live under `~/.local/share/mozhi-website/`, with a symlink at
-`~/.local/bin/mz`. Staging plus atomic symlink activation keeps an existing
-installation available on ordinary download/verification errors. Post-activation
-failure attempts rollback. A per-store lock prevents concurrent installers.
-Power-loss/crash recovery and resistance to a malicious same-user process are
-not guaranteed. Unrelated executables, redirected paths, unsafe permissions,
-unknown receipts and edited managed releases fail closed. Old verified
-generations remain until uninstall. Only exact marked PATH blocks are removed;
-user source files and unrelated settings remain. Ownership directories are kept.
-Bash login overrides and Zsh profiles are supported. Fish/custom shell users
-configure PATH themselves with `install --no-modify-path`.
-
-Normal `npm test` runs offline failure-path tests and skips native fixture cases
-unless explicitly supplied the **real pinned artifact**. To run all installer
-integration tests, download the official tarball into a temporary directory (do
-not add binaries to Git), verify it against `lib/install-release.json`, then run:
-
-```sh
-MOZHI_INSTALLER_TEST_ARCHIVE=/absolute/path/mozhi-3.10.0.tgz npm test
-```
-
-The test harness rechecks the fixture hash; mock download transport does not
-replace integrity checks or simulate a successful interpreter. Tests cover
-install/version/program execution/update/status/offline uninstall, PATH profiles,
-spaces in HOME, existing commands, locks, markers, unsafe symlinks/hardlinks,
-truncation, same-size corruption, extraction tampering, changed managed files,
-failed-update preservation, activation rollback and ARM64 target selection.
-
-Validation for this update: production export and strict TypeScript pass;
-**20 static/installer tests pass with the approved artifact (no skips)**.
-A separate real HTTPS download/install/update/uninstall succeeded on Linux
-x86_64. ARM64 binary integrity/ELF metadata and fail-closed target selection are
-checked, not ARM64 hardware execution. Android proot instructions are untested.
-**18 Chromium browser tests pass**, including seven automated WCAG AA scans,
-all seven pages at 360/390/768/1440 px, and exact installer command clipboard /
-endpoint checks. Automated scans are not full accessibility certification.
-All changes remain in `site/`; runtime files and root/third-party licenses are
-unchanged.
+Native runtime/installer security and real program lifecycle tests run separately
+on native Ubuntu 24.04 x86_64 and ARM64 runners before release publication. They
+are not inferred from a cross-build. See the release notes for the exact source,
+workflow run and GNU libc baseline. Native Android/Termux is unsupported and
+Android proot is not device-tested. Production hosting status is separate from
+successful source merge, build or release publication.

@@ -1,5 +1,9 @@
 # mz-installer 0.1.0 — Mozhi 3.11.0 native installer
 
+The separate compiled website installer 0.2.0 for native Mozhi 3.12.0 is
+documented in [WEBSITE.md](WEBSITE.md). The historical NXC build and published
+3.11 artifacts below are not relabeled or overwritten.
+
 **Installer publishing candidate. `admin/mz-installer` is NOT published or confirmed
 usable through `nxc install` yet.** Runtime `admin/mozhi@3.11.0` was published by
 [Actions run 46174633899](https://github.com/crossberry-in/mozhi/actions/runs/46174633899)
