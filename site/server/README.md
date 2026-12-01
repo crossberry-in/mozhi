@@ -36,6 +36,8 @@ The official SDK token form `NXDB_ID` + `NXDB_TOKEN` can replace the database
 ID/password pair. If both forms are present, the explicit password form takes
 precedence. Database tokens need SQL, schema and files permissions. Database
 credentials remain server-side and are never needed by release clients.
+Conflicting configured database-ID aliases fail closed. Diagnostics include only
+configuration source roles/context, never the ID/password/token values.
 
 ## Keyless API access — explicit owner-requested policy
 
@@ -68,20 +70,28 @@ publication verifier checks a Content-Length header when present. Strict
 end-to-end length-header delivery is not currently certified.
 
 Cold initialization validates configuration, authenticates explicitly and creates
-namespaced tables. It then uploads, downloads, SHA256-verifies and deletes a
-private 1 MiB capability-probe object under a random system-only path. This is
-not a release, never public, and never changes latest. Health succeeds only after
-this actual SDK private storage round trip passes; a cleanup failure fails closed.
-The probe runs once per cold service instance, not once per healthy warm request.
-Startup also performs two concurrent conditional SQL updates on a private random
-probe row: exactly one must win, the persisted revision must be one, and the row
-is then deleted. CAS failure prevents the backend claiming publishing readiness.
-This is a real-provider concurrency smoke check, not exhaustive load certification. Existing/unrelated database tables are not changed. A single
-SQLite compare-and-swap catalog UPDATE commits immutable published metadata,
-latest selection and audit event together. Storage objects remain private and
-are not public until referenced by that catalog. Underlying NxDB concurrent
-write durability must be verified on the actual deployment, not inferred from
-SDK construction or the local contract fixture.
+namespaced tables. Critical readiness uses a durable UUID-only v2 intent, a
+private random 1 MiB storage round trip, and eight unique-owner concurrent
+conditional SQL updates. Exactly one `RETURNING` winner and the exact persisted
+owner/revision are required; provider `changes` counts are diagnostic only.
+Cleanup must verify both storage deletion and the absence of the temporary SQL
+row before success. Unknown/late mutations quarantine readiness. Scoped stale
+intent recovery never deletes release objects or by prefix.
+
+Health forces a fresh proof, coalescing overlapping checks in one instance.
+Writes require a successful proof within 30 seconds; backend failure invalidates
+the lease. Published read-only metadata/downloads remain available with verified
+connectivity even during an atomic-readiness outage. CAS, integrity or cleanup
+failure still makes health/writes fail closed. A successful health response has
+`X-Mozhi-CAS-Proof: returning-owner-v2`; `X-Request-ID` correlates diagnostics.
+
+The SDK remains official `nxmirror-db@1.1.1` with retries disabled. Application
+operation/body deadlines and bounded exponential retries apply only to safe
+reads/deletes, never ambiguous upload/CAS replays. Catalog conflicts retry at
+most eight times with backoff within a 25-second mutation deadline. Catalog CAS
+uses `UPDATE ... WHERE revision=? RETURNING revision,data` and validates the
+exact committed JSON/revision. Full root-cause limits, budgets, namespace,
+cleanup/recovery design and regression evidence are in **CAS-VALIDATION.md**.
 
 Limits: 100 catalog releases, 512 KiB catalog, 8 KiB release notes, 32 KiB legal
 notices, one-hour upload sessions, 120 mutation requests/minute/IP (SQL

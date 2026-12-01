@@ -109,7 +109,11 @@ unchanged published reads under failed readiness and conflicting environment IDs
 The HTTP contract fixture uses the actual installed official SDK and real SQLite;
 it is not a claim of remote provider testing.
 
-Live preview, native CI and production validation results will be recorded after
-they run. `verify-backend.mjs` performs only GETs: concurrent health checks with
+Live preview and native CI passed at `c8e28f6`:
+https://github.com/crossberry-in/mozhi/actions/runs/46727932779
+Both native CPU jobs and real deployed preview readiness succeeded. The live job
+requires the new `returning-owner-v2` header, so an older cached success cannot
+satisfy the gate. Production deployment/verification is pending at this stage.
+ `verify-backend.mjs` performs only GETs: concurrent health checks with
 new proof headers/request IDs, unchanged latest metadata, pinned raw binary hashes
 and complete unchanged install.sh bytes. It uploads/publishes no releases.
