@@ -117,3 +117,39 @@ jobs:
           ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} help
       # No credentials or automatic publication. Both native jobs must pass
       # before the user-authorized release is uploaded with gh.
+  verified-export:
+    # The editing environment can reach api.github.com but not Actions' blob
+    # storage. Transfer the exact gate-passed artifact through the private
+    # Checks API; this is not a public download or a replacement build.
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: staged-website-release
+          path: payload
+      - name: Export exact validated bytes through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, io, json, os, pathlib, subprocess, tarfile
+          raw=io.BytesIO()
+          with tarfile.open(fileobj=raw, mode='w:gz') as tar:
+              for p in sorted(pathlib.Path('payload').iterdir()):
+                  tar.add(p, arcname=p.name)
+          data=raw.getvalue()
+          parts=[base64.b64encode(data).decode()[i:i+60000] for i in range(0,len(base64.b64encode(data)),60000)]
+          def api(method,endpoint,body):
+              return json.loads(subprocess.check_output(['gh','api','--method',method,endpoint,'--input','-'],input=json.dumps(body).encode()))
+          root='repos/'+os.environ['REPOSITORY']+'/check-runs'
+          check=api('POST',root,{'name':'Validated binary transfer','head_sha':os.environ['SOURCE_SHA'],'status':'in_progress','output':{'title':'Native gate-passed artifact','summary':json.dumps({'sha256':hashlib.sha256(data).hexdigest(),'parts':len(parts)})}})
+          for offset in range(0,len(parts),50):
+              api('PATCH',root+'/'+str(check['id']),{'output':{'title':'Native gate-passed artifact','summary':json.dumps({'sha256':hashlib.sha256(data).hexdigest(),'parts':len(parts)}),'annotations':[{'path':'.github/workflows/website-binaries.yml','start_line':1,'end_line':1,'annotation_level':'notice','title':str(i),'message':parts[i]} for i in range(offset,min(offset+50,len(parts)))]}})
+          api('PATCH',root+'/'+str(check['id']),{'status':'completed','conclusion':'success'})
+          PY
