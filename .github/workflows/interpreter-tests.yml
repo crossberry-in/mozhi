@@ -13,7 +13,13 @@ name: Interpreter Tests
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'netlify.toml'
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'netlify.toml'
 
 jobs:
   nxmirror:

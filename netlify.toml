@@ -1,0 +1,14 @@
+# Official website only. This is independent of Mozhi binary/package releases.
+[build]
+  base = "site"
+  command = "npm run build"
+  publish = "out"
+  ignore = "node scripts/netlify-ignore.mjs"
+
+[build.environment]
+  NODE_VERSION = "22"
+  NEXT_TELEMETRY_DISABLED = "1"
+  NETLIFY_NEXT_PLUGIN_SKIP = "true"
+
+# Next.js is statically exported: no functions, adapter or server runtime.
+# Netlify's Git integration supplies URL / DEPLOY_PRIME_URL at build time.
