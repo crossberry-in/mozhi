@@ -3,6 +3,7 @@ mod builtins;
 mod bytecode;
 mod codegen;
 mod compiler;
+mod foreign;
 mod jscodegen;
 mod lexer;
 mod module;
@@ -259,6 +260,7 @@ fn main() {
         eprintln!("  mozhi-fast build <file.mz> --encrypt    encrypt bytecode (closed source)");
         eprintln!("  mozhi-fast run <file.mzb>               run compiled bytecode");
         eprintln!("  mozhi-fast add <spec>                   install a library");
+        eprintln!("  mozhi-fast foreign-run <file> [args...] run C/C++/Rust/Python/Go/Zig source");
         eprintln!("");
         eprintln!("build targets:");
         eprintln!("  mzbc (default) — Mozhi bytecode (.mzb)");
@@ -276,6 +278,18 @@ fn main() {
     }
 
     match args[1].as_str() {
+        "foreign-run" => {
+            if args.len() < 3 { eprintln!("usage: mozhi-fast foreign-run <file.{c,cpp,rs,py,go,zig}> [args...]"); std::process::exit(2); }
+            let options = foreign::RunOptions { args: args[3..].to_vec(), ..Default::default() };
+            match foreign::run(&args[2], &options) {
+                Ok(result) => {
+                    print!("{}", result.stdout);
+                    eprint!("{}", result.stderr);
+                    std::process::exit(result.status_code.unwrap_or(1));
+                }
+                Err(error) => { eprintln!("{}", error); std::process::exit(1); }
+            }
+        }
         "add" | "install" => {
             let spec = args.get(2).map(|s| s.as_str()).unwrap_or("");
             match module::add(spec) {
