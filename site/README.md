@@ -132,3 +132,23 @@ quoted on mismatch; verification is never bypassed. SIGINT/SIGTERM unwind normal
 cleanup; incomplete/interrupted stores are explicitly identified by status.
 Status now separates release version, CPU, binary path, integrity and runtime
 verification. A failed preflight does not modify legacy 3.10 files or links.
+
+## Node.js / official NxDB release platform
+
+`server/README.md` documents the official `nxmirror-db@1.1.1` integration,
+server-only environment, bounded resumable upload protocol, atomic manual
+publication, immutable versioned downloads, agent client and readiness limits.
+`netlify/functions/distribution.mjs` is the Node.js serverless entry; frontend
+static export remains intact. `/install.sh` is now the sole public shell
+installer, replacing the previous no-shell policy at the user's request.
+Existing pinned compiled recovery downloads remain available until live NxDB
+upload/publish verification is complete. No old runtime archives are rewritten
+and no releases are fabricated or auto-published. Existing legacy/native bin
+links are refused by the new shell installer rather than overwritten.
+
+Run `npm run test:distribution` for real-SDK/local-SQLite HTTP contract tests
+(not a live NxDB claim). Native jobs also exercise the actual shell installer
+against the SHA256-pinned unchanged runtime archives on each real architecture.
+Live database authentication/storage/upload/publish/rollback must be reported
+separately from contract tests; never mark these successful just because
+`NxDB.connect()` returned an object.

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 
 const root = resolve(new URL("../", import.meta.url).pathname);
@@ -10,7 +10,7 @@ const release = JSON.parse(
 );
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 
-test("website distributes only pinned compiled installers for both supported CPUs", () => {
+test("website retains pinned compiled recovery tools for both supported CPUs", () => {
   assert.equal(release.version, "3.12.0");
   const pins = JSON.parse(
     readFileSync(join(root, "../installer/website-release.json"), "utf8"),
@@ -69,10 +69,19 @@ test("installation entry is HTML, never shell or source, with verified binary co
   assert.match(html, /sha256sum -c -/);
   assert.match(html, /chmod 700/);
   assert.ok(html.includes("https://cbmz.netlify.app/install"));
-  const oldPath = "install" + ".sh";
-  assert.equal(existsSync(join(root, "public", oldPath)), false);
-  assert.equal(existsSync(join(root, "out", oldPath)), false);
-  assert.ok(!html.includes(oldPath));
+  for (const directory of ["public", "out"]) {
+    assert.deepEqual(
+      readdirSync(join(root, directory)).filter((name) => name.endsWith(".sh")),
+      ["install.sh"],
+    );
+    assert.match(
+      readFileSync(join(root, directory, "install.sh"), "utf8"),
+      /^#!\/bin\/sh/,
+    );
+  }
+  assert.ok(
+    html.includes("curl -fsSL https://cbmz.netlify.app/install.sh | sh"),
+  );
   assert.match(
     readFileSync(join(root, "public/_redirects"), "utf8"),
     /^\/install\s+\/install\/index.html\s+200!/,

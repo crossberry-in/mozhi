@@ -43,3 +43,7 @@ nx_modules/
 
 # Internal compiler/VM build outputs
 /mozhi-fast/target/
+
+# Deployment credentials (never commit)
+.env
+.env.*

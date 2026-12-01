@@ -10,5 +10,11 @@
   NEXT_TELEMETRY_DISABLED = "1"
   NETLIFY_NEXT_PLUGIN_SKIP = "true"
 
-# Next.js is statically exported: no functions, adapter or server runtime.
+# Static frontend plus an isolated Node.js distribution Function.
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  external_node_modules = ["nxmirror-db"]
+
+# Database/upload credentials belong in Netlify Functions-scoped environment settings.
 # Netlify's Git integration supplies URL / DEPLOY_PRIME_URL at build time.

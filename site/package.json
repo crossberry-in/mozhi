@@ -10,7 +10,8 @@
     "test": "node --test scripts/*.test.mjs",
     "preview": "node scripts/serve.mjs",
     "test:browser": "playwright test",
-    "format:check": "prettier --check app components lib tests scripts styles-content.css next.config.ts playwright.config.ts"
+    "format:check": "prettier --check app components lib tests scripts styles-content.css next.config.ts playwright.config.ts",
+    "test:distribution": "node --test server/*.test.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -22,6 +23,7 @@
     "@fontsource/noto-sans-tamil": "5.3.0",
     "lucide-react": "1.84.0",
     "next": "16.4.6",
+    "nxmirror-db": "1.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

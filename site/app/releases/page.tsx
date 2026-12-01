@@ -1,3 +1,4 @@
+import { ReleaseDistribution } from "@/components/release-distribution";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Check, GitBranch, Info, PackageCheck } from "lucide-react";
@@ -25,6 +26,7 @@ export default function Releases() {
           Here’s the current picture.
         </p>
       </div>
+      <ReleaseDistribution />
       <div className="release-grid">
         <article className="release-card release-current">
           <div className="release-top">
