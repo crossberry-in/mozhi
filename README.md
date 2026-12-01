@@ -22,6 +22,20 @@ language, web APIs or package commands available in the older npm distribution.
 | **3.11.0 experimental native** | Earlier NXC runtime publication | Inherited scalar/JIT workflow; cannot read the new MZX package 2.0 envelope |
 | **npm 3.10.0** | Earlier published full-language CLI | Interpreter, web platform, package/app commands and a separate C-based native-build subset |
 
+## Interpreter source migration to C++17
+
+The project-owned interpreter/runtime sources now use **C++17** (`interpreter/src/*.cpp`
+and `interpreter/src/modules/*.cpp`). Build them with `make -C interpreter` using
+`CXX=g++` or `CXX=clang++`, a C compiler for vendored SHA/SQLite code, SQLite
+headers and the Rust toolchain for the embedded native compiler. OpenSSL headers
+are optional for TLS support. C-callable headers and the Rust C ABI remain in use.
+
+This is a source migration, not a new language feature or published binary.
+The separate Rust 3.12 compiler/JIT is unchanged. Generated C for the older
+native-build pipeline, vendored libraries and historical benchmark fixtures
+remain C intentionally. See the [migration report](docs/CPP_MIGRATION.md) for
+scope, build commands and validation.
+
 ## Native 3.12.0 quick start
 
 Build the development CLI from this checkout with a Rust toolchain and host
@@ -405,7 +419,7 @@ MOZHI_EXPECT_VERSION=3.12.0 python3 -B tests/native311_standalone_test.py
 
 The inherited test filenames retain `native311` for compatibility. Standalone
 strip tests need system binutils. The additional differential integration suite
-requires a separately built C reference; see the [test report](docs/UNIVERSAL_312_REPORT.md)
+requires a separately built interpreter reference; see the [test report](docs/UNIVERSAL_312_REPORT.md)
 for setup, exact coverage and limitations.
 
 ### Older interpreter/npm tooling

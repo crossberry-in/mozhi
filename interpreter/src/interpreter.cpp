@@ -46,7 +46,7 @@ static void safe_free(Object* obj) {
 }
 
 Interpreter* interpreter_new(void) {
-    Interpreter* interp = malloc(sizeof(Interpreter));
+    Interpreter* interp = static_cast<Interpreter*>(malloc(sizeof(Interpreter)));
     interp->env = env_new(NULL);
     interp->had_error = 0;
     interp->diag = NULL;
@@ -376,7 +376,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                         fseek(rf, 0, SEEK_END);
                         long rsz = ftell(rf);
                         fseek(rf, 0, SEEK_SET);
-                        char* rsrc = malloc(rsz + 1);
+                        char* rsrc = static_cast<char*>(malloc(rsz + 1));
                         fread(rsrc, 1, rsz, rf);
                         rsrc[rsz] = 0;
                         fclose(rf);
@@ -465,7 +465,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                             fseek(rf, 0, SEEK_END);
                             long rsz = ftell(rf);
                             fseek(rf, 0, SEEK_SET);
-                            char* rsrc = malloc(rsz + 1);
+                            char* rsrc = static_cast<char*>(malloc(rsz + 1));
                             fread(rsrc, 1, rsz, rf);
                             rsrc[rsz] = 0;
                             fclose(rf);
@@ -632,7 +632,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             fseek(f, 0, SEEK_END);
             long size = ftell(f);
             fseek(f, 0, SEEK_SET);
-            char* source = malloc(size + 1);
+            char* source = static_cast<char*>(malloc(size + 1));
             fread(source, 1, size, f);
             source[size] = 0;
             fclose(f);
@@ -854,7 +854,7 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
     if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
         if (infix->base.token->type == TOKEN_PLUS) {
             int len = strlen(left->as.string_val) + strlen(right->as.string_val) + 1;
-            char* result = malloc(len);
+            char* result = static_cast<char*>(malloc(len));
             snprintf(result, len, "%s%s", left->as.string_val, right->as.string_val);
             Object* obj = object_string_new(result);
             free(result);
@@ -1250,7 +1250,7 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
     /* Iterate over map keys (JS Object.keys semantics) */
     if (iterable->type == OBJ_MAP) {
         int count = iterable->as.map.count;
-        char** keys_copy = malloc(sizeof(char*) * count);
+        char** keys_copy = static_cast<char**>(malloc(sizeof(char*) * count));
         for (int i = 0; i < count; i++) {
             keys_copy[i] = strdup(iterable->as.map.keys[i]);
         }
@@ -1302,7 +1302,7 @@ static Object* eval_for_in(Interpreter* interp, ForInExpression* for_in) {
     Object** elems = (Object**)iterable->as.array.elements;
     
     /* Copy element pointers so we can iterate safely */
-    Object** elems_copy = malloc(sizeof(Object*) * count);
+    Object** elems_copy = static_cast<Object**>(malloc(sizeof(Object*) * count));
     for (int i = 0; i < count; i++) {
         elems_copy[i] = object_clone(elems[i]);
     }
@@ -1514,12 +1514,12 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
     
     if (fn_obj->type == OBJ_CLASS) {
         Object* instance = object_new(OBJ_INSTANCE);
-        instance->as.instance.class_name = strdup(fn_obj->as.class.name);
+        instance->as.instance.class_name = strdup(fn_obj->as.class_data.name);
         instance->as.instance.fields = NULL;
         instance->as.instance.field_count = 0;
         
-        Object** methods = fn_obj->as.class.methods;
-        int method_count = fn_obj->as.class.method_count;
+        Object** methods = fn_obj->as.class_data.methods;
+        int method_count = fn_obj->as.class_data.method_count;
         int args_consumed = 0;   /* bind_function_args owns args once called */
         
         for (int i = 0; i < method_count; i += 2) {
@@ -1534,7 +1534,7 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
                 /* Constructor arguments go through the shared arity model:
                  * wrong counts are RUNTIME010, defaults/rest apply. */
                 Object* bind_err = bind_function_args(interp, init_fn, "constructor",
-                                                      fn_obj->as.class.name,
+                                                      fn_obj->as.class_data.name,
                                                       args, arg_count, callsite,
                                                       init_env);
                 args_consumed = 1;
@@ -1684,7 +1684,7 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     Object* fn_obj = eval_expression(interp, call->function);
     if (fn_obj->type == OBJ_ERROR) return fn_obj;
     
-    Object** args = malloc(sizeof(Object*) * call->arg_count);
+    Object** args = static_cast<Object**>(malloc(sizeof(Object*) * call->arg_count));
     ASTNode* arg_expr = call->arguments;
     for (int i = 0; i < call->arg_count; i++) {
         args[i] = eval_expression(interp, arg_expr);
@@ -2358,7 +2358,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 int arg_count = mc->arg_count;
                 Object** args = NULL;
                 if (arg_count > 0) {
-                    args = malloc(sizeof(Object*) * arg_count);
+                    args = static_cast<Object**>(malloc(sizeof(Object*) * arg_count));
                     ASTNode* arg = mc->arguments;
                     int i = 0;
                     while (arg && i < arg_count) {
@@ -2445,13 +2445,13 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                 Object* result = NULL;
                 
                 if (strcmp(method_name, "upper") == 0) {
-                    char* buf = malloc(slen + 1);
+                    char* buf = static_cast<char*>(malloc(slen + 1));
                     for (int i = 0; i < slen; i++) buf[i] = toupper(str[i]);
                     buf[slen] = 0;
                     result = object_string_new(buf);
                     free(buf);
                 } else if (strcmp(method_name, "lower") == 0) {
-                    char* buf = malloc(slen + 1);
+                    char* buf = static_cast<char*>(malloc(slen + 1));
                     for (int i = 0; i < slen; i++) buf[i] = tolower(str[i]);
                     buf[slen] = 0;
                     result = object_string_new(buf);
@@ -2463,13 +2463,13 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     while (start <= end && isspace(str[start])) start++;
                     while (end >= start && isspace(str[end])) end--;
                     int newlen = end - start + 1;
-                    char* buf = malloc(newlen + 1);
+                    char* buf = static_cast<char*>(malloc(newlen + 1));
                     memcpy(buf, str + start, newlen);
                     buf[newlen] = 0;
                     result = object_string_new(buf);
                     free(buf);
                 } else if (strcmp(method_name, "reverse") == 0) {
-                    char* buf = malloc(slen + 1);
+                    char* buf = static_cast<char*>(malloc(slen + 1));
                     for (int i = 0; i < slen; i++) buf[i] = str[slen - 1 - i];
                     buf[slen] = 0;
                     result = object_string_new(buf);
@@ -2520,7 +2520,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         while ((p = strstr(p, old_str)) != NULL) { count++; p += old_len; }
                         /* Build result */
                         int result_len = slen + count * (new_len - old_len);
-                        char* buf = malloc(result_len + 1);
+                        char* buf = static_cast<char*>(malloc(result_len + 1));
                         int bi = 0;
                         p = str;
                         const char* prev = str;
@@ -2567,7 +2567,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                             p = str;
                             while ((p = strstr(p, sep)) != NULL) {
                                 int part_len = p - prev;
-                                char* buf = malloc(part_len + 1);
+                                char* buf = static_cast<char*>(malloc(part_len + 1));
                                 memcpy(buf, prev, part_len);
                                 buf[part_len] = 0;
                                 elems[idx2++] = object_string_new(buf);
@@ -2576,7 +2576,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                                 prev = p;
                             }
                             int part_len = strlen(prev);
-                            char* buf = malloc(part_len + 1);
+                            char* buf = static_cast<char*>(malloc(part_len + 1));
                             memcpy(buf, prev, part_len);
                             buf[part_len] = 0;
                             elems[idx2++] = object_string_new(buf);
@@ -2615,7 +2615,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                              ndef->kind ? ndef->kind : "object", mc->method);
                     return object_error_new(err);
                 }
-                Object** args = malloc(sizeof(Object*) * (mc->arg_count + 1));
+                Object** args = static_cast<Object**>(malloc(sizeof(Object*) * (mc->arg_count + 1)));
                 args[0] = obj;
                 int arg_count = 1;
                 ASTNode* arg_expr = mc->arguments;
@@ -2723,7 +2723,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                     Object* val = eval_expression(interp, arg);
                     Object** elems = (Object**)obj->as.array.elements;
                     int new_count = obj->as.array.count + 1;
-                    elems = realloc(elems, sizeof(Object*) * new_count);
+                    elems = static_cast<Object**>(realloc(elems, sizeof(Object*) * new_count));
                     elems[new_count - 1] = object_clone(val);
                     obj->as.array.elements = elems;
                     obj->as.array.count = new_count;
@@ -2755,7 +2755,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             }
             
             /* Fall through to generic builtin method call */
-            Object** args = malloc(sizeof(Object*) * (mc->arg_count + 1));
+            Object** args = static_cast<Object**>(malloc(sizeof(Object*) * (mc->arg_count + 1)));
             args[0] = obj;
             int arg_count = 1;
             ASTNode* arg_expr = mc->arguments;

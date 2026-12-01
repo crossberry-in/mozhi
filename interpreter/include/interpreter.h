@@ -1,6 +1,10 @@
 #ifndef INTERPRETER_H
 #define INTERPRETER_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "ast.h"
 #include "object.h"
 #include "environment.h"
@@ -21,5 +25,9 @@ Object* interpreter_run(Interpreter* interp, const char* source);
 /* The interpreter currently executing Mozhi code (set by interpreter_run).
  * Used by native modules to invoke callbacks; access must hold mz_runtime_lock. */
 Interpreter* interpreter_current(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

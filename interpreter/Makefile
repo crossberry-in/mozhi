@@ -1,4 +1,4 @@
-# Mozhi interpreter -- C implementation
+# Mozhi interpreter -- C++17 implementation; vendored libraries remain C
 #
 # Targets:
 #   make            build the `mozhi` binary (./build/mozhi)
@@ -6,10 +6,12 @@
 #   make test       build and run unit, integration and hardening tests
 #   make clean      remove build artifacts
 #
-# Requirements: gcc or clang, libsqlite3-dev, pthreads (built-in on glibc)
+# Requirements: a C++17 compiler and a C compiler, libsqlite3-dev, pthreads (built-in on glibc)
 # Optional:     libssl-dev (enables HTTPS: AI Diagnosis + https in http client)
 
 CC      ?= gcc
+CXX     ?= g++
+CXXFLAGS ?= -std=c++17
 CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
 LDLIBS  ?= -lm -lpthread -lsqlite3
 
@@ -29,9 +31,9 @@ INC_DIR     := include
 BUILD_DIR   := build
 SHA_VENDOR  := vendor/sha-rfc6234
 
-SRCS := $(wildcard $(SRC_DIR)/*.c) $(wildcard $(MOD_DIR)/*.c) \
-	$(wildcard $(SHA_VENDOR)/*.c)
-OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS))
+SRCS := $(wildcard $(SRC_DIR)/*.cpp) $(wildcard $(MOD_DIR)/*.cpp)
+C_SRCS := $(wildcard $(SHA_VENDOR)/*.c)
+OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS)) $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 DEPS := $(OBJS:.o=.d)
 
 BIN := $(BUILD_DIR)/mozhi
@@ -53,18 +55,22 @@ endif
 # Keep includes when native mode marks CPPFLAGS as override above. Without the
 # matching override GNU make silently drops this append on clean native builds.
 override CPPFLAGS += -I$(INC_DIR) -I$(SHA_VENDOR)
-CFLAGS   += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
+override CPPFLAGS += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 
 .PHONY: all debug test test-native-integers clean
 
 all: $(BIN)
 
 $(BIN): $(OBJS) $(NATIVE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(NATIVE_LDLIBS)
+	$(CXX) $(CXXFLAGS) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(NATIVE_LDLIBS)
 
 $(NATIVE_LIB): $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
 	@mkdir -p $(dir $@)
 	$(RUSTC) --edition=2021 --crate-name mozhi_compiler --crate-type staticlib $(RUSTFLAGS) $(RUST_TARGET_FLAGS) ../mozhi-fast/src/embedded.rs -o $@
+
+$(BUILD_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)

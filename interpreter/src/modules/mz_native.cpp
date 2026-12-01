@@ -1,5 +1,5 @@
 /*
- * mz_native.c — native module registry and shared helpers.
+ * mz_native.cpp — native module registry and shared helpers.
  *
  * Registered native modules: math, json, web, http, fs, db, template.
  * `import web` (or `import web from "mozhi-web"`) binds the module object
@@ -92,7 +92,7 @@ Object* mz_errorf(const char* fmt, ...) {
 char* mz_html_escape(const char* s) {
     if (!s) return strdup("");
     size_t cap = strlen(s) * 6 + 8;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     for (const char* p = s; *p; p++) {
         const char* rep = NULL;
@@ -119,7 +119,7 @@ char* mz_html_escape(const char* s) {
 char* mz_json_escape(const char* s) {
     if (!s) return strdup("");
     size_t cap = strlen(s) * 6 + 8;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
         unsigned char c = *p;
@@ -154,7 +154,7 @@ static int hex_val(char c) {
 char* mz_url_decode(const char* s, int plus_as_space) {
     if (!s) return strdup("");
     size_t len = strlen(s);
-    char* out = malloc(len + 1);
+    char* out = static_cast<char*>(malloc(len + 1));
     size_t o = 0;
     for (size_t i = 0; i < len; i++) {
         if (s[i] == '%' && i + 2 < len && hex_val(s[i + 1]) >= 0 && hex_val(s[i + 2]) >= 0) {
@@ -173,7 +173,7 @@ char* mz_url_decode(const char* s, int plus_as_space) {
 char* mz_url_encode(const char* s) {
     if (!s) return strdup("");
     size_t cap = strlen(s) * 3 + 4;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
         unsigned char c = *p;

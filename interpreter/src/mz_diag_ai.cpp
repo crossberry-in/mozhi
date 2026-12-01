@@ -1,5 +1,5 @@
 /*
- * mz_diag_ai.c — Free anonymous "AI Diagnosis" for Mozhi errors.
+ * mz_diag_ai.cpp — Free anonymous "AI Diagnosis" for Mozhi errors.
  *
  * Implementation notes:
  *  - The default endpoint is a verified, keyless, anonymous HTTPS
@@ -17,7 +17,9 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #ifndef _DEFAULT_SOURCE
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #endif
 #include "mz_diag_ai.h"
 #include "mz_version.h"
@@ -121,7 +123,7 @@ static int is_secret_alnum(char c) {
 char* mz_ai_scrub_secrets(const char* text) {
     if (!text) text = "";
     size_t cap = strlen(text) + 32;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     for (const char* p = text; *p; ) {
         /* known token shapes: provider prefixes, GitHub/npm/Slack/AWS, Bearer */
@@ -155,7 +157,7 @@ char* mz_ai_scrub_secrets(const char* text) {
 
 char* mz_ai_build_context(const MZAiConfig* cfg, const MZDiagnostics* d) {
     size_t cap = 2048 + cfg->max_context;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     size_t o = 0;
 
     o += (size_t)snprintf(buf + o, cap - o,
@@ -244,7 +246,7 @@ static char* json_extract_message_content(const char* json) {
     if (!content) return NULL;
     content++;
     size_t cap = 1024;
-    char* out = malloc(cap);
+    char* out = static_cast<char*>(malloc(cap));
     size_t o = 0;
     for (const char* p = content; *p; ) {
         if (*p == '"') break;
@@ -265,7 +267,7 @@ static char* json_extract_message_content(const char* json) {
                         unsigned cp = (unsigned)strtoul(hex, NULL, 16);
                         /* UTF-8 encode (BMP only) */
                         if (cp >= 0x80) {
-                            if (o + 4 >= cap) { cap *= 2; out = realloc(out, cap); }
+                            if (o + 4 >= cap) { cap *= 2; out = static_cast<char*>(realloc(out, cap)); }
                             if (cp < 0x800) { out[o++] = (char)(0xC0 | (cp >> 6)); out[o++] = (char)(0x80 | (cp & 0x3F)); }
                             else { out[o++] = (char)(0xE0 | (cp >> 12)); out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[o++] = (char)(0x80 | (cp & 0x3F)); }
                             p += 4;
@@ -284,7 +286,7 @@ static char* json_extract_message_content(const char* json) {
         } else {
             p++;
         }
-        if (o + 4 >= cap) { cap *= 2; out = realloc(out, cap); }
+        if (o + 4 >= cap) { cap *= 2; out = static_cast<char*>(realloc(out, cap)); }
         out[o++] = c;
     }
     out[o] = 0;
@@ -421,7 +423,7 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
 #define MZ_RECV(b, n) (int)recv(fd, b, n, 0)
 #endif
 
-    char* req = malloc(2048 + blen);
+    char* req = static_cast<char*>(malloc(2048 + blen));
     int rn = snprintf(req, 2048 + blen,
         "POST %s HTTP/1.1\r\n"
         "Host: %s\r\n"
@@ -433,15 +435,16 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
         "\r\n%s", path, host, blen, body);
     int sent = MZ_SEND(req, (size_t)rn);
     free(req);
+    { // Keep initialized locals out of the goto cleanup scope.
     if (sent <= 0) goto fail;
 
     size_t cap = 64 * 1024, len = 0;
-    char* raw = malloc(cap);
+    char* raw = static_cast<char*>(malloc(cap));
     for (;;) {
         if (len + 8192 > cap) {
             if (cap >= cfg->max_response + 8192) { free(raw); goto fail_too_large; }
             cap *= 2;
-            raw = realloc(raw, cap);
+            raw = static_cast<char*>(realloc(raw, cap));
         }
         int r = MZ_RECV(raw + len, 8192);
         if (r <= 0) break;
@@ -491,7 +494,7 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
             }
         }
         if (chunked) decode_chunked(bodyp, &blen2);
-        res.body = malloc(blen2 + 1);
+        res.body = static_cast<char*>(malloc(blen2 + 1));
         memcpy(res.body, bodyp, blen2);
         res.body[blen2] = 0;
         res.body_len = blen2;
@@ -499,6 +502,7 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
     free(raw);
     return res;
 
+    }
 fail_too_large:
     res.status_code = -1;
     alarm(0);
@@ -538,7 +542,7 @@ MZAiStatus mz_ai_diagnose(const MZAiConfig* cfg, const char* context_json,
     char* ctx = mz_ai_scrub_secrets(context_json);
     char* model_esc = mz_diag_json_escape(cfg->model);
     size_t cap = strlen(ctx) + strlen(model_esc) + 1024;
-    char* payload = malloc(cap);
+    char* payload = static_cast<char*>(malloc(cap));
     snprintf(payload, cap,
         "{\"model\":\"%s\","
         "\"messages\":["
@@ -550,7 +554,7 @@ MZAiStatus mz_ai_diagnose(const MZAiConfig* cfg, const char* context_json,
     free(ctx);
     if (strlen(payload) + strlen(esc_ctx) + 64 >= cap) {
         cap = strlen(payload) + strlen(esc_ctx) + 128;
-        payload = realloc(payload, cap);
+        payload = static_cast<char*>(realloc(payload, cap));
     }
     strcat(payload, esc_ctx);
     strcat(payload, "\"}]}");

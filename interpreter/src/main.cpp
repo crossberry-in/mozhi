@@ -1,5 +1,5 @@
 /*
- * main.c — Mozhi CLI.
+ * main.cpp — Mozhi CLI.
  *
  * Commands:
  *   mozhi                      interactive REPL
@@ -19,7 +19,9 @@
  *   mozhi version | help
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #include "interpreter.h"
 #include "parser.h"
 #include "lexer.h"
@@ -30,6 +32,7 @@
 #include "mz_diag_ai.h"
 #include "mz_pkg.h"
 #include "mz_version.h"
+#include "mz_modules.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,7 +147,7 @@ static char* read_file_content(const char* path, long* out_size) {
     fseek(file, 0, SEEK_END);
     long size = ftell(file);
     fseek(file, 0, SEEK_SET);
-    char* buffer = malloc((size_t)size + 1);
+    char* buffer = static_cast<char*>(malloc((size_t)size + 1));
     size_t rd = fread(buffer, 1, (size_t)size, file);
     buffer[rd] = 0;
     fclose(file);
@@ -513,7 +516,7 @@ static int cmd_test(int argc, char** argv) {
 
 static int fmt_source(const char* src, char** out) {
     size_t cap = strlen(src) * 2 + 64;
-    char* buf = malloc(cap);
+    char* buf = static_cast<char*>(malloc(cap));
     size_t n = 0;
     int indent = 0;
     int i = 0;
@@ -522,7 +525,7 @@ static int fmt_source(const char* src, char** out) {
     int pending_indent = 0;
 
     #define EMIT(c) do { \
-        if (n + 2 >= cap) { cap *= 2; buf = realloc(buf, cap); } \
+        if (n + 2 >= cap) { cap *= 2; buf = static_cast<char*>(realloc(buf, cap)); } \
         buf[n++] = (char)(c); \
     } while (0)
 
@@ -851,8 +854,8 @@ static int prepare_build_output(const char* output, const char* entry) {
 
 #ifdef MZ_EMBEDDED_NATIVE
 /* Rust owns its allocations; only caller-owned strings cross this ABI. */
-extern int mz_compile_native(const char*, const char*, int, char*, size_t);
-extern int mz_compile_native_profile(const char*, const char*, const char*, char*, size_t);
+extern "C" int mz_compile_native(const char*, const char*, int, char*, size_t);
+extern "C" int mz_compile_native_profile(const char*, const char*, const char*, char*, size_t);
 #endif
 
 static int native_build(const MzConfig* cfg, const char* entry, const char* output) {
@@ -1042,7 +1045,6 @@ static void* watch_thread(void* raw) {
             long m = file_mtime(w->paths[i]);
             if (m != w->mtimes[i]) {
                 w->changed = 1;
-                extern void mz_http_request_reload(void);
                 mz_http_request_reload();
                 return NULL;
             }
@@ -1123,7 +1125,7 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
         WatchState* w = NULL;
         pthread_t tid;
         if (!serve_only) {
-            w = malloc(sizeof(WatchState));
+            w = static_cast<WatchState*>(malloc(sizeof(WatchState)));
             watch_scan(w, entry);
             pthread_create(&tid, NULL, watch_thread, w);
         }
@@ -1134,12 +1136,11 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
             pthread_join(tid, NULL);
             int was_reload = w->changed;
             free(w);
-            extern void mz_http_clear_reload(void);
             mz_http_clear_reload();
             if (rc != 0) {
                 fprintf(stderr, "mozhi dev: script exited with an error; waiting for changes...\n");
                 /* keep watching and retry on change */
-                WatchState* w2 = malloc(sizeof(WatchState));
+                WatchState* w2 = static_cast<WatchState*>(malloc(sizeof(WatchState)));
                 watch_scan(w2, entry);
                 while (!w2->changed) {
                     struct timespec ts = { 0, 300 * 1000 * 1000 };

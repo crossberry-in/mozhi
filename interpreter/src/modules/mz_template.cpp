@@ -1,5 +1,5 @@
 /*
- * mz_template.c — native HTML template engine (no PHP/Python/JS involved).
+ * mz_template.cpp — native HTML template engine (no PHP/Python/JS involved).
  *
  * Syntax:
  *   {{ expr }}                    escaped interpolation (default)
@@ -26,7 +26,9 @@
  *  - Parsed templates are cached in memory keyed by path + mtime.
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #include "mz_modules.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +70,7 @@ typedef struct TplNode {
 } TplNode;
 
 static TplNode* node_new(TplNodeType type, int line) {
-    TplNode* n = calloc(1, sizeof(TplNode));
+    TplNode* n = static_cast<TplNode*>(calloc(1, sizeof(TplNode)));
     n->type = type;
     n->line = line;
     return n;
@@ -92,7 +94,7 @@ static void node_free(TplNode* n) {
 }
 
 static void node_add_child(TplNode* parent, TplNode* child) {
-    parent->children = realloc(parent->children, sizeof(TplNode*) * (size_t)(parent->child_count + 1));
+    parent->children = static_cast<TplNode**>(realloc(parent->children, sizeof(TplNode*) * (size_t)(parent->child_count + 1)));
     parent->children[parent->child_count++] = child;
 }
 
@@ -142,7 +144,7 @@ typedef struct {
 static void out_putn(Out* out, const char* s, size_t n) {
     if (out->len + n + 1 > out->cap) {
         while (out->len + n + 1 > out->cap) out->cap = out->cap < 128 ? 256 : out->cap * 2;
-        out->buf = realloc(out->buf, out->cap);
+        out->buf = static_cast<char*>(realloc(out->buf, out->cap));
     }
     memcpy(out->buf + out->len, s, n);
     out->len += n;
@@ -514,7 +516,7 @@ static Object* ep_apply(EParser* p, const char* op, Object* a, Object* b) {
     }
     else if (strcmp(op, "+") == 0) {
         if (a->type == OBJ_STRING && b->type == OBJ_STRING) {
-            char* cat = malloc(strlen(a->as.string_val) + strlen(b->as.string_val) + 1);
+            char* cat = static_cast<char*>(malloc(strlen(a->as.string_val) + strlen(b->as.string_val) + 1));
             strcpy(cat, a->as.string_val);
             strcat(cat, b->as.string_val);
             r = object_string_new(cat);
@@ -522,7 +524,7 @@ static Object* ep_apply(EParser* p, const char* op, Object* a, Object* b) {
         } else if (a->type == OBJ_STRING || b->type == OBJ_STRING) {
             char* sa = object_to_display_string(a);
             char* sb = object_to_display_string(b);
-            char* cat = malloc(strlen(sa) + strlen(sb) + 1);
+            char* cat = static_cast<char*>(malloc(strlen(sa) + strlen(sb) + 1));
             strcpy(cat, sa);
             strcat(cat, sb);
             r = object_string_new(cat);
@@ -854,10 +856,10 @@ static int parse_if_chain(TplParser* p, TplNode* ifn) {
     if (!parse_nodes(p, ifn, stops, stop, sizeof(stop))) return 0;
     while (strcmp(stop, "elif") == 0) {
         /* last_stmt_rest holds the elif condition */
-        ifn->elif_conds = realloc(ifn->elif_conds, sizeof(char*) * (size_t)(ifn->elif_count + 1));
+        ifn->elif_conds = static_cast<char**>(realloc(ifn->elif_conds, sizeof(char*) * (size_t)(ifn->elif_count + 1)));
         ifn->elif_conds[ifn->elif_count] = strdup(p->last_stmt_rest);
         TplNode* body = node_new(T_CONTAINER, 0);
-        ifn->elif_bodies = realloc(ifn->elif_bodies, sizeof(TplNode*) * (size_t)(ifn->elif_count + 1));
+        ifn->elif_bodies = static_cast<TplNode**>(realloc(ifn->elif_bodies, sizeof(TplNode*) * (size_t)(ifn->elif_count + 1)));
         ifn->elif_bodies[ifn->elif_count] = body;
         ifn->elif_count++;
         if (!parse_nodes(p, body, stops, stop, sizeof(stop))) return 0;
@@ -894,7 +896,7 @@ static int parse_nodes(TplParser* p, TplNode* parent, const char** stop_tags, ch
             /* remaining text */
             if (scan_start < len) {
                 TplNode* text = node_new(T_TEXT, line_before);
-                text->text = malloc(len - scan_start + 1);
+                text->text = static_cast<char*>(malloc(len - scan_start + 1));
                 memcpy(text->text, p->src + scan_start, len - scan_start);
                 text->text[len - scan_start] = 0;
                 node_add_child(parent, text);
@@ -906,7 +908,7 @@ static int parse_nodes(TplParser* p, TplNode* parent, const char** stop_tags, ch
         if (tag_start > scan_start) {
             TplNode* text = node_new(T_TEXT, line_before);
             size_t tlen = tag_start - scan_start;
-            text->text = malloc(tlen + 1);
+            text->text = static_cast<char*>(malloc(tlen + 1));
             memcpy(text->text, p->src + scan_start, tlen);
             text->text[tlen] = 0;
             node_add_child(parent, text);
@@ -921,7 +923,7 @@ static int parse_nodes(TplParser* p, TplNode* parent, const char** stop_tags, ch
             while (inner_start < inner_end && isspace((unsigned char)p->src[inner_start])) inner_start++;
             while (inner_end > inner_start && isspace((unsigned char)p->src[inner_end - 1])) inner_end--;
             TplNode* var = node_new(kind == TAG_VAR ? T_VAR : T_RAWVAR, line_before);
-            var->text = malloc(inner_end - inner_start + 1);
+            var->text = static_cast<char*>(malloc(inner_end - inner_start + 1));
             memcpy(var->text, p->src + inner_start, inner_end - inner_start);
             var->text[inner_end - inner_start] = 0;
             node_add_child(parent, var);
@@ -1122,7 +1124,7 @@ static int render_value(RenderCtx* r, Object* v, int raw) {
 
 static char* join_path(const char* root, const char* rel) {
     size_t n = strlen(root) + strlen(rel) + 2;
-    char* p = malloc(n);
+    char* p = static_cast<char*>(malloc(n));
     snprintf(p, n, "%s/%s", root, rel);
     return p;
 }
@@ -1235,7 +1237,7 @@ static int render_nodes(TplNode* const* nodes, int count, EvalCtx* ctx, RenderCt
                     map_set(loop, "last", object_boolean_new(idx == cnt - 1));
                     map_set(frame, "loop", loop);
 
-                    Object** maps2 = malloc(sizeof(Object*) * (size_t)(ctx->depth + 1));
+                    Object** maps2 = static_cast<Object**>(malloc(sizeof(Object*) * (size_t)(ctx->depth + 1)));
                     if (ctx->depth > 0) memcpy(maps2, ctx->maps, sizeof(Object*) * (size_t)ctx->depth);
                     maps2[ctx->depth] = frame;
                     EvalCtx inner;
@@ -1317,7 +1319,7 @@ static char* read_whole_file(const char* path) {
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc((size_t)size + 1);
+    char* buf = static_cast<char*>(malloc((size_t)size + 1));
     size_t rd = fread(buf, 1, (size_t)size, f);
     buf[rd] = 0;
     fclose(f);

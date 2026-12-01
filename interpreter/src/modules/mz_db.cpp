@@ -1,5 +1,5 @@
 /*
- * mz_db.c — native `db` module (SQLite via libsqlite3).
+ * mz_db.cpp — native `db` module (SQLite via libsqlite3).
  *
  * import db
  * let conn = db.connect({ driver: "sqlite", path: "data/app.db" })
@@ -63,7 +63,7 @@ typedef struct {
 
 /* ---------- native plumbing ---------- */
 
-static const NativeDef g_db_conn_def;
+namespace { extern const NativeDef g_db_conn_def; }
 
 static DbConn* db_self(Object* args) {
     if (mz_argc(args) < 1) return NULL;
@@ -144,7 +144,7 @@ static Object* db_row_to_map(sqlite3_stmt* stmt) {
                 const void* blob = sqlite3_column_blob(stmt, i);
                 int nbytes = sqlite3_column_bytes(stmt, i);
                 if (!blob) blob = "";
-                char* s = malloc((size_t)nbytes + 1);
+                char* s = static_cast<char*>(malloc((size_t)nbytes + 1));
                 memcpy(s, blob, (size_t)nbytes);
                 s[nbytes] = 0;
                 val = object_string_new(s);
@@ -192,7 +192,7 @@ static Object* db_conn_query(Object* args) {
     int rc;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Object* row = db_row_to_map(stmt);
-        rows->as.array.elements = realloc(rows->as.array.elements, sizeof(Object*) * (size_t)(count + 1));
+        rows->as.array.elements = static_cast<Object**>(realloc(rows->as.array.elements, sizeof(Object*) * (size_t)(count + 1)));
         rows->as.array.elements[count++] = row;
         rows->as.array.count = count;
     }
@@ -361,7 +361,7 @@ static Object* db_conn_migrate(Object* args) {
             object_free(applied);
             return mz_errorf("db: migrate commit failed");
         }
-        applied->as.array.elements = realloc(applied->as.array.elements, sizeof(Object*) * (size_t)(applied_count + 1));
+        applied->as.array.elements = static_cast<Object**>(realloc(applied->as.array.elements, sizeof(Object*) * (size_t)(applied_count + 1)));
         applied->as.array.elements[applied_count++] = object_string_new(name);
         applied->as.array.count = applied_count;
     }
@@ -400,12 +400,12 @@ static const NativeMethod g_db_conn_methods[] = {
     { "path",     db_conn_path },
 };
 
-static const NativeDef g_db_conn_def = {
+namespace { const NativeDef g_db_conn_def = {
     "db-connection",
     g_db_conn_methods,
     (int)(sizeof(g_db_conn_methods) / sizeof(g_db_conn_methods[0])),
     db_conn_destroy,
-};
+}; } // namespace
 
 /* ---------- module-level API ---------- */
 
@@ -462,7 +462,7 @@ static Object* db_connect(Object* args) {
     sqlite3_exec(handle, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
     sqlite3_exec(handle, "PRAGMA journal_mode = WAL;", NULL, NULL, NULL);
 
-    DbConn* conn = calloc(1, sizeof(DbConn));
+    DbConn* conn = static_cast<DbConn*>(calloc(1, sizeof(DbConn)));
     conn->handle = handle;
     conn->closed = 0;
     snprintf(conn->path, sizeof(conn->path), "%s", abs_path);

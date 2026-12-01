@@ -1,6 +1,10 @@
 #ifndef ENVIRONMENT_H
 #define ENVIRONMENT_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "object.h"
 #include <stdlib.h>
 
@@ -36,5 +40,9 @@ Object* env_get_local(Environment* env, const char* name);
 /* Unbind and return the entry holding value v (identity) from the current
  * frame, transferring ownership to the caller. NULL when not a binding. */
 Object* env_take_local(Environment* env, Object* v);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -21,7 +21,7 @@ static const char* env_intern(const char* name) {
     for (Interned* i = g_intern_buckets[h]; i; i = i->next) {
         if (strcmp(i->str, name) == 0) return i->str;
     }
-    Interned* i = malloc(sizeof(Interned));
+    Interned* i = static_cast<Interned*>(malloc(sizeof(Interned)));
     i->str = strdup(name);
     i->next = g_intern_buckets[h];
     g_intern_buckets[h] = i;
@@ -29,11 +29,11 @@ static const char* env_intern(const char* name) {
 }
 
 /* ---- Environment/entry shell pools (same rationale as the object pool
- * in object.c: per-thread free lists, no locking) ---- */
-static _Thread_local Environment* g_env_pool = NULL;
-static _Thread_local int g_env_pool_len = 0;
-static _Thread_local EnvEntry* g_entry_pool = NULL;
-static _Thread_local int g_entry_pool_len = 0;
+ * in object.cpp: per-thread free lists, no locking) ---- */
+static thread_local Environment* g_env_pool = NULL;
+static thread_local int g_env_pool_len = 0;
+static thread_local EnvEntry* g_entry_pool = NULL;
+static thread_local int g_entry_pool_len = 0;
 #define ENV_POOL_MAX 4096
 
 /* Pooled entry allocation with interned name (names are never freed). */
@@ -44,7 +44,7 @@ static EnvEntry* env_alloc_entry(const char* name, Object* value, EnvEntry* next
         g_entry_pool = entry->next;
         g_entry_pool_len--;
     } else {
-        entry = malloc(sizeof(EnvEntry));
+        entry = static_cast<EnvEntry*>(malloc(sizeof(EnvEntry)));
     }
     entry->name = (char*)env_intern(name);
     entry->value = value;
@@ -60,7 +60,7 @@ Environment* env_new(Environment* outer) {
         g_env_pool = env->outer;          /* freelist next pointer */
         g_env_pool_len--;
     } else {
-        env = malloc(sizeof(Environment));
+        env = static_cast<Environment*>(malloc(sizeof(Environment)));
     }
     env->entries = NULL;
     env->outer = outer;

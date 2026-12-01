@@ -216,13 +216,18 @@ let r = http.request({ url: "https://raw.githubusercontent.com/crossberry-in/moz
 print(r.ok)
 print(r.status)
 EOF
-run hc_tls.mz
-if [ $RC -eq 0 ] && [ -n "$OUT" ]; then
-    check "https: native TLS + cert verification (live)" "true
-200" "$OUT"
-else
+if [ "${MOZHI_TEST_OFFLINE:-0}" = 1 ]; then
     SKIP=$((SKIP + 1))
-    echo "SKIP: https live check (no network or endpoint unreachable)"
+    echo "SKIP: https live check (MOZHI_TEST_OFFLINE=1; local TLS is tested separately)"
+else
+    run hc_tls.mz
+    if [ $RC -eq 0 ] && [ -n "$OUT" ]; then
+        check "https: native TLS + cert verification (live)" "true
+    200" "$OUT"
+    else
+        SKIP=$((SKIP + 1))
+        echo "SKIP: https live check (no network or endpoint unreachable)"
+    fi
 fi
 
 cat > hc_tls_badhost.mz <<'EOF'

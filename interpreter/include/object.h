@@ -1,6 +1,10 @@
 #ifndef OBJECT_H
 #define OBJECT_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "ast.h"
 #include <stdlib.h>
 #include <string.h>
@@ -74,7 +78,7 @@ struct Object {
             char* name;
             struct Object** methods;
             int method_count;
-        } class;
+        } class_data;
         struct {
             char* class_name;
             struct Object** fields;
@@ -133,11 +137,11 @@ Object* interpreter_call_function(struct Interpreter* interp, Object* fn,
 
 /* Native module registry: `import <name>` for these names binds a native
  * module object instead of searching for a .mz file. Implemented in
- * modules/mz_native.c */
+ * modules/mz_native.cpp */
 int native_module_exists(const char* name);
 Object* native_module_create(const char* name);   /* OBJ_MODULE with native members */
 
-/* Global builtin function table (object.c) */
+/* Global builtin function table (object.cpp) */
 typedef struct {
     const char* name;
     BuiltinFn fn;
@@ -145,5 +149,9 @@ typedef struct {
 
 extern Builtin builtins[];
 extern int builtin_count;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

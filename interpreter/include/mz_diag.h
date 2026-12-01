@@ -26,6 +26,10 @@
 #ifndef MZ_DIAG_H
 #define MZ_DIAG_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stdio.h>
 #include <stddef.h>
 
@@ -158,5 +162,9 @@ char* mz_diag_json_escape(const char* s);
 
 /* Levenshtein distance used for "did you mean" suggestions. */
 int mz_edit_distance(const char* a, const char* b);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MZ_DIAG_H */

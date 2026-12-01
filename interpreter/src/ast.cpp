@@ -41,7 +41,7 @@ ASTNode* ast_node_new(NodeType type, Token* token) {
         case NODE_PROGRAM: size = sizeof(Program); break;
         default: size = sizeof(ASTNode); break;
     }
-    ASTNode* node = calloc(1, size);
+    ASTNode* node = static_cast<ASTNode*>(calloc(1, size));
     node->type = type;
     node->token = token;
     node->next = NULL;

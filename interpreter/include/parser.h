@@ -1,6 +1,10 @@
 #ifndef PARSER_H
 #define PARSER_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "token.h"
 #include "lexer.h"
 #include "ast.h"
@@ -56,5 +60,9 @@ void parser_free(Parser* parser);
 void parser_set_diagnostics(Parser* parser, MZDiagnostics* diag);
 Program* parser_parse_program(Parser* parser);
 void parser_errors_print(Parser* parser);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

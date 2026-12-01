@@ -1,5 +1,5 @@
 /*
- * mz_fs.c — native `fs` module with a path sandbox.
+ * mz_fs.cpp — native `fs` module with a path sandbox.
  *
  * import fs
  * fs.read(path)             -> string
@@ -22,7 +22,9 @@
  *    explicit second argument and never follows symlinks (uses unlink/rmdir).
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #include "mz_modules.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,7 +188,7 @@ static Object* fs_read(Object* args) {
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char* buf = malloc((size_t)size + 1);
+    char* buf = static_cast<char*>(malloc((size_t)size + 1));
     size_t rd = fread(buf, 1, (size_t)size, f);
     buf[rd] = 0;
     fclose(f);
@@ -279,7 +281,7 @@ static Object* fs_list(Object* args) {
         map_set(info, "name", object_string_new(name));
         map_set(info, "type", object_string_new(is_dir ? "dir" : "file"));
         map_set(info, "size", object_int_new((int)size));
-        arr->as.array.elements = realloc(arr->as.array.elements, sizeof(Object*) * (size_t)(count + 1));
+        arr->as.array.elements = static_cast<Object**>(realloc(arr->as.array.elements, sizeof(Object*) * (size_t)(count + 1)));
         arr->as.array.elements[count++] = info;
         arr->as.array.count = count;
     }

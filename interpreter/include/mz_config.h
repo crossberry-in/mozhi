@@ -1,6 +1,10 @@
 #ifndef MZ_CONFIG_H
 #define MZ_CONFIG_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stddef.h>
 
 typedef struct {
@@ -25,5 +29,9 @@ void mz_config_init(MzConfig* cfg);
 /* Returns 1 on success. On failure writes errbuf and returns 0. */
 int mz_config_load(MzConfig* cfg, const char* path, char* errbuf, size_t errlen);
 void mz_config_apply(const MzConfig* cfg);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

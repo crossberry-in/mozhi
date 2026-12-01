@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 Token* token_create(MZTokenType type, const char* literal, int line, int column) {
-    Token* token = malloc(sizeof(Token));
+    Token* token = static_cast<Token*>(malloc(sizeof(Token)));
     token->type = type;
     token->literal = literal ? strdup(literal) : NULL;
     token->line = line;

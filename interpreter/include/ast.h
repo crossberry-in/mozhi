@@ -1,6 +1,10 @@
 #ifndef AST_H
 #define AST_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include "token.h"
 #include <stdlib.h>
 #include <string.h>
@@ -289,5 +293,9 @@ typedef struct {
 ASTNode* ast_node_new(NodeType type, Token* token);
 void ast_node_free(ASTNode* node);
 const char* ast_node_type_name(NodeType type);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

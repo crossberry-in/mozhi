@@ -1,6 +1,10 @@
 #ifndef TOKEN_H
 #define TOKEN_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     TOKEN_EOF,
     TOKEN_ILLEGAL,
@@ -101,5 +105,9 @@ typedef struct {
 Token* token_create(MZTokenType type, const char* literal, int line, int column);
 void token_free(Token* token);
 const char* token_type_name(MZTokenType type);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

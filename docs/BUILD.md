@@ -112,7 +112,7 @@ separate artifacts for each OS/architecture/ABI.
 ### Building the unified CLI from source
 
 ```sh
-make -C interpreter                 # C toolchain, SQLite headers, Rust toolchain
+make -C interpreter                 # C++17 + C toolchains, SQLite headers, Rust toolchain
 # Optional source-only runtime, with native compilation explicitly disabled:
 make -C interpreter clean
 make -C interpreter MOZHI_NATIVE=0

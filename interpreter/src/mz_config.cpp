@@ -1,5 +1,5 @@
 /*
- * mz_config.c — minimal mozhi.toml project configuration reader.
+ * mz_config.cpp — minimal mozhi.toml project configuration reader.
  *
  * Supported TOML subset (enough for Mozhi projects):
  *   [section]
@@ -11,7 +11,9 @@
  * Consumed by: mozhi run/dev/serve/build and the fs/db sandbox roots.
  */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #include "mz_config.h"
 #include <stdio.h>
 #include <stdlib.h>

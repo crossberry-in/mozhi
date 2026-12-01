@@ -110,13 +110,13 @@ jobs:
             rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
               --target "$rust_target" mozhi-fast/src/embedded.rs \
               -o "interpreter/build/libmozhi_compiler-$arch.a"
-            zig cc -target "$target" -static -O2 -D_GNU_SOURCE \
-              -DMZ_EMBEDDED_NATIVE -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 \
-              -Iinterpreter/include -Iinterpreter/vendor -Iinterpreter/vendor/sha-rfc6234 \
-              interpreter/src/*.c interpreter/src/modules/*.c \
-              interpreter/vendor/sha-rfc6234/*.c interpreter/vendor/sqlite3.c \
-              "interpreter/build/libmozhi_compiler-$arch.a" -lunwind -ldl -lrt -lutil \
-              -lm -lpthread -o "npm/dist/release-assets/mozhi-interpreter-linux-$arch"
+            make -C interpreter -j2 BUILD_DIR="build/npm-$arch" MOZHI_NATIVE=1 MOZHI_NO_TLS=1 \
+              CC="zig cc -target $target" CXX="zig c++ -target $target" \
+              NATIVE_LIB="build/libmozhi_compiler-$arch.a" \
+              CFLAGS="-O2 -D_GNU_SOURCE -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1" \
+              CPPFLAGS="-Ivendor" C_SRCS="$(echo interpreter/vendor/sha-rfc6234/*.c | sed 's@interpreter/@@g') vendor/sqlite3.c" \
+              LDLIBS="-static -lm -lpthread" NATIVE_LDLIBS="-lunwind -ldl -lrt -lutil"
+            cp "interpreter/build/npm-$arch/mozhi" "npm/dist/release-assets/mozhi-interpreter-linux-$arch"
           done
           cp npm/dist/release-assets/mozhi-interpreter-linux-x86_64 interpreter/build/mozhi
 
