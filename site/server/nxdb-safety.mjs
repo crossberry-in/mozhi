@@ -32,15 +32,20 @@ export function createGuard({
   log,
   operationMs = 4000,
   backoffMs = 100,
+  uncertaintyMs = 600000,
   sleep = delay,
 } = {}) {
   const scope = new AsyncLocalStorage();
   const pending = new Map();
+  const uncertain = new Map();
   const note = log ?? (() => {});
-  const hasPending = (owner) =>
-    [...pending.values()].some(
+  const hasPending = (owner) => {
+    for (const [key, until] of uncertain)
+      if (Date.now() >= until) uncertain.delete(key);
+    return [...pending.values(), ...uncertain.keys()].some(
       (value) => owner === undefined || owner === value,
     );
+  };
   const backoff = (attempt) => sleep(Math.min(800, backoffMs * 2 ** attempt));
   async function call(stage, action, { retry = false, mutation = false } = {}) {
     const context = scope.getStore() ?? {};
@@ -65,15 +70,37 @@ export function createGuard({
         ]);
         return result;
       } catch (error) {
+        const unknownOutcome = (reason) => {
+          if (
+            mutation &&
+            !retry &&
+            (reason?.code === "network_error" ||
+              (statusOf(reason) >= 500 && !(reason instanceof Failure)))
+          ) {
+            uncertain.set(
+              context.owner ?? "mutation",
+              Date.now() + uncertaintyMs,
+            );
+            note({
+              event: "nxdb_mutation_outcome_unknown",
+              stage,
+              quarantine_ms: uncertaintyMs,
+            });
+          }
+        };
         if (error?.code === "nxdb_operation_timeout" && mutation) {
-          // A race timeout cannot cancel an SDK body read. Quarantine readiness
-          // until that actual operation settles; leave a durable probe intent.
+          // A race timeout cannot cancel an SDK body read. Late success is
+          // recoverable; a lost/failed reply keeps the durable intent until the
+          // stale safety window, rather than assuming remote non-commit.
           pending.set(task, context.owner ?? "mutation");
           task.then(
             () => pending.delete(task),
-            () => pending.delete(task),
+            (reason) => {
+              pending.delete(task);
+              unknownOutcome(reason);
+            },
           );
-        }
+        } else unknownOutcome(error);
         note({
           event: "nxdb_operation_failed",
           stage,
@@ -105,7 +132,9 @@ export function createGuard({
     return {
       query: (sql, params = []) =>
         call("sql_query", () => raw.query(sql, params), {
-          retry: /^\s*SELECT\b/i.test(sql),
+          retry:
+            /^\s*SELECT\b/i.test(sql) ||
+            sql === `DELETE FROM ${PROBE_TABLE} WHERE id=?`,
           mutation: !/^\s*SELECT\b/i.test(sql),
         }),
       exec: (sql) =>
@@ -214,11 +243,7 @@ export function createProbes({
     // All competitors have settled at the guarded boundary; timed-out mutations
     // keep this row for recovery instead of claiming cleanup while writes run.
     if (guard.hasPending(id)) fail("nxdb_probe_cleanup_pending");
-    await guard.call(
-      "probe_record_delete",
-      () => db.query(`DELETE FROM ${PROBE_TABLE} WHERE id=?`, [id]),
-      { retry: true, mutation: true },
-    );
+    await db.query(`DELETE FROM ${PROBE_TABLE} WHERE id=?`, [id]);
     const row = await db.query(`SELECT id FROM ${PROBE_TABLE} WHERE id=?`, [
       id,
     ]);

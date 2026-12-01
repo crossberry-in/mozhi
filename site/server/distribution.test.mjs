@@ -106,6 +106,10 @@ async function fixture(t, credentials = env, options = {}) {
           filename: body.filename,
           public: false,
         });
+        if (faults.lostUploadResponse) {
+          res.destroy();
+          return;
+        }
         responseDelay = faults.uploadDelayMs ?? 0;
         data = {
           file: {
@@ -126,6 +130,12 @@ async function fixture(t, credentials = env, options = {}) {
         res.end(faults.corruptDownload ? Buffer.alloc(b.length) : b);
         return;
       } else if (path === "/api/db/storage/delete") {
+        if (faults.deleteFailures > 0) {
+          faults.deleteFailures--;
+          res.writeHead(503);
+          res.end("{}");
+          return;
+        }
         if (!faults.ignoreDelete) {
           objects.delete(body.id);
           records.delete(body.id);
@@ -721,4 +731,52 @@ test("deadline includes SDK response body, retries only bounded read operations,
   assert.equal(timedOut.length, 3);
   f.faults.bodyDelayMs = 0;
   assert.equal((await f.request("/api/health")).status, 200);
+});
+
+test("lost upload response retains its intent during ambiguity window instead of racing remote completion", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { lostUploadResponse: true },
+    service: { safetyOptions: { uncertaintyMs: 300, backoffMs: 1 } },
+  });
+  assert.equal((await f.request("/api/health")).status, 503);
+  assert.equal(f.objects.size, 1);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    1,
+  );
+  f.faults.lostUploadResponse = false;
+  assert.equal((await f.request("/api/health")).status, 503);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.equal(f.objects.size, 0);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+});
+
+test("idempotent delete retries can establish verified cleanup without an unjustified quarantine", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { deleteFailures: 2 },
+    service: { safetyOptions: { backoffMs: 1 } },
+  });
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.equal(f.objects.size, 0);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+  assert.equal(
+    f.logs.filter(
+      (e) =>
+        e.stage === "storage_delete" && e.event === "nxdb_operation_failed",
+    ).length,
+    2,
+  );
 });

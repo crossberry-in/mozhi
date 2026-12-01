@@ -69,7 +69,9 @@ header `X-Mozhi-CAS-Proof: returning-owner-v2`; all responses add `X-Request-ID`
 - A timed-out underlying SDK mutation is tracked until it actually settles.
   Readiness is quarantined while it is pending; the code does not pretend that
   Promise.race cancels a remote write. As with any failed remote HTTP mutation,
-  the caller must not infer non-commit from a network error.
+  the caller must not infer non-commit from a network error. Lost/5xx mutation
+  responses retain a ten-minute ambiguity window and their durable probe intent
+  before recovery; safe deletes instead retry and verify absence.
 - Logs contain fixed operation stages, attempt/duration/status, request UUID,
   probe-run UUID, numeric counters, persisted revision and boolean owner-match /
   cleanup results. No provider error messages, raw SQL, payloads, storage IDs,
@@ -97,7 +99,7 @@ Recovery requires a subsequent invocation; it is not an always-running janitor.
 
 ## Tests and deployment evidence
 
-Local distribution suite with the actual pinned x86_64 archive: **29/29 passed**,
+Local distribution suite with the actual pinned x86_64 archive: **31/31 passed**,
 none skipped. Static export tests **12/12 passed**; production build passed.
 
 Regression coverage includes eight independent SDK worker threads with a start
