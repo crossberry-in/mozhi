@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const installerVersion = "0.2.0"
+const installerVersion = "0.3.0"
 const languageVersion = "3.12.0"
 const officialRegistry = "https://cbmz.netlify.app/install/"
 const maxArchive = 8 << 20

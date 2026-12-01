@@ -1,4 +1,4 @@
-# Compiled website installer 0.2.0 — native Mozhi 3.12.0
+# Compiled website installer 0.3.0 — native Mozhi 3.12.0
 
 The official user installation entry is https://cbmz.netlify.app/install.
 Only compiled Linux x86_64 and ARM64 installers are served there. This source
@@ -41,9 +41,19 @@ Checksums relative to a trusted publisher are not signatures or a sandbox.
 Always uses HOME/.local/bin/mz and HOME/.local/share/mozhi-native. No privilege
 elevation, system installation, shell execution or shell-profile mutation.
 The compiled program reports PATH guidance. Existing unrelated mz commands,
-including old distributions, fail closed; no automatic 3.10/3.11 migration.
-`update` requires a valid managed installation and reinstalls the approved 3.12.
-`status` and `uninstall` use local receipts and do not download anything. Future
+except verified website-v1 3.10 installations, fail closed. Website-v1 migration
+validates the exact ownership marker, receipt, original pinned binary/license
+SHA256 and architecture; 3.11 NXC installations are not adopted.
+`install`, `update` and `migrate` recognize verified website-v1 installations.
+A staged release is verified before atomically replacing the exact legacy link.
+The old release is retained permanently, with journal rollback on failure.
+A native-flock plus legacy-mkdir lock coordinates both installer formats.
+`migrate` is a no-op on a verified native install; repeated already-current
+updates do not replace links or create additional releases.
+`status` uses local receipts, identifies both layouts and reports type, version,
+CPU, path, ownership, integrity and approved update availability. Legacy binaries
+are never executed for detection/status. `uninstall` removes only the new native
+installation, retaining legacy files and unrelated settings. Future
 versions need an explicit compatibility/receipt migration policy, not version
 string substitution.
 
@@ -51,3 +61,22 @@ The release is experimental native scalar/JIT/MZX package core only. It does not
 provide full npm interpreter language/API compatibility, foreign adapters, WASM,
 AOT or a complete universal system. Original release and third-party terms are
 retained. Published 3.11 artifacts and their registry entries remain untouched.
+
+## Compiled updater dispatch
+
+The website build copies the exact running installer from `/proc/self/exe` into
+the verified generation as `bin/mz`, retaining the unchanged original runtime as
+`bin/mz-runtime`. Both hashes are in the receipt. A call named `mz` verifies its
+receipt, then direct-execs the runtime with the original arguments. Only `mz update`
+execs the verified dispatcher in installer mode for the same user-managed root.
+No shell, source compilation or compiler behavior change is involved. The old
+0.2 raw-runtime layout is still recognized; it gets the dispatcher only on update.
+The native runtime archives and their version/checksums remain unchanged.
+
+Migration switches a 3.10 interpreter installation to the experimental 3.12 native
+profile; their language features are different. The original binary remains
+usable by its retained release path. No old profile blocks or release files are
+automatically deleted. Unknown old versions, modified receipts/content, unsafe
+permissions/paths and foreign links fail closed. Same-UID hostile races and
+exhaustive power-loss certification remain outside the guarantee. Interrupted
+pre-journal legacy locks require manual inspection, never blind removal.

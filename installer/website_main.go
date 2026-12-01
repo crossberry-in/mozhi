@@ -14,9 +14,10 @@ import (
 	"strings"
 )
 
-const usage = `mz-installer 0.2.0 — Mozhi 3.12.0 experimental native installer
+const usage = `mz-installer 0.3.0 — Mozhi 3.12.0 experimental native installer
 Usage: mz-installer install
        mz-installer update
+       mz-installer migrate
        mz-installer status
        mz-installer uninstall
        mz-installer version
@@ -34,7 +35,11 @@ func userConfig(target string) (config, error) {
 	if e != nil || !filepath.IsAbs(home) || filepath.Clean(home) != home || home == "/" || strings.ContainsAny(home, "\x00\r\n") {
 		return config{}, errors.New("HOME must be an absolute user directory")
 	}
-	return config{Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Verify: verifyRuntime}, nil
+	self, e := readSelf()
+	if e != nil {
+		return config{}, e
+	}
+	return config{Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Verify: verifyRuntime, Launcher: self}, nil
 }
 func execute(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
@@ -60,15 +65,27 @@ func execute(args []string) error {
 		return e
 	}
 	switch args[0] {
-	case "install", "update":
-		// Resolve conflicts locally before network or mutation.
-		if _, e = c.ownedBin(); e != nil {
-			return e
+	case "install", "update", "migrate":
+		owned, legacy, err := c.priorBin()
+		if err != nil {
+			return err
 		}
-		if args[0] == "update" {
-			if e = c.doctor(); e != nil {
-				return errors.New("update needs a verified managed installation; use install first")
+		if legacy != nil {
+			fmt.Println("Detected legacy website 3.10.0; validating receipt and pinned SHA256 before migration. Old files and PATH settings will be retained. Warning: native 3.12 has a narrower language profile.")
+		}
+		if args[0] == "update" && legacy == nil {
+			if !owned {
+				return errors.New("no managed installation; use install")
 			}
+			if e = c.doctor(); e != nil {
+				return e
+			}
+		}
+		if args[0] == "migrate" && legacy == nil {
+			if owned {
+				return c.reportStatus()
+			}
+			return errors.New("no verified legacy installation to migrate")
 		}
 		fmt.Printf("Detected %s; installing experimental native Mozhi %s\n", target, languageVersion)
 		if e = c.install(""); e != nil {
@@ -80,14 +97,26 @@ func execute(args []string) error {
 		}
 		return nil
 	case "status", "doctor":
-		return c.doctor()
+		return c.reportStatus()
 	case "uninstall":
+		if _, l, e := c.priorBin(); e != nil {
+			return e
+		} else if l != nil {
+			return errors.New("legacy installation preserved; migrate first (no legacy files removed)")
+		}
 		return c.uninstall()
 	default:
 		return errors.New("unknown command; use help")
 	}
 }
 func main() {
+	if filepath.Base(os.Args[0]) == "mz" {
+		if e := dispatchRuntime(); e != nil {
+			fmt.Fprintln(os.Stderr, "mz:", e)
+			os.Exit(1)
+		}
+		return
+	}
 	if e := execute(os.Args[1:]); e != nil {
 		fmt.Fprintln(os.Stderr, "mz-installer:", e)
 		os.Exit(1)

@@ -185,6 +185,7 @@ test("binary installation page, ELF downloads and verified clipboard commands", 
   }
   for (const [title, action] of [
     ["Install the verified binary", "install"],
+    ["Migrate a verified legacy installation", "migrate"],
     ["Update the managed installation", "update"],
     ["Check a managed installation", "status"],
     ["Uninstall the managed installation", "uninstall"],

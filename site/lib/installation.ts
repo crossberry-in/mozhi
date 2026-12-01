@@ -4,7 +4,7 @@ export { release };
 export const installationUrl = "https://cbmz.netlify.app/install";
 
 export function verifiedInstallerCommand(
-  action: "install" | "update" | "uninstall" | "status",
+  action: "install" | "update" | "uninstall" | "status" | "migrate",
 ) {
   const x64 = release.installers["linux-x86_64"];
   const arm = release.installers["linux-aarch64"];

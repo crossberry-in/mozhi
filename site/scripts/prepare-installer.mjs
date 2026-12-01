@@ -9,7 +9,7 @@ const release = JSON.parse(
   readFileSync(resolve(root, "lib/install-release.json"), "utf8"),
 );
 const hash = (b) => createHash("sha256").update(b).digest("hex");
-if (release.version !== "3.12.0" || release.installerVersion !== "0.2.0")
+if (release.version !== "3.12.0" || release.installerVersion !== "0.3.0")
   throw new Error("Unexpected release identity");
 const expected = [];
 for (const [target, machine] of [

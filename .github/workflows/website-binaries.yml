@@ -4,6 +4,7 @@ on:
     paths:
       - 'installer/**'
       - 'scripts/website_release.py'
+      - 'scripts/website_migration_test.py'
       - '.github/workflows/website-binaries.yml'
   workflow_dispatch:
 permissions:
@@ -65,16 +66,18 @@ jobs:
           mkdir -p target/native-release-input
           mv target/native-input/runtime-linux-x86_64 target/native-release-input/linux-x86_64
           mv target/native-input/runtime-linux-aarch64 target/native-release-input/linux-aarch64
-          python3 scripts/website_release.py --input target/native-release-input --output target/website-release
-          cp target/website-release/website-release.json installer/website-release.json
+          mkdir -p target/website-release
+          cp installer/website-release.json target/website-release/website-release.json
+          cp site/public/install/mozhi-3.12.0-*.tar.gz target/website-release/
           cd installer
-          test -z "$(gofmt -l common.go registry.go main.go store.go website_*.go)"
+          test -z "$(gofmt -l common.go registry.go main.go store.go legacy_default.go website_*.go)"
           go vet -tags website ./...
           go test ./...
           for arch in amd64 arm64; do
             target=linux-x86_64; [ "$arch" != arm64 ] || target=linux-aarch64
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.2.0-$target .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.3.0-$target .
           done
+          cp common.go store.go legacy_default.go website_*.go ../target/website-release/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: staged-website-release
@@ -111,8 +114,10 @@ jobs:
           cd installer
           go vet -tags website ./...
           go test -tags website -race -v ./...
-          chmod +x ../target/website-release/mz-installer-0.2.0-${{ matrix.target }}
-          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} version
-          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} help
+          chmod +x ../target/website-release/mz-installer-0.3.0-${{ matrix.target }}
+          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} version
+          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} help
+      - name: Real legacy migration and compiled mz update on native hardware
+        run: python3 scripts/website_migration_test.py target/website-release/mz-installer-0.3.0-${{ matrix.target }}
       # Pre-publication native tests execute the actual runtime through a mocked
       # HTTPS transport. A separate live website gate runs after deployment.
