@@ -83,7 +83,11 @@ func (c *config) holdLegacy(l *legacyState)(func(),error){
  if _,e:=rand.Read(token[:]);e!=nil{os.Remove(lock);return nil,e};l.LockID=hex.EncodeToString(token[:])
  marker:=filepath.Join(lock,"binary-migration")
  if e:=os.WriteFile(marker,[]byte(l.LockID),0600);e!=nil{os.Remove(lock);return nil,e}
- done:=func(){if e:=c.finishLegacy(l);e!=nil{fmt.Fprintln(os.Stderr,"Warning: legacy lock retained:",e)}}
+ done:=func(){
+  // A failed rollback must retain the lock token needed by the journal on retry.
+  if _,e:=os.Lstat(filepath.Join(c.Root,".transaction.json"));!os.IsNotExist(e){return}
+  if e:=c.finishLegacy(l);e!=nil{fmt.Fprintln(os.Stderr,"Warning: legacy lock retained:",e)}
+ }
  if e:=c.validateLegacy(l);e!=nil{done();return nil,e}
  return done,nil
 }
