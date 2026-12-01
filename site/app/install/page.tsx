@@ -152,10 +152,59 @@ export default function Install() {
         <section className="doc-section" id="manage">
           <h2>03 · Update, check, or remove</h2>
           <p>
-            <code>update</code> safely reinstalls the approved {release.version}{" "}
-            runtime. It does not resolve arbitrary “latest” downloads or migrate
-            unrelated installations. Return to this page for a new verified
-            installer when another version is approved.
+            <code>update</code> installs the approved {release.version} runtime
+            or retains an already-current verified installation without
+            replacing links or creating duplicate releases. It does not resolve
+            arbitrary “latest” downloads or migrate unrelated installations.
+            Return to this page for a new verified installer when another
+            version is approved.
+          </p>
+          <h3>Migrate an old website installation</h3>
+          <p>
+            Installer 0.3.0 recognizes both the old website and native layouts.
+            <code>install</code> and <code>update</code> safely migrate a
+            verified old website installation; <code>migrate</code> makes that
+            intent explicit and is a no-op once the native installation is
+            verified. The old binary, receipt, license, release directories and
+            shell PATH blocks are retained. No uninstall or manual deletion is
+            needed first.
+          </p>
+          <p>
+            <strong>Profile warning:</strong> this switches the active command
+            from the broader 3.10 interpreter to the narrower experimental 3.12
+            native toolchain. It does not add old interpreter features to 3.12.
+            The original binary remains at its old release path for independent
+            use.
+          </p>
+          <CodeBlock
+            title="Migrate a verified legacy installation"
+            code={verifiedInstallerCommand("migrate")}
+          />
+          <p>
+            The new release is staged and execution-verified before one atomic
+            symlink replacement switches <code>~/.local/bin/mz</code>.
+            Verification failure restores the exact previous link; neither an
+            unrelated symlink nor the old binary is removed. Legacy installer
+            directory locks and the new recovery journal protect the transition.
+          </p>
+          <h3>Check the installed format</h3>
+          <p>
+            Status reports installation type, version, architecture, binary
+            path, ownership, integrity verification and approved update
+            availability. Legacy status verifies SHA256 without executing the
+            old program. Original native installer layouts are recognized and
+            can be upgraded.
+          </p>
+          <CodeBlock
+            title="Convenient updates after migration"
+            code="mz update"
+          />
+          <p>
+            The installed compiled dispatcher handles only this updater command;
+            normal program/build/help arguments go directly to the unchanged
+            native executable after receipt checks. Existing 0.2 installations
+            need one update with the verified installer below to gain this
+            convenience.
           </p>
           <CodeBlock
             title="Update the managed installation"
@@ -179,12 +228,12 @@ export default function Install() {
             and lock files remain to prevent unsafe adoption of the store.
           </p>
           <p>
-            Existing unrelated <code>mz</code> commands—including earlier
-            interpreter installations—are not overwritten or silently migrated.
-            Use the previous distribution’s removal procedure or move the
-            conflict yourself after inspection. Modified managed files,
-            redirected directories, unsafe permissions and unknown receipts fail
-            closed.
+            Unrelated <code>mz</code> files and symlinks are never overwritten.
+            The old website format is recognized only when its
+            <code>mozhi-website-installer-v1</code> marker, original 3.10.0
+            receipt, CPU and pinned binary/terms checksums all match. Modified
+            managed files, redirected directories, unsafe permissions and
+            unknown receipts fail closed.
           </p>
           <p>
             Staging, a per-store file lock, atomic activation and a recovery

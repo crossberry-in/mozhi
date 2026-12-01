@@ -52,6 +52,8 @@ jobs:
               env={**os.environ,'HOME':str(root),'PATH':str(root/'.local/bin')+':'+os.environ['PATH']}
               for action in ['install','update','status']:
                   subprocess.run([str(installer),action],env=env,check=True,timeout=150)
+              subprocess.run([str(root/'.local/bin/mz'),'update'],env=env,check=True,timeout=150)
+              subprocess.run([str(installer),'migrate'],env=env,check=True,timeout=150)
               source=root/'hello.mz';source.write_text('echo("Official native installation verified")')
               assert subprocess.check_output([str(root/'.local/bin/mz'),'run',str(source)],env=env).decode()=='Official native installation verified\n'
               subprocess.run([str(installer),'uninstall'],env=env,check=True)

@@ -22,7 +22,7 @@ type config struct {
 	Client               *http.Client
 	Root, BinDir, Target string
 	Verify               func(string) error // injected only by tests; not exposed by CLI/env
- Launcher []byte // website build only: exact running installer for the compiled mz dispatcher
+	Launcher             []byte             // website build only: exact running installer for the compiled mz dispatcher
 }
 type receipt struct {
 	Installer     string            `json:"installer"`
@@ -31,16 +31,16 @@ type receipt struct {
 	Files         map[string]string `json:"files"`
 }
 type transaction struct {
-	Old        string `json:"old"`
-	New        string `json:"new"`
-	CreatedBin bool   `json:"created_bin"`
- Legacy *legacyState `json:"legacy,omitempty"`
+	Old        string       `json:"old"`
+	New        string       `json:"new"`
+	CreatedBin bool         `json:"created_bin"`
+	Legacy     *legacyState `json:"legacy,omitempty"`
 }
 
 type legacyState struct {
- Link string `json:"link"`
- Current string `json:"current"`
- LockID string `json:"lock_id"`
+	Link    string `json:"link"`
+	Current string `json:"current"`
+	LockID  string `json:"lock_id"`
 }
 
 var generationPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(languageVersion) + `-[a-f0-9]{16}-[A-Za-z0-9]+$`)
@@ -358,8 +358,10 @@ func (c *config) recover() error {
 		return errors.New("current installation changed during transaction")
 	}
 	if t.Legacy != nil {
-  if e = c.restoreLegacy(t.Legacy); e != nil { return e }
- }
+		if e = c.restoreLegacy(t.Legacy); e != nil {
+			return e
+		}
+	}
 	if t.CreatedBin {
 		owned, e := c.ownedBin()
 		if e != nil {
@@ -382,7 +384,10 @@ func (c *config) recover() error {
 	if e = os.Remove(p); e != nil {
 		return e
 	}
-	if e = syncDir(c.Root); e != nil { return e }; return c.finishLegacy(t.Legacy)
+	if e = syncDir(c.Root); e != nil {
+		return e
+	}
+	return c.finishLegacy(t.Legacy)
 }
 
 type boundedOutput struct{ bytes.Buffer }
@@ -451,19 +456,26 @@ func (c *config) install(version string) error {
 		return e
 	}
 	releaseLegacy, e := c.holdLegacy(legacy)
- if e != nil { return e }; defer releaseLegacy()
+	if e != nil {
+		return e
+	}
+	defer releaseLegacy()
 	old, e := c.current()
 	if e != nil {
 		return e
 	}
 	if old != "" {
-        prior, err := c.receipt(old)
-        if err != nil { return err }
-        if owned && len(c.Launcher)>0 && prior.Files["bin/mz"]==sum(c.Launcher) && prior.Files["bin/mz-runtime"]!="" && prior.ArchiveSHA256==v.SHA256 {
-            if e=c.Verify(c.bin());e!=nil{return e}
-            fmt.Println("Already up to date; verified installation retained without replacing links or creating a release")
-            return nil
-        }
+		prior, err := c.receipt(old)
+		if err != nil {
+			return err
+		}
+		if owned && len(c.Launcher) > 0 && prior.Files["bin/mz"] == sum(c.Launcher) && prior.Files["bin/mz-runtime"] != "" && prior.ArchiveSHA256 == v.SHA256 {
+			if e = c.Verify(c.bin()); e != nil {
+				return e
+			}
+			fmt.Println("Already up to date; verified installation retained without replacing links or creating a release")
+			return nil
+		}
 	} else if owned {
 		return errors.New("orphaned mz link; doctor required")
 	}
@@ -486,7 +498,9 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
- if e = c.prepareLauncher(stage, files); e != nil { return e }
+	if e = c.prepareLauncher(stage, files); e != nil {
+		return e
+	}
 	r := receipt{Installer: "admin/mz-installer", Version: languageVersion, ArchiveSHA256: v.SHA256, Files: files}
 	if e = atomicJSON(filepath.Join(stage, ".mz-receipt.json"), r); e != nil {
 		return e
@@ -506,7 +520,9 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
-	if e = c.Verify(filepath.Join(stage,"bin","mz")); e != nil { return e }
+	if e = c.Verify(filepath.Join(stage, "bin", "mz")); e != nil {
+		return e
+	}
 	g := "releases/" + filepath.Base(stage)
 	if _, e = c.receipt(g); e != nil {
 		return e
@@ -558,8 +574,10 @@ func (c *config) install(version string) error {
 		return rollback(e)
 	}
 	if legacy != nil {
- if e = c.activateLegacy(legacy); e != nil { return rollback(e) }
- }
+		if e = c.activateLegacy(legacy); e != nil {
+			return rollback(e)
+		}
+	}
 	if e = c.Verify(c.bin()); e != nil {
 		return rollback(errors.New("installed executable verification failed; previous installation restored"))
 	}

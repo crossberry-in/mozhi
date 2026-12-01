@@ -53,7 +53,7 @@ fallback is allowed.
 
 `lib/installation.ts` makes copyable commands from these exact pins. Commands
 detect Linux/CPU with uname, download the selected binary, verify before chmod or
-execution, then invoke install/update/status/uninstall. The native installer also
+execution, then invoke install/update/migrate/status/uninstall. The native installer also
 detects its platform, verifies the matching official runtime archive before
 parsing it, validates its member hashes and ELF, and execution-tests it before
 activation. Native source and release engineering live in `installer/` and
@@ -67,8 +67,8 @@ website's proprietary notice does not retroactively replace them.
 
 Always installs `~/.local/bin/mz`, with receipt-verified generations under
 `~/.local/share/mozhi-native/`. No sudo, shell-profile changes or system-bin
-fallback. Unrelated earlier mz commands are never silently migrated. The user
-sets PATH explicitly. Updates reinstall this installer's approved version; a
+fallback. Verified legacy website v1 installations are safely migrated; unrelated commands are never adopted. The user
+sets PATH explicitly. Updates use this installer's approved version and are idempotent when already current; a
 future version requires reviewed pins and an explicit receipt migration policy.
 Uninstall/status are local with a saved verified installer. Safe uninstall keeps
 ownership/lock metadata and does not remove user programs or modified releases.
@@ -98,3 +98,24 @@ are not inferred from a cross-build. See the release notes for the exact source,
 workflow run and GNU libc baseline. Native Android/Termux is unsupported and
 Android proot is not device-tested. Production hosting status is separate from
 successful source merge, build or release publication.
+
+## Legacy compatibility (installer 0.3.0)
+
+Legacy website v1 markers, canonical 3.10.0 receipts, CPU and original pinned
+executable/license hashes are checked before migration. Both absolute and relative
+managed bin symlinks are accepted; arbitrary links are not. `install`, `update` and
+`migrate` stage a verified native release, then atomically replace only the exact
+legacy link under both installers' lock protocols. A recovery journal restores
+the previous link on failure. The old runtime, receipt, terms, directories and
+PATH blocks are not deleted, even after success. This is an explicit profile
+change from the 3.10 interpreter to the narrower 3.12 native runtime, not language
+feature parity. Status explains the layout/version/CPU/path/owner/integrity/update
+state without executing legacy binaries.
+
+A compiled dispatcher in the new managed generation implements `mz update`.
+Ordinary arguments are forwarded via direct exec to the byte-identical native
+runtime stored as `bin/mz-runtime`; there is no shell or replacement engine.
+Receipts verify both dispatcher and runtime before execution. Original 0.2 native
+installations keep working and can be upgraded using the downloaded 0.3 installer.
+The default 3.11 NXC build remains unchanged in behavior. No compiler, language,
+3.12 payload archive or ABI modification is part of this compatibility update.

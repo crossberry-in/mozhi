@@ -38,8 +38,11 @@ def main():
         assert str(link.readlink())!=original_link
         hello=home/'hello.mz';hello.write_text('echo("migration native verified")')
         assert run([link,'run',hello],env).strip()=='migration native verified'
+        native=home/'.local/share/mozhi-native';current=(native/'current').readlink()
+        releases=set((native/'releases').iterdir())
         run([link,'update'],env) # compiled dispatcher, not a language change
         run([installer,'migrate'],env) # idempotent no-op once native
+        assert (native/'current').readlink()==current and set((native/'releases').iterdir())==releases
         assert digest(binary.read_bytes())==sha
         # The retained legacy runtime remains executable independently.
         assert run([binary,'--version'],env).strip()=='Mozhi 3.10.0'
@@ -47,10 +50,27 @@ def main():
     # Existing native 0.2 receipts/layout are upgraded too, without repackaging mz.
     with tempfile.TemporaryDirectory(prefix='mozhi native upgrade ') as temp:
         home=pathlib.Path(temp);target='linux-aarch64' if arch=='arm64' else 'linux-x86_64'
-        prior=home/'old-installer';prior.write_bytes((ROOT/'site/public/install'/f'{target}.bin').read_bytes());prior.chmod(0o700)
-        meta=json.loads((ROOT/'site/lib/install-release.json').read_text());assert digest(prior.read_bytes())==meta['installers'][target]['sha256']
+        # Build the exact original raw-runtime receipt/layout from the immutable
+        # approved archive; do not accidentally retest the new dispatcher layout.
+        meta=json.loads((ROOT/'site/lib/install-release.json').read_text());pin=meta['targets'][target]
+        archive=(ROOT/'site/public/install'/f'mozhi-3.12.0-{target}.tar.gz').read_bytes()
+        assert len(archive)==pin['size'] and digest(archive)==pin['sha256']
+        store=home/'.local/share/mozhi-native';name='3.12.0-'+pin['sha256'][:16]+'-abc123';generation=store/'releases'/name;generation.mkdir(parents=True)
+        files={}
+        with tarfile.open(fileobj=io.BytesIO(archive),mode='r:gz') as tar:
+            for member in tar:
+                assert member.isfile() and not pathlib.PurePosixPath(member.name).is_absolute() and '..' not in pathlib.PurePosixPath(member.name).parts
+                if member.name=='mozhi/manifest.json':continue
+                prefix='mozhi/common/' if member.name.startswith('mozhi/common/') else 'mozhi/'+target+'/'
+                assert member.name.startswith(prefix);name=member.name[len(prefix):]
+                content=tar.extractfile(member).read();dest=generation/name;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(content);dest.chmod(member.mode)
+                files[name]=digest(content)
+        (generation/'.mz-receipt.json').write_text(json.dumps({'installer':'admin/mz-installer','version':'3.12.0','archive_sha256':pin['sha256'],'files':files}))
+        (store/'.owner').write_text('admin/mz-installer schema 1\n');(store/'current').symlink_to('releases/'+name)
+        (home/'.local/bin').mkdir(parents=True);(home/'.local/bin/mz').symlink_to(store/'current/bin/mz')
         env={**os.environ,'HOME':str(home)}
-        run([prior,'install'],env);run([installer,'status'],env);run([installer,'update'],env)
+        assert 'original layout' in run([installer,'status'],env)
+        run([installer,'update'],env)
         assert 'Native binary installer' in run([installer,'status'],env)
         run([home/'.local/bin/mz','update'],env);run([installer,'uninstall'],env)
     print('Real native legacy migrate/install/update, retained old binary, native upgrade, status, mz update and uninstall passed: '+platform.machine())
