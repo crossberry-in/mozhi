@@ -61,7 +61,11 @@ namespaced tables. It then uploads, downloads, SHA256-verifies and deletes a
 private 1 MiB capability-probe object under a random system-only path. This is
 not a release, never public, and never changes latest. Health succeeds only after
 this actual SDK private storage round trip passes; a cleanup failure fails closed.
-The probe runs once per cold service instance, not once per healthy warm request. Existing/unrelated database tables are not changed. A single
+The probe runs once per cold service instance, not once per healthy warm request.
+Startup also performs two concurrent conditional SQL updates on a private random
+probe row: exactly one must win, the persisted revision must be one, and the row
+is then deleted. CAS failure prevents the backend claiming publishing readiness.
+This is a real-provider concurrency smoke check, not exhaustive load certification. Existing/unrelated database tables are not changed. A single
 SQLite compare-and-swap catalog UPDATE commits immutable published metadata,
 latest selection and audit event together. Storage objects remain private and
 are not public until referenced by that catalog. Underlying NxDB concurrent

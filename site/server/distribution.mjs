@@ -137,6 +137,7 @@ const schema = `CREATE TABLE IF NOT EXISTS mozhi_distribution_catalog(id INTEGER
 INSERT OR IGNORE INTO mozhi_distribution_catalog VALUES(1,0,'{"latest":null,"releases":{},"audit":[]}');
 CREATE TABLE IF NOT EXISTS mozhi_distribution_uploads(id TEXT PRIMARY KEY, version TEXT NOT NULL, arch TEXT NOT NULL, bytes INTEGER NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mozhi_distribution_parts(upload_id TEXT NOT NULL, part INTEGER NOT NULL, object_id TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(upload_id,part));
+CREATE TABLE IF NOT EXISTS mozhi_distribution_probes(id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mozhi_distribution_limits(key TEXT PRIMARY KEY,hits INTEGER NOT NULL,expires INTEGER NOT NULL);`;
 export function createService({
   env = process.env,
@@ -193,6 +194,38 @@ export function createService({
               fail(503, "nxdb_storage_probe_cleanup_failed");
             }
           }
+        }
+        // Verify the remote provider honors concurrent SQL CAS, not merely
+        // assume it from local SQLite tests or the SDK's return type.
+        const probeId = randomUUID();
+        await db.query("INSERT INTO mozhi_distribution_probes VALUES(?,0)", [
+          probeId,
+        ]);
+        try {
+          const outcomes = await Promise.all(
+            [0, 1].map(() =>
+              db.query(
+                "UPDATE mozhi_distribution_probes SET revision=revision+1 WHERE id=? AND revision=0",
+                [probeId],
+              ),
+            ),
+          );
+          const row = await db.query(
+            "SELECT revision FROM mozhi_distribution_probes WHERE id=?",
+            [probeId],
+          );
+          if (
+            outcomes
+              .map((r) => r.changes)
+              .sort()
+              .join(",") !== "0,1" ||
+            Number(row.rows[0]?.revision) !== 1
+          )
+            fail(503, "nxdb_concurrent_cas_probe_failed");
+        } finally {
+          await db.query("DELETE FROM mozhi_distribution_probes WHERE id=?", [
+            probeId,
+          ]);
         }
         return db;
       })().catch((e) => {
@@ -554,6 +587,7 @@ export function createService({
           backend: "node",
           nxdb: "connected",
           binary_storage: "private_startup_round_trip_verified",
+          atomic_catalog_cas: "startup_concurrent_probe_passed",
           sdk: { package: "nxmirror-db", version: SDK_VERSION },
         });
       }

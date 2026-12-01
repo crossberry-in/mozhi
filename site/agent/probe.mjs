@@ -52,6 +52,7 @@ for (let attempt = 0; attempt < 10; attempt++) {
       health.status === "ok" &&
       health.nxdb === "connected" &&
       health.binary_storage === "private_startup_round_trip_verified" &&
+      health.atomic_catalog_cas === "startup_concurrent_probe_passed" &&
       health.sdk?.package === "nxmirror-db" &&
       health.sdk?.version === "1.1.1"
     ) {
@@ -84,6 +85,16 @@ const unauthorized = await fetch(new URL("/api/releases/upload", origin), {
   body: "{}",
 });
 assert.equal(unauthorized.status, 401);
+const invalidKey = await fetch(new URL("/api/releases/upload", origin), {
+  method: "POST",
+  redirect: "error",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: "Bearer invalid-test-key-not-a-credential",
+  },
+  body: "{}",
+});
+assert.equal(invalidKey.status, 401);
 const releases = await fetch(new URL("/api/releases", origin), {
   redirect: "error",
 });
@@ -96,5 +107,5 @@ const installer = await fetch(new URL("/install.sh", origin), {
 assert.equal(installer.status, 200);
 assert.ok((await installer.text()).startsWith("#!/bin/sh"));
 console.log(
-  "Live SDK authentication/schema, public catalog, unauthorized-write rejection and single installer delivery passed. Authorized binary upload/publish/rollback is a separate manual gate.",
+  "Live SDK authentication/schema/private storage/concurrent CAS, public catalog, unauthorized-write rejection and single installer delivery passed. Authorized binary upload/publish/rollback is a separate manual gate.",
 );
