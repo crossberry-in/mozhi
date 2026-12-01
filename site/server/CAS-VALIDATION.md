@@ -126,3 +126,22 @@ the matching server logs without publishing provider records or credentials.
  `verify-backend.mjs` performs only GETs: concurrent health checks with
 new proof headers/request IDs, unchanged latest metadata, pinned raw binary hashes
 and complete unchanged install.sh bytes. It uploads/publishes no releases.
+
+Latest correlated preview run **46729454652**, code `3d67745`, confirms that the
+new implementation is actually deployed (`X-Mozhi-Backend-Revision:
+cas-returning-v2`). Both native jobs passed, but all four live attempts failed:
+
+- CAS: `bfbf1b67-744e-4b0d-9721-b1ba3187266a`
+- CAS: `c6bb7fb4-428a-427e-96c8-5eb87e7b7d2c`
+- CAS: `8efdb882-54c2-4640-8e2e-b6e19643840e`
+- Cleanup: `e56bb209-164e-46f4-a82a-6821496ee012`
+
+These request IDs can be matched against Netlify `distribution` Function JSON
+logs, particularly `nxdb_cas_statement_invalid`, `nxdb_concurrent_cas_result`,
+`nxdb_probe_cleanup_failed` and `nxdb_operation_failed`. The deployment has no
+missing configuration roles. This does not prove that the configured database
+is the intended production identity; environment values/Netlify control-plane
+logs were not accessible in this session. No merge or production deploy was
+performed. The changes are a tested hardening implementation, **not yet a
+completed live-provider repair**. The next investigation requires those safe
+server-side diagnostics; do not send credentials or raw provider data.
