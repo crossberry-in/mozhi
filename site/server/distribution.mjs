@@ -46,7 +46,7 @@ function missingConfiguration(env) {
     !configured(env.NXMIRROR_APP_DB_PASSWORD) && !configured(env.NXDB_TOKEN)
       ? "database_authentication"
       : null,
-    !configured(env.NXMIRROR_API_KEY) ? "upload_authentication" : null,
+    !configured(env.mz_API_KEY) ? "upload_authentication" : null,
   ].filter(Boolean);
 }
 export function configuration(env = process.env) {
@@ -58,7 +58,7 @@ export function configuration(env = process.env) {
     ? env.NXMIRROR_APP_DB_PASSWORD
     : undefined;
   const token = password ? undefined : env.NXDB_TOKEN;
-  const key = env.NXMIRROR_API_KEY;
+  const key = env.mz_API_KEY;
   if (key.length < 32 || key === password || key === token)
     fail(503, "invalid_backend_credentials");
   const max = Number(env.MAX_UPLOAD_SIZE ?? 16777216);

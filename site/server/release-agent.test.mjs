@@ -11,7 +11,7 @@ test("release client rejects missing/short/header-invalid keys before network ac
       process.execPath,
       [agent.pathname, "inspect", "--version", "3.12.0"],
       {
-        env: { ...process.env, NXMIRROR_API_KEY: key },
+        env: { ...process.env, mz_API_KEY: key },
         encoding: "utf8",
         timeout: 5000,
       },

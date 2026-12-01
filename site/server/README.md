@@ -28,15 +28,23 @@ Set privately using Netlify's environment settings:
 ```
 NXMIRROR_APP_DB_ID=<dedicated SQLite NxDB database>
 NXMIRROR_APP_DB_PASSWORD=<database password>
-NXMIRROR_API_KEY=<independent random upload key, at least 32 characters>
+mz_API_KEY=<independent random upload key, at least 32 characters>
 NODE_ENV=production
 MAX_UPLOAD_SIZE=16777216
 ```
 
+`mz_API_KEY` is case-sensitive and belongs only to the Mozhi HTTP API, not
+`NxDB.connect()`. Set it privately in both Netlify Functions and the release
+client environment. No legacy upload-key environment alias or hardcoded default
+is accepted. After this rename, configure `mz_API_KEY` in every deployment
+context you use and redeploy; otherwise readiness fails closed with the
+`upload_authentication` missing role. Previously passing preview checks do not
+verify this new environment configuration.
+
 The user's official SDK example is also supported: `NXDB_ID` plus `NXDB_TOKEN`
 can replace the database-ID/password pair. If both forms are present the explicit
 NXMIRROR database password form takes precedence. Database tokens need SQL,
-schema and files permissions. NXMIRROR_API_KEY is still independently required;
+schema and files permissions. mz_API_KEY is still independently required;
 it must not be reused as the database token or password. Missing configuration
 responses identify only fixed role names, never values or database identifiers.
 
@@ -93,7 +101,7 @@ Only published releases appear publicly. Missing versions/latest return 404.
 Published downloads use immutable caching; latest metadata/downloads use no-store.
 HEAD is supported for binary URLs; Range is explicitly rejected with 416.
 
-All mutation endpoints require `Authorization: Bearer <NXMIRROR_API_KEY>`:
+All mutation endpoints require `Authorization: Bearer <mz_API_KEY>`:
 
 1. `POST /api/releases/upload` JSON:
    `{operation:"begin",version,architecture,size,sha256,release_notes,
@@ -144,18 +152,18 @@ node site/agent/releases.mjs rollback --version PREVIOUS_PUBLISHED_VERSION
 
 The `release:3.12` script pins `--version 3.12.0`; it contains no credential and
 never publishes automatically. On your trusted Bash terminal, load the **same**
-strong upload key configured as `NXMIRROR_API_KEY` in the target Netlify context:
+strong upload key configured as `mz_API_KEY` in the target Netlify context:
 
 ```bash
-read -rsp 'Mozhi upload API key: ' NXMIRROR_API_KEY; printf '\n'
-export NXMIRROR_API_KEY
+read -rsp 'Mozhi upload API key: ' mz_API_KEY; printf '\n'
+export mz_API_KEY
 # These are paths to verified raw ELF binaries, not .tar.gz archives.
 npm --prefix site run release:3.12 -- upload --arch linux-x86_64 --file /path/to/linux-x86_64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
 npm --prefix site run release:3.12 -- upload --arch linux-aarch64 --file /path/to/linux-aarch64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
 npm --prefix site run release:3.12 -- inspect
 # Only after reviewing both binaries and separately approving publication:
 # npm --prefix site run release:3.12 -- publish
-unset NXMIRROR_API_KEY
+unset mz_API_KEY
 ```
 
 Commands default to production, which must have the API deployed first. For the

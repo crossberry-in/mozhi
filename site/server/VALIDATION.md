@@ -52,18 +52,28 @@ configuration and support for the official SDK token credential form. They are
 historical failures, not the current preview result. Production deployment at
 https://cbmz.netlify.app is not certified by these preview checks.
 
+## Upload-key rename deployment gate
+
+The current code uses the case-sensitive `mz_API_KEY` solely for the Mozhi
+upload/publish API. The historical successful live runs above predate this rename.
+Set `mz_API_KEY` privately in Netlify Functions for the target context and rerun
+readiness after redeploying. The old upload-key setting is no longer read.
+Database ID/password/token configuration and SDK options are unchanged; the Mozhi
+API key is never supplied to `NxDB.connect()`. No secret was provisioned by this
+code change, and a new successful live run is not yet claimed.
+
 ## Production credentials
 
 Set credentials privately in Netlify with Functions scope and the appropriate
 production context, then redeploy. Required database configuration is either
 `NXMIRROR_APP_DB_ID` + `NXMIRROR_APP_DB_PASSWORD`, or `NXDB_ID` + `NXDB_TOKEN`.
-An independent random `NXMIRROR_API_KEY` of at least 32 characters is required
+An independent random `mz_API_KEY` of at least 32 characters is required
 in either case. It must differ from the database password/token.
 `NODE_ENV=production` and `MAX_UPLOAD_SIZE=16777216` are the documented settings.
 
 The user selected production with a strong key. Do not hardcode `mztest`, add a
 short-key exception, or expose any key in browser code. Upload authorization uses
-`Authorization: Bearer <NXMIRROR_API_KEY>`; `/api/health` is a public readiness
+`Authorization: Bearer <mz_API_KEY>`; `/api/health` is a public readiness
 endpoint, not the upload endpoint. Never paste values into chat, logs, issue
 bodies or this file. Positive authenticated access with the production key has
 not been tested by this agent.

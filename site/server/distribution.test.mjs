@@ -13,7 +13,7 @@ import {
 const env = {
   NXMIRROR_APP_DB_ID: "nxdb-test-only",
   NXMIRROR_APP_DB_PASSWORD: "fixture-db-password",
-  NXMIRROR_API_KEY: "fixture-upload-key-not-a-real-secret-123456789",
+  mz_API_KEY: "fixture-upload-key-not-a-real-secret-123456789",
   MAX_UPLOAD_SIZE: "16777216",
 };
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -32,6 +32,8 @@ async function fixture(t, credentials = env) {
   let unavailable = false;
   const server = createServer(async (req, res) => {
     try {
+      // Mozhi API authorization must never be forwarded to the NxDB SDK.
+      assert.ok(!JSON.stringify(req.headers).includes(credentials.mz_API_KEY));
       if (unavailable) {
         res.writeHead(503);
         res.end("{}");
@@ -124,7 +126,7 @@ async function fixture(t, credentials = env) {
       new Request("https://distribution.test" + path, {
         method,
         headers: {
-          ...(auth ? { authorization: "Bearer " + env.NXMIRROR_API_KEY } : {}),
+          ...(auth ? { authorization: "Bearer " + env.mz_API_KEY } : {}),
           ...(Buffer.isBuffer(body)
             ? {
                 "x-content-sha256": sha(body),
@@ -180,8 +182,11 @@ async function fixture(t, credentials = env) {
 }
 test("configuration and ELF fail closed", () => {
   assert.throws(() => configuration({}));
+  assert.throws(() => configuration({ ...env, mz_API_KEY: undefined }));
+  assert.throws(() => configuration({ ...env, mz_API_KEY: "mzkey" }));
+  assert.equal(configuration(env).key, env.mz_API_KEY);
   assert.throws(() =>
-    configuration({ ...env, NXMIRROR_API_KEY: env.NXMIRROR_APP_DB_PASSWORD }),
+    configuration({ ...env, mz_API_KEY: env.NXMIRROR_APP_DB_PASSWORD }),
   );
   for (const arch of ["linux-aarch64", "linux-x86_64"])
     validateELF(elf(arch), arch);
@@ -231,7 +236,7 @@ test("actual SDK contract: manual uploads, publish, immutable previous versions,
   for (const secret of [
     env.NXMIRROR_APP_DB_ID,
     env.NXMIRROR_APP_DB_PASSWORD,
-    env.NXMIRROR_API_KEY,
+    env.mz_API_KEY,
     ...f.objects.keys(),
   ])
     assert.ok(!publicText.includes(secret));
@@ -307,7 +312,7 @@ test("official NXDB_ID/NXDB_TOKEN form uses actual SDK token headers and separat
   const tokenEnv = {
     NXDB_ID: env.NXMIRROR_APP_DB_ID,
     NXDB_TOKEN: "fixture-scoped-database-token-not-a-real-secret",
-    NXMIRROR_API_KEY: env.NXMIRROR_API_KEY,
+    mz_API_KEY: env.mz_API_KEY,
   };
   const f = await fixture(t, tokenEnv);
   const response = await f.request("/api/health");
@@ -316,12 +321,12 @@ test("official NXDB_ID/NXDB_TOKEN form uses actual SDK token headers and separat
   assert.ok(!text.includes(tokenEnv.NXDB_TOKEN));
   assert.ok(!text.includes(tokenEnv.NXDB_ID));
   assert.throws(() =>
-    configuration({ ...tokenEnv, NXMIRROR_API_KEY: tokenEnv.NXDB_TOKEN }),
+    configuration({ ...tokenEnv, mz_API_KEY: tokenEnv.NXDB_TOKEN }),
   );
 });
 test("readiness exposes only missing roles, never environment names or values", async () => {
   const service = createService({
-    env: { NXMIRROR_API_KEY: env.NXMIRROR_API_KEY },
+    env: { mz_API_KEY: env.mz_API_KEY },
     logger: () => {},
   });
   const r = await service.handle(
@@ -333,5 +338,5 @@ test("readiness exposes only missing roles, never environment names or values", 
     "database_identity",
     "database_authentication",
   ]);
-  assert.ok(!JSON.stringify(result).includes(env.NXMIRROR_API_KEY));
+  assert.ok(!JSON.stringify(result).includes(env.mz_API_KEY));
 });
