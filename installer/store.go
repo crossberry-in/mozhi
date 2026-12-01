@@ -349,7 +349,7 @@ func (c *config) recover() error {
 		return e
 	}
 	var t transaction
-	if e = decodeJSON(b, &t); e != nil || !validGeneration(t.New) || (t.Old != "" && !validGeneration(t.Old)) {
+	if e = decodeJSON(b, &t); e != nil || !validGeneration(t.New) || (t.Old != "" && !validGeneration(t.Old)) || t.New == t.Old || (t.Legacy != nil && t.CreatedBin) {
 		return errors.New("invalid recovery transaction")
 	}
 	cur, e := c.current()
@@ -625,7 +625,7 @@ func (c *config) install(version string) error {
 	keep = true // recovery may need this generation after a process/power interruption
 	rollback := func(cause error) error {
 		if e := c.recover(); e != nil {
-			return errors.New("installation failed; rollback incomplete, run doctor")
+			return fmt.Errorf("installation failed: %v; rollback incomplete: %w; retry the verified installer after inspection", cause, e)
 		}
 		return cause
 	}

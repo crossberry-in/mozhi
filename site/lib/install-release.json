@@ -25,14 +25,14 @@
     "linux-x86_64": {
       "path": "/install/linux-x86_64.bin",
       "url": "https://cbmz.netlify.app/install/linux-x86_64.bin",
-      "size": 6443156,
-      "sha256": "96ae685e294b8187ab89e40b5c4ddc7b06fabc75303fc890f5b476fa23a7ddc6"
+      "size": 6447252,
+      "sha256": "453f58712aa2fc057eeb44c873d00f778d3743ff481536d25f960f11f8c1fb44"
     },
     "linux-aarch64": {
       "path": "/install/linux-aarch64.bin",
       "url": "https://cbmz.netlify.app/install/linux-aarch64.bin",
       "size": 6029460,
-      "sha256": "dbeba8829d67ded4eed50f27dbeb0e589c73ec68898dbcfbb5d6524aae5efee6"
+      "sha256": "ec130599e38b2a560668e4ab4ebd108497425874862afb380290f3a20d95d35d"
     }
   },
   "installerSource": "installer/ (reproducible Go 1.24.3, buildvcs=false)"

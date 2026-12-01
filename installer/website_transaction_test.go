@@ -312,3 +312,21 @@ func TestRealRuntimeAndCompiledDispatcherBeforeActivation(t *testing.T) {
 	}
 	must(t, c.uninstall())
 }
+
+func TestMalformedCleanupJournalCannotDeleteActiveRelease(t *testing.T) {
+	target := "linux-x86_64"
+	c, _ := fixtureConfig(t, target, testArchive(t, target, fakeELF(target), nil))
+	must(t, c.install(""))
+	g, e := c.current()
+	must(t, e)
+	lock, e := c.lock()
+	must(t, e)
+	defer lock.Close()
+	must(t, atomicJSON(filepath.Join(c.Root, ".transaction.json"), transaction{Old: g, New: g, CleanNew: true}))
+	if e = c.recover(); e == nil {
+		t.Fatal("invalid transaction accepted")
+	}
+	if _, e = c.receipt(g); e != nil {
+		t.Fatal("active release deleted", e)
+	}
+}
