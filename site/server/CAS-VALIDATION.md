@@ -1,0 +1,115 @@
+# NxDB CAS / readiness repair
+
+## Investigation and limits of the root-cause claim
+
+The previous production readiness run 46616191421 returned
+`nxdb_concurrent_cas_probe_failed`, while published reads could succeed on a
+previously initialized Function instance. The old implementation:
+
+- submitted two **identical** conditional UPDATE requests and required SDK
+  `changes` to be exactly 0 and 1;
+- did not have a per-contender identity or a statement-bound returned row;
+- used `Promise.all`, so cleanup could start while another request still ran;
+- cached successful startup verification indefinitely per Function instance;
+- did not verify deletion actually removed the probe row/object;
+- assigned the object ID only after validating visibility, leaking a failed
+  visibility-probe upload; and created CAS rows outside the cleanup try/finally;
+- used the SDK timeout alone. In inspected nxmirror-db 1.1.1 source its request
+  timer is cleared after response headers, before text/arrayBuffer body reads.
+  Its 429 retry branch can replay POSTs, so ambiguous mutations were not under
+  explicit application retry control.
+
+The SDK's query method forwards the provider's `changes` field (defaulting to
+zero). That scalar alone does not prove independent statement outcomes in the
+presence of provider connection-scoped reporting or identical-request coalescing.
+The failure path is reproduced in the real-SDK HTTP/SQLite fixture with deliberately
+misreported counters: atomic RETURNING has one winner even when all counters say
+one. **This does not claim direct observation of the closed provider's internal
+implementation or the exact historic production counter values.** Reading its
+GitHub repository via the configured integration returned HTTP 403. Production
+server logs now distinguish returned winners, reported counters and persisted
+owner/revision, without logging database credentials or IDs.
+
+## Changes and atomic proof
+
+Every conditional catalog/claim/part write now uses SQL `RETURNING`, not the
+`changes` field. Catalog UPDATE predicates still include the revision and return
+both the exact committed JSON and new revision; a mismatching row fails closed.
+Conflicts reread current state and retry at most eight times with capped
+exponential backoff and an overall 25-second catalog deadline.
+
+The private v2 probe runs eight distinct contenders against one revision-zero
+row, with a unique UUID owner parameter per contender. Exactly one statement
+must return `{id, revision:1, owner:<that contender>}`, and a subsequent SELECT must
+show precisely that owner's revision-one row. Truncated, malformed, multiple or
+mismatching results are failures. The real SDK is retained, pinned at 1.1.1.
+There is no substituted SDK, fake health response or disabled atomic check.
+
+`GET /api/health` forces a fresh complete proof (overlapping calls in one instance
+join the same in-flight proof). Mutations use a maximum 30-second successful
+readiness lease, invalidated on backend failure. Published read-only metadata and
+integrity-checked downloads need connectivity, not mutation readiness, so a probe
+outage does not unnecessarily remove existing published content. No release API
+body schema or binary/checksum is changed. Successful health adds the diagnostic
+header `X-Mozhi-CAS-Proof: returning-owner-v2`; all responses add `X-Request-ID`.
+
+## Configuration, deadlines and retries
+
+- Original database environment names and NXDB_ID/NXDB_TOKEN remain supported.
+  Two configured, different database IDs fail closed instead of silently mixing
+  aliases. An explicit connected database ID, when supplied by the provider,
+  must match the configured ID. Password/token values are never logged.
+- Configuration diagnostics log only the source role, deployment context and
+  namespace tag, not database identity/password/token values or hashes.
+- SDK automatic retries are zero. An outer four-second per-operation deadline
+  also bounds response-body reads. Only idempotent reads/deletes retry (at most
+  three attempts, exponential 100/200 ms backoff); ambiguous CAS/upload POSTs
+  are never blindly replayed. Connect setup has a 12-second deadline, proof
+  work 25 seconds and cleanup/recovery an independent eight-second budget.
+- A timed-out underlying SDK mutation is tracked until it actually settles.
+  Readiness is quarantined while it is pending; the code does not pretend that
+  Promise.race cancels a remote write. As with any failed remote HTTP mutation,
+  the caller must not infer non-commit from a network error.
+- Logs contain fixed operation stages, attempt/duration/status, request UUID,
+  probe-run UUID, numeric counters, persisted revision and boolean owner-match /
+  cleanup results. No provider error messages, raw SQL, payloads, storage IDs,
+  internal paths, database IDs, passwords or tokens are logged.
+
+## Temporary records and cleanup
+
+A UUID-only row in `mozhi_distribution_probes_v2` is inserted **before** the
+private random 1 MiB upload. That durable intent identifies only the exact
+`mozhi-distribution-system/probes-v2/<UUID>` folder and `capability.bin` filename.
+The documented SDK `storage.list({folder})` is used for scoped discovery if an
+upload response was lost. All discovered records must match the exact folder and
+filename before deletion. Cleanup verifies download returns 404, the exact folder
+is empty, the temporary SQL row is deleted and a SELECT returns no row. A success
+acknowledgement is insufficient. Any cleanup failure makes health fail.
+
+`Promise.allSettled` and pending-operation tracking prevent early cleanup racing
+an outstanding contender. Same-instance cleanup debt is recovered before a new
+proof. A bounded batch of stale intents older than ten minutes can be recovered
+by later instances, including after serverless termination. More than ten stale
+intents fails closed after bounded cleanup; repeat invocations drain the backlog.
+There is no global/prefix deletion, no release-object GC, and no deletion of the
+old v1 table's un-timestamped records (their inactivity cannot be safely inferred).
+Recovery requires a subsequent invocation; it is not an always-running janitor.
+
+## Tests and deployment evidence
+
+Local distribution suite with the actual pinned x86_64 archive: **29/29 passed**,
+none skipped. Static export tests **12/12 passed**; production build passed.
+
+Regression coverage includes eight independent SDK worker threads with a start
+barrier, six concurrent catalog edits with deliberately incorrect changes counts,
+non-atomic provider simulation, fresh health checks on warm instances, public /
+corrupted storage responses, ignored deletes, late upload completion, SDK body
+stall timeouts, bounded transient read retries, recovery, exact temporary cleanup,
+unchanged published reads under failed readiness and conflicting environment IDs.
+The HTTP contract fixture uses the actual installed official SDK and real SQLite;
+it is not a claim of remote provider testing.
+
+Live preview, native CI and production validation results will be recorded after
+they run. `verify-backend.mjs` performs only GETs: concurrent health checks with
+new proof headers/request IDs, unchanged latest metadata, pinned raw binary hashes
+and complete unchanged install.sh bytes. It uploads/publishes no releases.

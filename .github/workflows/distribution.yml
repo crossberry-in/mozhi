@@ -7,6 +7,10 @@ on:
       - '.github/workflows/distribution.yml'
   workflow_dispatch:
     inputs:
+      verify_backend:
+        description: 'Read-only live CAS/health/latest/installer/binary verification'
+        type: boolean
+        default: false
       verify_installer:
         description: 'Read-only check that /install.sh matches this checkout exactly'
         type: boolean
@@ -140,3 +144,18 @@ jobs:
           assert.deepEqual(served, expected);
           console.log(JSON.stringify({origin,path:'/install.sh',bytes:served.length,sha256:createHash('sha256').update(served).digest('hex'),result:'exact_tested_source_delivered'}));
           JS
+  verify-backend:
+    name: Live atomic backend and unchanged release verification
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_backend
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify concurrent health, exact probe proof, existing latest, installer and binary hashes
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: node site/agent/verify-backend.mjs "$RELEASE_ORIGIN"

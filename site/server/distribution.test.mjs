@@ -25,7 +25,9 @@ function elf(arch, size = 128) {
 }
 // HTTP CONTRACT FIXTURE, not a fake SDK or a live NxDB service. All calls below
 // execute the actual installed nxmirror-db package against real SQLite SQL.
-async function fixture(t, credentials = env) {
+async function fixture(t, credentials = env, options = {}) {
+  const faults = options.faults ?? {};
+  const records = new Map();
   const sql = new DatabaseSync(":memory:");
   const objects = new Map();
   let unavailable = false;
@@ -52,6 +54,7 @@ async function fixture(t, credentials = env) {
       for await (const c of req) chunks.push(c);
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
       let data = {};
+      let responseDelay = 0;
       if (path === "/api/db/connect")
         data = {
           connected: true,
@@ -63,6 +66,15 @@ async function fixture(t, credentials = env) {
           sql.exec(body.sql);
           data = { changes: 0 };
         } else {
+          if (
+            faults.unsafeCAS &&
+            /^UPDATE mozhi_distribution_probes_v2 SET/.test(body.sql)
+          )
+            sql
+              .prepare(
+                "UPDATE mozhi_distribution_probes_v2 SET revision=0 WHERE id=?",
+              )
+              .run(body.params[1]);
           const statement = sql.prepare(body.sql);
           const rows = statement.columns().length
             ? statement.all(...body.params)
@@ -76,13 +88,32 @@ async function fixture(t, credentials = env) {
               ? Number(result.changes)
               : Number(sql.prepare("SELECT changes() AS n").get().n),
           };
+          if (faults.misreportedChanges) data.changes = 1;
+          if (faults.queryFailures > 0 && /^SELECT/.test(body.sql)) {
+            faults.queryFailures--;
+            res.writeHead(503);
+            res.end("{}");
+            return;
+          }
         }
       } else if (path === "/api/db/storage/upload") {
         const id = randomUUID();
         const b = Buffer.from(body.content, "base64");
         objects.set(id, b);
+        records.set(id, {
+          id,
+          folder: body.folder,
+          filename: body.filename,
+          public: false,
+        });
+        responseDelay = faults.uploadDelayMs ?? 0;
         data = {
-          file: { id, size: b.length, checksum: sha(b), public: false },
+          file: {
+            id,
+            size: b.length,
+            checksum: sha(b),
+            public: faults.publicProbe === true,
+          },
         };
       } else if (path.startsWith("/api/db/storage/download/")) {
         const b = objects.get(path.split("/").at(-1));
@@ -92,13 +123,34 @@ async function fixture(t, credentials = env) {
           return;
         }
         res.writeHead(200, { "content-type": "application/octet-stream" });
-        res.end(b);
+        res.end(faults.corruptDownload ? Buffer.alloc(b.length) : b);
         return;
       } else if (path === "/api/db/storage/delete") {
-        objects.delete(body.id);
+        if (!faults.ignoreDelete) {
+          objects.delete(body.id);
+          records.delete(body.id);
+        }
         data = { deleted: true };
+      } else if (path === "/api/db/storage/list") {
+        const folder = new URL(req.url, "http://fixture").searchParams.get(
+          "folder",
+        );
+        data = {
+          files: [...records.values()].filter((file) => file.folder === folder),
+        };
       } else throw Error("unexpected SDK endpoint " + path);
       res.setHeader("content-type", "application/json");
+      if (
+        path === "/api/db/query" &&
+        /^SELECT 1 AS connected/.test(body.sql) &&
+        faults.bodyDelayMs
+      ) {
+        res.writeHead(200);
+        res.flushHeaders();
+        await new Promise((resolve) => setTimeout(resolve, faults.bodyDelayMs));
+      }
+      if (responseDelay)
+        await new Promise((resolve) => setTimeout(resolve, responseDelay));
       res.end(JSON.stringify(data));
     } catch (e) {
       res.writeHead(500);
@@ -113,10 +165,15 @@ async function fixture(t, credentials = env) {
   });
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const logs = [];
+  const connectOptions = [];
   const service = createService({
     env: credentials,
-    connect: (opts) => NxDB.connect({ ...opts, apiBase: base, retries: 0 }),
+    connect: (opts) => {
+      connectOptions.push(opts);
+      return NxDB.connect({ ...opts, apiBase: base, retries: 0 });
+    },
     logger: (e) => logs.push(e),
+    ...options.service,
   });
   const request = async (path, method = "GET", body) =>
     service.handle(
@@ -171,6 +228,11 @@ async function fixture(t, credentials = env) {
     upload,
     objects,
     logs,
+    sql,
+    faults,
+    records,
+    sdkBase: base,
+    connectOptions,
     setUnavailable: () => {
       unavailable = true;
     },
@@ -339,4 +401,324 @@ test("readiness exposes only missing roles, never environment names or values", 
     "database_identity",
     "database_authentication",
   ]);
+});
+
+test("CAS uses statement RETURNING proof even when provider changes counters lie; no concurrent catalog update is lost", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { misreportedChanges: true },
+    service: { safetyOptions: { backoffMs: 1 } },
+  });
+  assert.equal((await f.request("/api/health")).status, 200);
+  const proof = f.logs.find((e) => e.event === "nxdb_concurrent_cas_result");
+  assert.equal(proof.workers, 8);
+  assert.equal(proof.returning_winners, 1);
+  assert.deepEqual(proof.reported_changes, Array(8).fill(1));
+  assert.equal(proof.persisted_revision, 1);
+  assert.equal(proof.owner_matches, true);
+  const results = await Promise.all(
+    Array.from({ length: 6 }, (_, i) => f.upload(`8.0.${i}`, "linux-x86_64")),
+  );
+  assert.deepEqual(
+    results.map((r) => r.status),
+    Array(6).fill(200),
+  );
+  const catalog = JSON.parse(
+    f.sql
+      .prepare("SELECT data FROM mozhi_distribution_catalog WHERE id=1")
+      .get().data,
+  );
+  assert.equal(Object.keys(catalog.releases).length, 6);
+  for (let i = 0; i < 6; i++)
+    assert.ok(catalog.releases[`8.0.${i}`].files["linux-x86_64"]);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+});
+
+test("eight independent SDK worker threads competing on one revision have exactly one persisted winner", async (t) => {
+  const { Worker } = await import("node:worker_threads");
+  const { once } = await import("node:events");
+  const f = await fixture(t, env, { faults: { misreportedChanges: true } });
+  assert.equal((await f.request("/api/health")).status, 200);
+  const id = randomUUID();
+  f.sql
+    .prepare("INSERT INTO mozhi_distribution_probes_v2 VALUES(?,0,'',?)")
+    .run(id, Date.now());
+  const owners = Array.from({ length: 8 }, () => randomUUID());
+  const workers = owners.map(
+    (owner) =>
+      new Worker(new URL("./fixtures/cas-worker.mjs", import.meta.url), {
+        workerData: {
+          id,
+          owner,
+          apiBase: f.sdkBase,
+          databaseId: env.NXMIRROR_APP_DB_ID,
+          password: env.NXMIRROR_APP_DB_PASSWORD,
+        },
+      }),
+  );
+  t.after(() => Promise.all(workers.map((w) => w.terminate())));
+  await Promise.all(
+    workers.map(async (w) =>
+      assert.equal((await once(w, "message"))[0], "ready"),
+    ),
+  );
+  const replies = workers.map((w) => once(w, "message"));
+  workers.forEach((w) => w.postMessage("go"));
+  const results = (await Promise.all(replies)).map(([value]) => value);
+  assert.equal(results.filter((r) => r.rows.length === 1).length, 1);
+  const winner = results.find((r) => r.rows.length === 1).rows[0];
+  const row = f.sql
+    .prepare("SELECT * FROM mozhi_distribution_probes_v2 WHERE id=?")
+    .get(id);
+  assert.equal(row.revision, 1);
+  assert.equal(row.owner, winner.owner);
+  assert.ok(owners.includes(row.owner));
+  f.sql.prepare("DELETE FROM mozhi_distribution_probes_v2 WHERE id=?").run(id);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+});
+
+test("non-atomic provider simulation fails health/writes closed, cleans probes and retains published reads; recovery re-probes", async (t) => {
+  const f = await fixture(t, env, {
+    faults: {},
+    service: { readinessTtlMs: 0 },
+  });
+  assert.equal((await f.upload("3.12.0", "linux-x86_64")).status, 200);
+  assert.equal((await f.upload("3.12.0", "linux-aarch64")).status, 200);
+  assert.equal(
+    (await f.request("/api/releases/3.12.0/publish", "POST", {})).status,
+    200,
+  );
+  f.faults.unsafeCAS = true;
+  const bad = await f.request("/api/health");
+  assert.equal(bad.status, 503);
+  const error = await bad.json();
+  assert.equal(error.error, "nxdb_concurrent_cas_probe_failed");
+  assert.ok(
+    f.logs.some(
+      (e) =>
+        e.request_id === error.request_id &&
+        e.event === "nxdb_concurrent_cas_result" &&
+        e.returning_winners === 8,
+    ),
+  );
+  assert.equal((await f.request("/api/releases/latest")).status, 200);
+  const bytes = await f.request("/3.12.0/linux-x86_64.bin");
+  assert.equal(bytes.status, 200);
+  assert.equal(
+    sha(Buffer.from(await bytes.arrayBuffer())),
+    sha(elf("linux-x86_64")),
+  );
+  assert.equal(
+    (await f.request("/api/releases/3.12.0/rollback", "POST", {})).status,
+    503,
+  );
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+  assert.equal(f.objects.size, 2); // Release objects only; all probe objects removed.
+  f.faults.unsafeCAS = false;
+  assert.equal((await f.request("/api/health")).status, 200);
+  for (const secret of [env.NXMIRROR_APP_DB_ID, env.NXMIRROR_APP_DB_PASSWORD])
+    assert.ok(!JSON.stringify(f.logs).includes(secret));
+});
+
+test("public/corrupt probe objects are cleaned before failure, never reported healthy", async (t) => {
+  for (const fault of ["publicProbe", "corruptDownload"]) {
+    const f = await fixture(t, env, { faults: { [fault]: true } });
+    assert.equal((await f.request("/api/health")).status, 503);
+    assert.equal(f.objects.size, 0);
+    assert.equal(
+      f.sql
+        .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+        .get().n,
+      0,
+    );
+    f.faults[fault] = false;
+    assert.equal((await f.request("/api/health")).status, 200);
+  }
+});
+
+test("delete acknowledgement alone is not cleanup: retain durable intent and recover after deletion works", async (t) => {
+  const f = await fixture(t, env, { faults: { ignoreDelete: true } });
+  const response = await f.request("/api/health");
+  assert.equal(response.status, 503);
+  assert.equal(
+    (await response.json()).error,
+    "nxdb_storage_probe_cleanup_failed",
+  );
+  assert.equal(f.objects.size, 1);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    1,
+  );
+  f.faults.ignoreDelete = false;
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.equal(f.objects.size, 0);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+});
+
+test("timed-out upload is not retried, quarantines readiness, then late completion is cleaned before recovery", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { uploadDelayMs: 350 },
+    service: { safetyOptions: { operationMs: 100, backoffMs: 1 } },
+  });
+  const response = await f.request("/api/health");
+  assert.equal(response.status, 503);
+  assert.equal(f.objects.size, 1);
+  const pending = await f.request("/api/health");
+  assert.equal(pending.status, 503);
+  assert.equal((await pending.json()).error, "nxdb_operation_pending");
+  f.faults.uploadDelayMs = 0;
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.equal(f.objects.size, 0);
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+  assert.equal(
+    f.logs.filter(
+      (e) =>
+        e.event === "nxdb_operation_failed" && e.stage === "storage_upload",
+    ).length,
+    1,
+  );
+});
+
+test("bounded transient read retries recover but do not expose provider errors or credentials", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { queryFailures: 2 },
+    service: { safetyOptions: { backoffMs: 1 } },
+  });
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.equal(
+    f.logs.filter(
+      (e) => e.event === "nxdb_operation_failed" && e.stage === "sql_query",
+    ).length,
+    2,
+  );
+  const failed = await fixture(t, env, {
+    faults: { queryFailures: 10 },
+    service: { safetyOptions: { backoffMs: 1 } },
+  });
+  assert.equal((await failed.request("/api/health")).status, 503);
+  assert.equal(
+    failed.logs.filter(
+      (e) => e.event === "nxdb_operation_failed" && e.stage === "sql_query",
+    ).length,
+    3,
+  );
+  failed.faults.queryFailures = 0;
+  assert.equal((await failed.request("/api/health")).status, 200);
+});
+
+test("stale probe recovery deletes only UUID-owned exact probe folders, never release storage", async (t) => {
+  const f = await fixture(t, env, { service: { readinessTtlMs: 0 } });
+  assert.equal((await f.request("/api/health")).status, 200);
+  const id = randomUUID();
+  const object = randomUUID();
+  const unrelated = randomUUID();
+  f.sql
+    .prepare("INSERT INTO mozhi_distribution_probes_v2 VALUES(?,0,'',?)")
+    .run(id, Date.now() - 700000);
+  f.objects.set(object, Buffer.from("orphan probe"));
+  f.records.set(object, {
+    id: object,
+    folder: `mozhi-distribution-system/probes-v2/${id}`,
+    filename: "capability.bin",
+    public: false,
+  });
+  f.objects.set(unrelated, Buffer.from("release retained"));
+  f.records.set(unrelated, {
+    id: unrelated,
+    folder: "releases/3.12.0",
+    filename: "linux-x86_64.bin",
+    public: false,
+  });
+  assert.equal((await f.request("/api/health")).status, 200);
+  assert.ok(!f.objects.has(object));
+  assert.ok(f.objects.has(unrelated));
+  assert.equal(
+    f.sql
+      .prepare("SELECT COUNT(*) AS n FROM mozhi_distribution_probes_v2")
+      .get().n,
+    0,
+  );
+});
+
+test("conflicting environment database IDs fail closed without revealing either ID", async () => {
+  assert.throws(
+    () => configuration({ ...env, NXDB_ID: "other-private-identity" }),
+    { code: "nxdb_database_identity_conflict" },
+  );
+  const service = createService({
+    env: { ...env, NXDB_ID: "other-private-identity" },
+    logger: () => {},
+  });
+  const response = await service.handle(
+    new Request("https://example.test/api/health"),
+  );
+  assert.equal(response.status, 503);
+  const text = await response.text();
+  assert.ok(!text.includes("other-private-identity"));
+  assert.ok(!text.includes(env.NXMIRROR_APP_DB_ID));
+});
+
+test("health forces fresh critical checks even on a warm successful instance", async (t) => {
+  const f = await fixture(t);
+  const good = await f.request("/api/health");
+  assert.equal(good.status, 200);
+  const id = good.headers.get("x-request-id");
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.ok(
+    f.logs.some(
+      (e) =>
+        e.request_id === id &&
+        e.event === "nxdb_readiness_verified" &&
+        e.cleanup_verified,
+    ),
+  );
+  assert.equal(f.connectOptions[0].retries, 0);
+  f.faults.unsafeCAS = true;
+  assert.equal((await f.request("/api/health")).status, 503);
+});
+
+test("deadline includes SDK response body, retries only bounded read operations, and recovers", async (t) => {
+  const f = await fixture(t, env, {
+    faults: { bodyDelayMs: 250 },
+    service: { safetyOptions: { operationMs: 80, backoffMs: 1 } },
+  });
+  const started = Date.now();
+  const response = await f.request("/api/health");
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, "nxdb_operation_timeout");
+  assert.ok(Date.now() - started < 1500);
+  assert.equal(f.objects.size, 0);
+  const timedOut = f.logs.filter(
+    (e) => e.stage === "sql_query" && e.code === "nxdb_operation_timeout",
+  );
+  assert.equal(timedOut.length, 3);
+  f.faults.bodyDelayMs = 0;
+  assert.equal((await f.request("/api/health")).status, 200);
 });

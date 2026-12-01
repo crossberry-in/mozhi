@@ -1,19 +1,20 @@
 // Server-only distribution service. Never import this module from app/components.
 import NxDB, { SDK_VERSION } from "nxmirror-db";
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  Failure,
+  createGuard,
+  createProbes,
+  PROBE_SCHEMA,
+  returned,
+} from "./nxdb-safety.mjs";
 
 export const CHUNK_SIZE = 1024 * 1024;
 const ARCHES = ["linux-aarch64", "linux-x86_64"];
 const digest = (b) => createHash("sha256").update(b).digest("hex");
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const SHA = /^[a-f0-9]{64}$/;
-class Failure extends Error {
-  constructor(status, code) {
-    super(code);
-    this.status = status;
-    this.code = code;
-  }
-}
 const fail = (status, code) => {
   throw new Failure(status, code);
 };
@@ -50,6 +51,12 @@ function missingConfiguration(env) {
 }
 export function configuration(env = process.env) {
   if (missingConfiguration(env).length) fail(503, "backend_not_configured");
+  if (
+    configured(env.NXMIRROR_APP_DB_ID) &&
+    configured(env.NXDB_ID) &&
+    env.NXMIRROR_APP_DB_ID !== env.NXDB_ID
+  )
+    fail(503, "nxdb_database_identity_conflict");
   const databaseId = configured(env.NXMIRROR_APP_DB_ID)
     ? env.NXMIRROR_APP_DB_ID
     : env.NXDB_ID;
@@ -139,96 +146,110 @@ export function createService({
   env = process.env,
   connect = NxDB.connect,
   logger = (entry) => console.log(JSON.stringify(entry)),
+  safetyOptions = {},
+  probeOptions = {},
+  readinessTtlMs = 30000,
 } = {}) {
+  const context = new AsyncLocalStorage();
+  const log = (entry) =>
+    logger({
+      request_id: context.getStore()?.requestId ?? "startup",
+      ...entry,
+    });
+  const guard = createGuard({ log, ...safetyOptions });
+  const probes = createProbes({ guard, log, ...probeOptions });
   let connection;
-  async function dbReady() {
+  let readiness;
+  let readyUntil = 0;
+  async function connected() {
     const cfg = configuration(env);
-    if (!connection)
-      connection = (async () => {
-        const db = await connect({
-          databaseId: cfg.databaseId,
-          ...(cfg.password ? { password: cfg.password } : { token: cfg.token }),
-          timeoutMs: 10000,
-          retries: 1,
-        });
-        // SDK connect() suppresses connectivity errors; an explicit probe is mandatory.
-        const info = await db.connectInfo();
-        if (info.connected !== true || info.database?.engine !== "sqlite")
-          fail(503, "nxdb_sqlite_unavailable");
-        await db.query("SELECT 1 AS connected");
-        await db.exec(schema);
-        // Private capability probe: non-release bytes, never public or latest.
-        const probe = Buffer.alloc(CHUNK_SIZE, 0x4d);
-        let objectId;
-        try {
-          const stored = await db.storage.upload({
-            path: `mozhi-distribution-system/probes/${randomUUID()}`,
-            file: probe,
-            mime: "application/octet-stream",
-            public: false,
+    if (!connection) {
+      const attempt = guard.scope(
+        "connection",
+        Date.now() + 12000,
+        async () => {
+          log({
+            event: "nxdb_configuration",
+            namespace: "mozhi_distribution_v1",
+            environment:
+              env.CONTEXT === "production"
+                ? "production"
+                : env.CONTEXT === "deploy-preview"
+                  ? "deploy_preview"
+                  : "other",
+            identity_source: configured(env.NXMIRROR_APP_DB_ID)
+              ? "original"
+              : "sdk_alias",
+            authentication_source: cfg.password ? "password" : "token",
+            identity_aliases_present:
+              configured(env.NXMIRROR_APP_DB_ID) && configured(env.NXDB_ID),
+            identity_aliases_match:
+              !configured(env.NXMIRROR_APP_DB_ID) ||
+              !configured(env.NXDB_ID) ||
+              env.NXMIRROR_APP_DB_ID === env.NXDB_ID,
           });
-          if (
-            typeof stored?.id !== "string" ||
-            !stored.id ||
-            stored.public === true
-          )
-            fail(503, "nxdb_private_storage_probe_failed");
-          objectId = stored.id;
-          const fetched = Buffer.from(await db.storage.download(objectId));
-          if (
-            fetched.length !== probe.length ||
-            digest(fetched) !== digest(probe)
-          )
-            fail(503, "nxdb_storage_integrity_probe_failed");
-        } catch {
-          fail(503, "nxdb_storage_probe_failed");
-        } finally {
-          if (objectId) {
-            try {
-              await db.storage.delete(objectId);
-            } catch {
-              fail(503, "nxdb_storage_probe_cleanup_failed");
-            }
-          }
-        }
-        // Verify the remote provider honors concurrent SQL CAS, not merely
-        // assume it from local SQLite tests or the SDK's return type.
-        const probeId = randomUUID();
-        await db.query("INSERT INTO mozhi_distribution_probes VALUES(?,0)", [
-          probeId,
-        ]);
-        try {
-          const outcomes = await Promise.all(
-            [0, 1].map(() =>
-              db.query(
-                "UPDATE mozhi_distribution_probes SET revision=revision+1 WHERE id=? AND revision=0",
-                [probeId],
-              ),
-            ),
+          const raw = await guard.call(
+            "sdk_connect",
+            () =>
+              connect({
+                databaseId: cfg.databaseId,
+                ...(cfg.password
+                  ? { password: cfg.password }
+                  : { token: cfg.token }),
+                timeoutMs: 4000,
+                retries: 0,
+              }),
+            { retry: true },
           );
-          const row = await db.query(
-            "SELECT revision FROM mozhi_distribution_probes WHERE id=?",
-            [probeId],
-          );
+          const db = guard.wrap(raw);
+          // connect() suppresses errors: construction is never evidence of auth.
+          const info = await db.connectInfo();
+          if (info.connected !== true || info.database?.engine !== "sqlite")
+            fail(503, "nxdb_sqlite_unavailable");
           if (
-            outcomes
-              .map((r) => r.changes)
-              .sort()
-              .join(",") !== "0,1" ||
-            Number(row.rows[0]?.revision) !== 1
+            typeof info.database?.id === "string" &&
+            info.database.id !== cfg.databaseId
           )
-            fail(503, "nxdb_concurrent_cas_probe_failed");
-        } finally {
-          await db.query("DELETE FROM mozhi_distribution_probes WHERE id=?", [
-            probeId,
-          ]);
-        }
-        return db;
-      })().catch((e) => {
-        connection = undefined;
-        throw e;
+            fail(503, "nxdb_database_identity_mismatch");
+          await db.query("SELECT 1 AS connected");
+          await db.exec(schema + "\n" + PROBE_SCHEMA);
+          return db;
+        },
+      );
+      connection = attempt;
+      // Failed promises are evicted without a failed older attempt resetting a
+      // newer connection. Warm invocations can recover after a transient outage.
+      attempt.catch(() => {
+        if (connection === attempt) connection = undefined;
       });
+    }
     return connection;
+  }
+  async function dbReady(critical, force = false) {
+    const db = await connected();
+    // Published read-only metadata/downloads remain available during a probe
+    // outage; health and every mutation still fail closed on critical checks.
+    if (!critical) return db;
+    if (guard.hasPending()) fail(503, "nxdb_operation_pending");
+    if (force || Date.now() >= readyUntil) {
+      if (!readiness) {
+        const attempt = probes.run(db).then(() => {
+          readyUntil = Date.now() + readinessTtlMs;
+        });
+        readiness = attempt;
+        attempt.then(
+          () => {
+            if (readiness === attempt) readiness = undefined;
+          },
+          () => {
+            readyUntil = 0;
+            if (readiness === attempt) readiness = undefined;
+          },
+        );
+      }
+      await readiness;
+    }
+    return db;
   }
   async function catalog(db) {
     const result = await db.query(
@@ -236,31 +257,46 @@ export function createService({
     );
     if (result.rows.length !== 1) fail(503, "catalog_unavailable");
     const row = result.rows[0];
-    return { revision: row.revision, state: JSON.parse(row.data) };
+    if (
+      !Number.isSafeInteger(Number(row.revision)) ||
+      Number(row.revision) < 0 ||
+      Number(row.revision) >= Number.MAX_SAFE_INTEGER
+    )
+      fail(503, "catalog_revision_invalid");
+    return { revision: Number(row.revision), state: JSON.parse(row.data) };
   }
   async function change(db, event, mutate) {
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const { revision, state } = await catalog(db);
-      const result = mutate(state);
-      state.audit.push({
-        id: randomUUID(),
-        at: new Date().toISOString(),
-        ...event,
-      });
-      state.audit = state.audit.slice(-200);
-      const encoded = JSON.stringify(state);
-      if (Buffer.byteLength(encoded) > 524288)
-        fail(507, "catalog_capacity_reached");
-      const update = await db.query(
-        "UPDATE mozhi_distribution_catalog SET revision=revision+1,data=? WHERE id=1 AND revision=?",
-        [encoded, revision],
-      );
-      if (update.changes === 1) {
-        logger({ event: "distribution_mutation", ...event });
-        return result;
+    return guard.scope(randomUUID(), Date.now() + 25000, async () => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const { revision, state } = await catalog(db);
+        const result = mutate(state);
+        state.audit.push({
+          id: randomUUID(),
+          at: new Date().toISOString(),
+          ...event,
+        });
+        state.audit = state.audit.slice(-200);
+        const encoded = JSON.stringify(state);
+        if (Buffer.byteLength(encoded) > 524288)
+          fail(507, "catalog_capacity_reached");
+        const update = await db.query(
+          "UPDATE mozhi_distribution_catalog SET revision=revision+1,data=? WHERE id=1 AND revision=? RETURNING revision,data",
+          [encoded, revision],
+        );
+        if (
+          returned(
+            update,
+            { revision: Number(revision) + 1, data: encoded },
+            "nxdb_catalog_cas_result_invalid",
+          )
+        ) {
+          log({ event: "distribution_mutation", ...event });
+          return result;
+        }
+        await guard.backoff(attempt);
       }
-    }
-    fail(409, "concurrent_change_retry");
+      fail(409, "concurrent_change_retry");
+    });
   }
   async function rate(db, ip) {
     const minute = Math.floor(Date.now() / 60000);
@@ -417,10 +453,11 @@ export function createService({
     if (!stored?.id) fail(502, "storage_upload_failed");
     try {
       const inserted = await db.query(
-        "INSERT OR IGNORE INTO mozhi_distribution_parts SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM mozhi_distribution_uploads WHERE id=? AND state='open')",
+        "INSERT OR IGNORE INTO mozhi_distribution_parts SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM mozhi_distribution_uploads WHERE id=? AND state='open') RETURNING upload_id,part",
         [u.id, index, stored.id, hash, bytes.length, u.id],
       );
-      if (inserted.changes !== 1) fail(409, "part_changed_retry");
+      if (!returned(inserted, { upload_id: u.id, part: index }))
+        fail(409, "part_changed_retry");
     } catch (e) {
       await db.storage.delete(stored.id).catch(() => {});
       throw e;
@@ -436,10 +473,10 @@ export function createService({
       return external(r);
     }
     const grabbed = await db.query(
-      "UPDATE mozhi_distribution_uploads SET state='verifying' WHERE id=? AND state='open'",
+      "UPDATE mozhi_distribution_uploads SET state='verifying' WHERE id=? AND state='open' RETURNING id",
       [u.id],
     );
-    if (grabbed.changes !== 1) fail(409, "upload_not_open");
+    if (!returned(grabbed, { id: u.id })) fail(409, "upload_not_open");
     try {
       const list = await parts(db, u);
       for (const [i, p] of list.entries())
@@ -552,8 +589,8 @@ export function createService({
     });
     return new Response(stream, { headers: h });
   }
-  async function handle(req, { ip = "unknown" } = {}) {
-    const requestId = randomUUID();
+  async function handleInner(req, { ip = "unknown" } = {}) {
+    const requestId = context.getStore().requestId;
     try {
       const url = new URL(req.url);
       if (url.pathname.length > 200 || /%2f|%5c|%00|%2e/i.test(url.pathname))
@@ -561,19 +598,24 @@ export function createService({
       configuration(env);
       const write = !["GET", "HEAD"].includes(req.method);
       const privateRead = url.searchParams.has("draft");
-      const db = await dbReady();
+      const isHealth = url.pathname === "/api/health" && req.method === "GET";
+      const db = await dbReady(write || privateRead || isHealth, isHealth);
       if (write) await rate(db, ip);
       if (url.pathname === "/api/health" && req.method === "GET") {
         const info = await db.connectInfo();
         if (info.connected !== true) fail(503, "nxdb_unavailable");
-        return json({
-          status: "ok",
-          backend: "node",
-          nxdb: "connected",
-          binary_storage: "private_startup_round_trip_verified",
-          atomic_catalog_cas: "startup_concurrent_probe_passed",
-          sdk: { package: "nxmirror-db", version: SDK_VERSION },
-        });
+        return json(
+          {
+            status: "ok",
+            backend: "node",
+            nxdb: "connected",
+            binary_storage: "private_startup_round_trip_verified",
+            atomic_catalog_cas: "startup_concurrent_probe_passed",
+            sdk: { package: "nxmirror-db", version: SDK_VERSION },
+          },
+          200,
+          { "X-Mozhi-CAS-Proof": "returning-owner-v2" },
+        );
       }
       const { state } = await catalog(db);
       if (url.pathname === "/api/releases" && req.method === "GET")
@@ -645,7 +687,8 @@ export function createService({
       const status = e instanceof Failure ? e.status : 503;
       const code =
         e instanceof Failure ? e.code : "storage_or_database_unavailable";
-      logger({
+      if (status === 503) readyUntil = 0;
+      log({
         event: "distribution_error",
         request_id: requestId,
         status,
@@ -662,6 +705,14 @@ export function createService({
         status,
       );
     }
+  }
+  function handle(req, options) {
+    const requestId = randomUUID();
+    return context.run({ requestId }, async () => {
+      const response = await handleInner(req, options);
+      response.headers.set("X-Request-ID", requestId);
+      return response;
+    });
   }
   return { handle };
 }

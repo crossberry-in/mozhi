@@ -17,12 +17,15 @@ if (
   throw Error("Expected official site or its Netlify preview");
 let ready = false;
 let last = { status: 0, error: "no_response", missing: [] };
-for (let attempt = 0; attempt < 10; attempt++) {
+for (let attempt = 0; attempt < 4; attempt++) {
   try {
-    const response = await fetch(new URL("/api/health", origin), {
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
+    const response = await fetch(
+      new URL(`/api/health?validation=${Date.now()}-${attempt}`, origin),
+      {
+        redirect: "error",
+        signal: AbortSignal.timeout(55000),
+      },
+    );
     const text = await response.text();
     let health;
     try {
@@ -50,6 +53,7 @@ for (let attempt = 0; attempt < 10; attempt++) {
         error: health.error ?? null,
         nxdb: health.nxdb ?? null,
         sdk: health.sdk?.version ?? null,
+        cas_proof: response.headers.get("x-mozhi-cas-proof"),
       }),
     );
     if (
@@ -59,7 +63,8 @@ for (let attempt = 0; attempt < 10; attempt++) {
       health.binary_storage === "private_startup_round_trip_verified" &&
       health.atomic_catalog_cas === "startup_concurrent_probe_passed" &&
       health.sdk?.package === "nxmirror-db" &&
-      health.sdk?.version === "1.1.1"
+      health.sdk?.version === "1.1.1" &&
+      response.headers.get("x-mozhi-cas-proof") === "returning-owner-v2"
     ) {
       ready = true;
       break;
@@ -73,7 +78,8 @@ for (let attempt = 0; attempt < 10; attempt++) {
       }),
     );
   }
-  if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, 6000));
+  if (attempt < 3)
+    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
 }
 if (!ready)
   console.log(
