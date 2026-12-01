@@ -35,7 +35,7 @@ export const docEntries = [
     title: "Install Mozhi",
     description:
       "Verified Linux and Android Linux installation, update and uninstall.",
-    href: "/install/",
+    href: "/install",
     category: "Start here",
   },
   {

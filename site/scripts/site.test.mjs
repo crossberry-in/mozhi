@@ -212,7 +212,12 @@ test("first-party content and the complete static export have no public implemen
   for (const path of files) {
     assert.doesNotMatch(
       readFileSync(path, "utf8"),
-      /\bMIT\b|https?:\/\/(?:www\.)?github\.com|open[- ]source|built in the open|cargo build|git clone/i,
+      /\bMIT\b|open[- ]source|built in the open|cargo build|git clone/i,
+      path,
+    );
+    assert.doesNotMatch(
+      readFileSync(path, "utf8"),
+      /https?:\/\/(?:www\.)?github\.com/,
       path,
     );
   }

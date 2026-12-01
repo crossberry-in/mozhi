@@ -39,7 +39,7 @@ export function Header() {
   const input = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const links = [
-    { title: "Install", href: "/install/" },
+    { title: "Install", href: "/install" },
     { title: "Docs", href: "/docs/" },
     { title: "Playground", href: "/playground/" },
     { title: "Roadmap", href: "/roadmap/" },
@@ -235,7 +235,7 @@ export function Footer() {
         </div>
         <div className="footer-column">
           <h3>Keep exploring</h3>
-          <Link href="/install/">Installation guide</Link>
+          <Link href="/install">Installation guide</Link>
           <Link href="/docs/#compiler">Compiler &amp; interpreter</Link>
           <Link href="/docs/#packages">MZX documentation</Link>
         </div>

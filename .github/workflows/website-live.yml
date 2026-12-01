@@ -1,0 +1,60 @@
+name: Live official website binary installation
+on:
+  workflow_run:
+    workflows: ['Official website (independent of Mozhi releases)']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    name: Live installation (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Download, independently pin, then run actual native public installer
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,tempfile,time,urllib.request
+          metadata=json.loads(pathlib.Path('site/lib/install-release.json').read_text())
+          assert metadata['version']=='3.12.0'
+          item=metadata['installers'][os.environ['TARGET']]
+          # Allow an in-flight atomic Netlify deployment to finish, but never
+          # execute missing/stale/corrupt bytes or waive the pinned checksum.
+          with tempfile.TemporaryDirectory(prefix='mozhi-public-user-') as temp:
+              root=pathlib.Path(temp); installer=root/'mz-installer'
+              for attempt in range(12):
+                  try:
+                      with urllib.request.urlopen(item['url'],timeout=20) as response:
+                          assert response.geturl()==item['url']
+                          data=response.read(item['size']+1)
+                      assert len(data)==item['size'] and hashlib.sha256(data).hexdigest()==item['sha256']
+                      break
+                  except Exception:
+                      if attempt==11: raise
+                      time.sleep(10)
+              installer.write_bytes(data);installer.chmod(0o700)
+              env={**os.environ,'HOME':str(root),'PATH':str(root/'.local/bin')+':'+os.environ['PATH']}
+              for action in ['install','update','status']:
+                  subprocess.run([str(installer),action],env=env,check=True,timeout=150)
+              source=root/'hello.mz';source.write_text('echo("Official native installation verified")')
+              assert subprocess.check_output([str(root/'.local/bin/mz'),'run',str(source)],env=env).decode()=='Official native installation verified\n'
+              subprocess.run([str(installer),'uninstall'],env=env,check=True)
+              assert not (root/'.local/bin/mz').exists() and source.exists()
+          print('Official website download/install/program/update/status/uninstall passed on '+os.environ['TARGET'])
+          PY

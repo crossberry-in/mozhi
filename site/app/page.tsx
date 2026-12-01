@@ -48,7 +48,7 @@ export default function Home() {
               build something that’s yours.
             </p>
             <div className="hero-buttons">
-              <Link className="button button-green" href="/install/">
+              <Link className="button button-green" href="/install">
                 Install Mozhi
                 <ArrowRight size={17} />
               </Link>
@@ -396,9 +396,9 @@ export default function Home() {
               answer: (
                 <p>
                   Use npm 3.10.0 for the published full-language CLI (Node.js
-                  22+). Native 3.12.0 is in development; its scalar JIT and MZX
-                  package core are documented, but no public 3.12 package is
-                  available. The profiles support different features.{" "}
+                  22+). Native 3.12.0 is published as an experimental Linux
+                  binary release: scalar JIT and verified MZX package core, not
+                  full-language parity. The profiles support different features.{" "}
                   <Link href="/docs/#profiles">Compare the profiles.</Link>
                 </p>
               ),
@@ -452,7 +452,7 @@ export default function Home() {
             starts with a line of code.
           </h2>
           <div className="hero-buttons">
-            <Link className="button button-green" href="/install/">
+            <Link className="button button-green" href="/install">
               Write your first line
               <ArrowRight size={16} />
             </Link>

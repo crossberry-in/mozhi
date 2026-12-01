@@ -73,7 +73,7 @@ test("profile tabs show the correct copyable command", async ({
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
   await expect(page.locator(".install-command code")).toContainText("@3.10.0");
-  await page.getByRole("button", { name: /Native 3.12 dev/ }).click();
+  await page.getByRole("button", { name: /Native 3.12 native/ }).click();
   await expect(page.locator(".install-command code")).toContainText(
     "mz --version",
   );
@@ -158,25 +158,33 @@ test("all pages retain proprietary notices and use only local product links", as
   await expect(page).toHaveURL(/\/legal\//);
 });
 
-test("installer commands copy exact verified scripts and public endpoints match", async ({
+test("binary installation page, ELF downloads and verified clipboard commands", async ({
   page,
   context,
   request,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/install/");
-  const script = await request.get("/install.sh");
-  expect(script.status()).toBe(200);
-  expect(script.headers()["content-type"]).toContain("text/plain");
+  await page.goto("/install");
   const { createHash } = await import("node:crypto");
-  const hash = createHash("sha256")
-    .update(await script.body())
-    .digest("hex");
-  expect(await (await request.get("/install.sha256")).text()).toBe(
-    `${hash}  install.sh\n`,
-  );
+  const hashes: string[] = [];
+  for (const [target, machine] of [
+    ["linux-x86_64", 62],
+    ["linux-aarch64", 183],
+  ] as const) {
+    const response = await request.get(`/install/${target}.bin`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain(
+      "application/octet-stream",
+    );
+    const bytes = await response.body();
+    expect(bytes.subarray(0, 4).toString()).toBe("\x7fELF");
+    expect(bytes.readUInt16LE(18)).toBe(machine);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    hashes.push(hash);
+    await expect(page.locator("article")).toContainText(hash);
+  }
   for (const [title, action] of [
-    ["Install the verified interpreter", "install"],
+    ["Install the verified binary", "install"],
     ["Update the managed installation", "update"],
     ["Check a managed installation", "status"],
     ["Uninstall the managed installation", "uninstall"],
@@ -184,21 +192,19 @@ test("installer commands copy exact verified scripts and public endpoints match"
     const block = page.locator(".doc-code").filter({ hasText: title });
     await block.getByRole("button", { name: "Copy code", exact: true }).click();
     const command = await page.evaluate(() => navigator.clipboard.readText());
-    expect(command).toContain(hash);
-    expect(command).toContain("https://cbmz.netlify.app/install.sh");
-    expect(command).toContain("sha256sum -c -\n");
-    expect(command).toContain(`sh "$work/install.sh" ${action}\n`);
-    expect(command).not.toContain("\\n  set");
+    for (const hash of hashes) expect(command).toContain(hash);
+    expect(command).toContain('"$work/mz-installer" ' + action);
+    expect(command.indexOf("sha256sum -c -")).toBeLessThan(
+      command.indexOf("chmod 700"),
+    );
     const { spawnSync } = await import("node:child_process");
     expect(spawnSync("sh", ["-n"], { input: command }).status).toBe(0);
     if (action === "install") {
-      // Actually run the copied bootstrap with a substituted, corrupt download.
-      // The pinned checksum must stop it before any downloaded code executes.
       const { mkdtempSync, writeFileSync, existsSync, rmSync } =
         await import("node:fs");
       const { tmpdir } = await import("node:os");
       const { join } = await import("node:path");
-      const temp = mkdtempSync(join(tmpdir(), "mozhi-bootstrap-"));
+      const temp = mkdtempSync(join(tmpdir(), "mozhi-binary-bootstrap-"));
       try {
         writeFileSync(
           join(temp, "curl"),
@@ -230,5 +236,5 @@ exit 1
   }
   await page.goto("/");
   await page.getByRole("link", { name: "Install Mozhi", exact: true }).click();
-  await expect(page).toHaveURL(/\/install\//);
+  await expect(page).toHaveURL(/\/install\/?$/);
 });

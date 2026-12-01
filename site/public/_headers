@@ -6,13 +6,14 @@
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
 
-/install.sh
-  Content-Type: text/plain; charset=utf-8
-  Cache-Control: no-cache, no-transform
-  X-Content-Type-Options: nosniff
-/install.sha256
-  Content-Type: text/plain; charset=utf-8
-  Cache-Control: no-cache, no-transform
-  X-Content-Type-Options: nosniff
-/install/*
+/install
   Cache-Control: no-cache
+/install/*.bin
+  Content-Type: application/octet-stream
+  Content-Disposition: attachment; filename="mz-installer"
+  Cache-Control: no-cache, no-transform
+  X-Content-Type-Options: nosniff
+/install/*.tar.gz
+  Content-Type: application/gzip
+  Cache-Control: no-cache, no-transform
+  X-Content-Type-Options: nosniff
