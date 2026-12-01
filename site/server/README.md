@@ -40,10 +40,15 @@ schema and files permissions. NXMIRROR_API_KEY is still independently required;
 it must not be reused as the database token or password. Missing configuration
 responses identify only fixed role names, never values or database identifiers.
 
+Production requires a random upload key of at least 32 characters. Short test
+keys such as `mztest` are not accepted, and there is no hardcoded key or public
+frontend setting. `/api/health` is public readiness only; upload requests go to
+`POST /api/releases/upload` with the separate Bearer key.
+
 The database password and upload key must be different. No secret values belong
 in Git, command-line arguments, frontend bundles, test reports or chat. The SDK
-receives the database password only; the public agent API uses the separate
-Bearer key. No credential/API-base override is exposed through HTTP.
+receives only the configured database password or token for database
+authentication; the public agent API uses the separate Bearer key. No credential/API-base override is exposed through HTTP.
 
 ## Deployment
 
