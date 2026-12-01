@@ -9,7 +9,7 @@ const release = JSON.parse(
   readFileSync(resolve(root, "lib/install-release.json"), "utf8"),
 );
 const hash = (b) => createHash("sha256").update(b).digest("hex");
-if (release.version !== "3.12.0" || release.installerVersion !== "0.3.0")
+if (release.version !== "3.12.0" || release.installerVersion !== "0.3.1")
   throw new Error("Unexpected release identity");
 const expected = [];
 for (const [target, machine] of [
@@ -55,6 +55,15 @@ for (const [target, machine] of [
   expected.push(target + ".bin", name);
   console.log(`Verified native-CI-built release assets: ${target}`);
 }
+const checksumText = Object.entries(release.installers)
+  .map(([target, item]) => `${item.sha256}  ${target}.bin\n`)
+  .join("");
+if (
+  readFileSync(resolve(root, "public/install/SHA256SUMS"), "utf8") !==
+  checksumText
+)
+  throw new Error("Installer SHA256SUMS does not match release pins");
+expected.push("SHA256SUMS");
 const actual = readdirSync(resolve(root, "public/install")).sort();
 if (JSON.stringify(actual) !== JSON.stringify(expected.sort()))
   throw new Error(

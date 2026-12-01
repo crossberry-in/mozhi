@@ -4,17 +4,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
-const usage = `mz-installer 0.3.0 — Mozhi 3.12.0 experimental native installer
+const usage = `mz-installer 0.3.1 — Mozhi 3.12.0 experimental native installer
 Usage: mz-installer install
        mz-installer update
        mz-installer migrate
@@ -30,6 +33,8 @@ No sudo, shell-profile changes or replacement of unrelated mz commands.
 Update reinstalls this installer's approved 3.12.0 release, not arbitrary latest.
 `
 
+var installerContext = context.Background()
+
 func userConfig(target string) (config, error) {
 	home, e := os.UserHomeDir()
 	if e != nil || !filepath.IsAbs(home) || filepath.Clean(home) != home || home == "/" || strings.ContainsAny(home, "\x00\r\n") {
@@ -39,7 +44,7 @@ func userConfig(target string) (config, error) {
 	if e != nil {
 		return config{}, e
 	}
-	return config{Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Verify: verifyRuntime, Launcher: self}, nil
+	return config{Context: installerContext, Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Launcher: self}, nil
 }
 func execute(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
@@ -110,6 +115,9 @@ func execute(args []string) error {
 	}
 }
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	installerContext = ctx
 	if filepath.Base(os.Args[0]) == "mz" {
 		if e := dispatchRuntime(); e != nil {
 			fmt.Fprintln(os.Stderr, "mz:", e)

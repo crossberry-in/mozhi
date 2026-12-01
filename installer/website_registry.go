@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
-const installerVersion = "0.3.0"
+const installerVersion = "0.3.1"
 const languageVersion = "3.12.0"
 const officialRegistry = "https://cbmz.netlify.app/install/"
 const maxArchive = 8 << 20
@@ -73,7 +75,7 @@ func (c *config) download(v versionRecord) ([]byte, error) {
 		}
 		return nil
 	}
-	req, e := http.NewRequest(http.MethodGet, v.DownloadURL, nil)
+	req, e := http.NewRequestWithContext(c.operationContext(), http.MethodGet, v.DownloadURL, nil)
 	if e != nil {
 		return nil, errors.New("invalid artifact request")
 	}
@@ -90,9 +92,29 @@ func (c *config) download(v versionRecord) ([]byte, error) {
 	if resp.ContentLength > maxArchive {
 		return nil, errors.New("artifact exceeds size limit")
 	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, maxArchive+1))
+	// Spool bounded, untrusted bytes to a private temporary directory. No managed
+	// paths or executables are created until the pinned archive SHA256 matches.
+	temp, e := os.MkdirTemp("", "mozhi-download-*")
+	if e != nil {
+		return nil, e
+	}
+	defer os.RemoveAll(temp)
+	file, e := os.OpenFile(filepath.Join(temp, "release.tar.gz"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	defer file.Close()
+	n, e := io.Copy(file, io.LimitReader(resp.Body, maxArchive+1))
+	if e != nil || n != v.Size {
+		return nil, errors.New("artifact SHA256/size mismatch; nothing installed or executed")
+	}
+	if _, e = file.Seek(0, io.SeekStart); e != nil {
+		return nil, e
+	}
+	b, e := io.ReadAll(io.LimitReader(file, maxArchive+1))
 	if e != nil || int64(len(b)) != v.Size || sum(b) != v.SHA256 {
 		return nil, errors.New("artifact SHA256/size mismatch; nothing installed or executed")
 	}
+
 	return b, nil
 }

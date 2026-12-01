@@ -119,3 +119,16 @@ Receipts verify both dispatcher and runtime before execution. Original 0.2 nativ
 installations keep working and can be upgraded using the downloaded 0.3 installer.
 The default 3.11 NXC build remains unchanged in behavior. No compiler, language,
 3.12 payload archive or ABI modification is part of this compatibility update.
+
+## Installer transaction correction (0.3.1)
+
+Installer downloads plus matching `install/SHA256SUMS` are pinned and compared
+byte-for-byte with reproducible Go 1.24.3 native-gate builds. Runtime archives
+remain unchanged. Raw-runtime architecture/SHA/version/program checks take
+place in temporary storage before native ownership metadata or releases exist.
+A second check covers the installed candidate before either active link changes.
+Expected/actual version, stdout, stderr and execution failures are bounded and
+quoted on mismatch; verification is never bypassed. SIGINT/SIGTERM unwind normal
+cleanup; incomplete/interrupted stores are explicitly identified by status.
+Status now separates release version, CPU, binary path, integrity and runtime
+verification. A failed preflight does not modify legacy 3.10 files or links.

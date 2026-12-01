@@ -126,14 +126,40 @@ export default function Install() {
             archive SHA256 pins. It checks the complete archive before parsing
             it, then checks manifest member hashes and ELF architecture before
             running a version check and an actual program. A staged runtime is
-            activated only after verification; it is checked again through the
-            installed link.
+            first verified as a raw executable in a private temporary directory,
+            before any native store ownership metadata is created. The installed
+            candidate and its dispatcher are checked again before either active
+            symlink is changed.
           </p>
           <p>
             Trust this official HTTPS page before trusting its hashes. Checksums
             detect changed bytes, not a compromised publisher or device. There
             is no signature or sandbox certification claim. If a cached page and
             newer binary disagree, stop and refresh; never bypass verification.
+          </p>
+          <p>
+            <a href="/install/SHA256SUMS" download="SHA256SUMS">
+              Download installer SHA256SUMS
+            </a>{" "}
+            (for the two original architecture filenames).
+          </p>
+          <h3>Verification failures are never bypassed</h3>
+          <p>
+            The expected runtime version comes from the pinned release manifest.
+            The current runtime prints{" "}
+            <code>Mozhi 3.12.0 (experimental native)</code>. Standard Mozhi
+            version forms are parsed strictly; a different version, empty
+            output, invalid ELF or failed command is rejected. On failure, the
+            installer prints expected and actual versions, quoted stdout and
+            stderr, and the execution error, including loader or permission
+            errors.
+          </p>
+          <p>
+            Ordinary failures and cancellation remove incomplete temporary files
+            and release locks. Verification failures do not create an installed
+            release or change the legacy command. A pending recovery journal is
+            reported as interrupted, not installed; retry with the verified
+            installer rather than deleting old releases or disabling checks.
           </p>
           <h3>Runtime archive SHA256</h3>
           {Object.entries(release.targets).map(([target, item]) => (
@@ -161,7 +187,8 @@ export default function Install() {
           </p>
           <h3>Migrate an old website installation</h3>
           <p>
-            Installer 0.3.0 recognizes both the old website and native layouts.
+            Installer {release.installerVersion} recognizes both the old website
+            and native layouts.
             <code>install</code> and <code>update</code> safely migrate a
             verified old website installation; <code>migrate</code> makes that
             intent explicit and is a no-op once the native installation is
@@ -182,18 +209,21 @@ export default function Install() {
           />
           <p>
             The new release is staged and execution-verified before one atomic
-            symlink replacement switches <code>~/.local/bin/mz</code>.
-            Verification failure restores the exact previous link; neither an
-            unrelated symlink nor the old binary is removed. Legacy installer
-            directory locks and the new recovery journal protect the transition.
+            symlink replacement switches <code>~/.local/bin/mz</code>. Both
+            verification passes leave the old active link unchanged on failure;
+            neither an unrelated symlink nor the old binary is removed. Legacy
+            installer directory locks and the new recovery journal protect the
+            transition.
           </p>
           <h3>Check the installed format</h3>
           <p>
-            Status reports installation type, version, architecture, binary
-            path, ownership, integrity verification and approved update
-            availability. Legacy status verifies SHA256 without executing the
-            old program. Original native installer layouts are recognized and
-            can be upgraded.
+            Status reports installation state, release version, architecture,
+            binary location, ownership, integrity, runtime verification and
+            approved update availability separately. An empty releases directory
+            or ownership marker alone is never reported as an installed runtime.
+            Legacy status verifies SHA256 without executing the old program.
+            Original native installer layouts are recognized and can be
+            upgraded.
           </p>
           <CodeBlock
             title="Convenient updates after migration"

@@ -287,39 +287,72 @@ func (c *config) restoreLegacy(l *legacyState) error {
 	}
 	return c.replaceBin(c.linkTarget(), l.Link)
 }
+func (c *config) statusFields(state, kind, version, binary, owner, integrity, runtimeStatus, update string) {
+	fmt.Printf("Installation state: %s\nInstallation type: %s\nRelease version: %s\nVersion: %s\nArchitecture: %s\nBinary location: %s\nBinary path: %s\nOwnership: %s\nIntegrity status: %s\nIntegrity verification: %s\nRuntime verification status: %s\nUpdate availability: %s\n", state, kind, version, version, c.Target, binary, binary, owner, integrity, integrity, runtimeStatus, update)
+}
 func (c *config) reportStatus() error {
 	owned, legacy, e := c.priorBin()
 	if e != nil {
-		fmt.Printf("Installation type: Unrecognized or damaged\nVersion: Unknown\nArchitecture: %s\nBinary path: %s\nOwnership: Not verified\nIntegrity verification: FAILED\nUpdate availability: Blocked until ownership/integrity is resolved\n", c.Target, c.bin())
+		c.statusFields("Damaged or unrelated", "Unrecognized or damaged", "Unknown", c.bin(), "Not verified", "FAILED", "Not run (integrity/ownership not verified)", "Blocked")
 		return e
 	}
+	if _, e = os.Lstat(filepath.Join(c.Root, ".transaction.json")); !os.IsNotExist(e) {
+		c.statusFields("Interrupted transaction", "Recovery required", languageVersion, c.bin(), "Not confirmed", "Not confirmed", "Not run (pending transaction)", "Retry install to recover without deleting user data")
+		return errors.New("interrupted transaction; retry install to recover")
+	}
 	if legacy != nil {
-		fmt.Printf("Installation type: Legacy website installer v1\nVersion: 3.10.0\nArchitecture: %s\nBinary path: %s\nOwnership: %s (verified)\nIntegrity verification: SHA256 verified (not executed)\nUpdate availability: %s experimental native via migration (different language profile)\n", c.Target, filepath.Join(c.legacyRoot(), legacy.Current, "mz"), legacyOwner, languageVersion)
+		c.statusFields("Legacy active; native not installed", "Legacy website installer v1", "3.10.0", filepath.Join(c.legacyRoot(), legacy.Current, "mz"), legacyOwner+" (verified)", "SHA256 verified", "Not executed (legacy status is integrity-only)", languageVersion+" experimental native via migration (different language profile)")
 		return nil
 	}
 	if !owned {
-		fmt.Printf("Installation type: None active\nVersion: Not installed\nArchitecture: %s\nBinary path: %s\nOwnership: None\nIntegrity verification: Not applicable\nUpdate availability: %s available for installation\n", c.Target, c.bin(), languageVersion)
-		return nil
-	}
-	if e = c.doctor(); e != nil {
-		return e
-	}
-	g, err := c.current()
-	if err != nil {
+		state := "Not installed"
+		kind := "None active"
+		var err error
+		if _, e = os.Lstat(c.Root); !os.IsNotExist(e) {
+			state = "Incomplete; no active native installation"
+			kind = "Inactive store metadata"
+			err = errors.New("no active native installation; retry install (legacy files are preserved)")
+		}
+		c.statusFields(state, kind, "Not installed", c.bin(), "No active release", "Not applicable", "Not run (no active binary)", languageVersion+" available for installation")
 		return err
 	}
-	r, err := c.receipt(g)
-	if err != nil {
+	fail := func(integrity string, err error) error {
+		c.statusFields("Verification failed", "Native binary installer", languageVersion, c.bin(), "Not fully verified", integrity, "Not run (integrity/ownership not verified)", "Blocked")
 		return err
+	}
+	if e = inspectDirs(c.Root); e != nil {
+		return fail("FAILED", e)
+	}
+	marker, e := checkedFile(filepath.Join(c.Root, ".owner"), 128)
+	if e != nil || string(marker) != "admin/mz-installer schema 1\n" {
+		return fail("FAILED", errors.New("native ownership marker verification failed"))
+	}
+	g, e := c.current()
+	if e != nil || g == "" {
+		return fail("FAILED", errors.New("no valid current release"))
+	}
+	r, e := c.receipt(g)
+	if e != nil {
+		return fail("FAILED", e)
 	}
 	layout := "original layout"
-	availability := "Installer layout upgrade to " + installerVersion + " available; native runtime remains " + languageVersion
+	availability := "Installer layout upgrade to " + installerVersion + " available; runtime remains " + languageVersion
 	if r.Files["bin/mz-runtime"] != "" {
 		layout = "compiled dispatcher"
-		availability = "None newer approved; already-current updates are idempotent"
+		availability = "Installer " + installerVersion + " available; runtime remains " + languageVersion
+		if len(c.Launcher) > 0 && r.Files["bin/mz"] == sum(c.Launcher) {
+			availability = "None newer approved; already-current updates are idempotent"
+		}
 	}
-	fmt.Printf("Installation type: Native binary installer (%s)\nVersion: %s\nArchitecture: %s\nBinary path: %s\nOwnership: admin/mz-installer schema 1 (verified)\nIntegrity verification: SHA256 and execution verified\nUpdate availability: %s\n", layout, languageVersion, c.Target, c.bin(), availability)
-	return nil
+	runtimeStatus := "Passed (version and program)"
+	e = c.verify(c.bin(), languageVersion)
+	state := "Installed and verified"
+	if e != nil {
+		state = "Runtime verification failed"
+		runtimeStatus = "FAILED: " + e.Error()
+	}
+	c.statusFields(state, "Native binary installer ("+layout+")", r.Version, c.bin(), "admin/mz-installer schema 1 (verified)", "SHA256 verified", runtimeStatus, availability)
+	return e
 }
 func readSelf() ([]byte, error) {
 	f, e := os.Open("/proc/self/exe")

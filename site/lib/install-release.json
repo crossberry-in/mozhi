@@ -14,7 +14,7 @@
       "sha256": "332faa181331d452f9eefbf7f94ab0b0e7d8f0354733512cc2eb0244189e59aa"
     }
   },
-  "installerVersion": "0.3.0",
+  "installerVersion": "0.3.1",
   "profile": "Experimental native scalar/package-core",
   "source": "157fe98",
   "validationRun": "46578808452",
@@ -25,16 +25,15 @@
     "linux-x86_64": {
       "path": "/install/linux-x86_64.bin",
       "url": "https://cbmz.netlify.app/install/linux-x86_64.bin",
-      "size": 6410388,
-      "sha256": "73a48bc307110521402fa00ed57cee82a929b7891ef2ce19f5b8975b6b7c97cf"
+      "size": 6447252,
+      "sha256": "6cb44427e866b90b46d978378f95e78151d7e2756f90d9a5acc93be79677abbf"
     },
     "linux-aarch64": {
       "path": "/install/linux-aarch64.bin",
       "url": "https://cbmz.netlify.app/install/linux-aarch64.bin",
       "size": 6029460,
-      "sha256": "9c3f64fd452ade57f35dc0d72a7f3716da1758c87d3ffece1915f7ddf009a410"
+      "sha256": "11aba8557cc96e51ec452bb8962255d56bd9c23da79431b57ee3936af121081f"
     }
   },
-  "installerSource": "cfae277",
-  "installerValidationRun": "46582299398"
+  "installerSource": "installer/ (reproducible Go 1.24.3, buildvcs=false)"
 }

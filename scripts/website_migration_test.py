@@ -33,9 +33,11 @@ def main():
         before=run([installer,'status'],env);assert 'Legacy website installer v1' in before and '3.10.0' in before and 'SHA256 verified' in before
         run([installer,action],env)
         status=run([installer,'status'],env)
-        for field in ['Installation type: Native','Version: 3.12.0','Architecture:','Binary path:','Ownership:','Integrity verification:','Update availability:']:assert field in status
+        for field in ['Installation state: Installed and verified','Release version: 3.12.0','Binary location:','Integrity status:','Runtime verification status: Passed','Installation type: Native','Version: 3.12.0','Architecture:','Binary path:','Ownership:','Integrity verification:','Update availability:']:assert field in status
         assert digest(binary.read_bytes())==sha and (generation/'receipt').read_bytes()==receipt
         assert str(link.readlink())!=original_link
+        actual=run([link,'--version'],env).strip();assert actual=='Mozhi 3.12.0 (experimental native)'
+        print('Observed native runtime version on '+platform.machine()+': '+actual)
         hello=home/'hello.mz';hello.write_text('echo("migration native verified")')
         assert run([link,'run',hello],env).strip()=='migration native verified'
         native=home/'.local/share/mozhi-native';current=(native/'current').readlink()

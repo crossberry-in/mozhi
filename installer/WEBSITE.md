@@ -1,4 +1,4 @@
-# Compiled website installer 0.3.0 — native Mozhi 3.12.0
+# Compiled website installer 0.3.1 — native Mozhi 3.12.0
 
 The official user installation entry is https://cbmz.netlify.app/install.
 Only compiled Linux x86_64 and ARM64 installers are served there. This source
@@ -15,7 +15,7 @@ Build requirements: Go 1.24.3; standard library only. User downloads need no Go,
 Node, Python, shell script or source checkout. Build with:
 
 ```
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags website -trimpath -ldflags='-s -w -buildid=' -o mz-installer .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags website -buildvcs=false -trimpath -ldflags='-s -w -buildid=' -o mz-installer .
 ```
 
 `GOARCH=arm64` makes the other executable, but does not count as native testing.
@@ -80,3 +80,45 @@ automatically deleted. Unknown old versions, modified receipts/content, unsafe
 permissions/paths and foreign links fail closed. Same-UID hostile races and
 exhaustive power-loss certification remain outside the guarantee. Interrupted
 pre-journal legacy locks require manual inspection, never blind removal.
+
+## 0.3.1 transaction and version verification correction
+
+The whole archive is downloaded to a private bounded temporary file and pinned
+SHA256 is checked before parsing/execution. The selected executable's member
+SHA256 and ELF machine are verified, then the **raw runtime** runs `--version`
+and the real smoke program in temporary storage. Executable preflight uses a
+private sibling on the destination filesystem, not a potentially noexec `/tmp`. Only successful preflight may
+create a native-store lock, ownership marker or versioned release directory.
+
+The candidate receives its exact runtime/dispatcher hashes and a recovery journal.
+The installed candidate is receipt-checked and execution-verified **before** the
+active `current` or user-bin symlinks change. Version/program failures remove the
+candidate and new empty ownership metadata, release locks and leave the active
+native/legacy links unchanged. A retained flock inode is coordination, not an
+installed runtime; unlinking live flock inodes is unsafe. Legacy binary, receipt,
+license, directories and PATH blocks are never removed. Interrupted journaled
+candidates are removed only after content verification on recovery. Tampered or
+foreign content blocks cleanup rather than deleting user data.
+
+Version comparison is against the resolved pinned manifest version. Supported
+anchored product forms include `Mozhi 3.12.0 (experimental native)`, `Mozhi
+v3.12.0`, and `Mozhi version 3.12.0` (also stderr-only version commands). Successful
+exit is required; arbitrary substring matching, missing versions and different
+versions are rejected. Diagnostics show expected/actual, bounded quoted stdout
+and stderr and the execution error. No checks are bypassed. SIGINT/SIGTERM cancel
+network/runtime commands and unwind ordinary cleanup; SIGKILL/power loss cannot
+run deferred cleanup, so journals and explicit incomplete/interrupted status are
+used instead of claiming an installed runtime.
+
+`status` separates installation state, release version, architecture, binary
+location, SHA256 integrity and runtime verification. An empty native store is
+reported as incomplete/no active installation, never installed. Legacy status
+remains integrity-only (no old-runtime execution).
+
+Native gates rebuild reproducibly with Go 1.24.3 / `-buildvcs=false`, compare the
+builds byte-for-byte with the download binaries, and validate SHA256SUMS. Both
+real hardware targets run correct/wrong/empty/nonzero version, invalid ELF,
+wrong-architecture, archive SHA mismatch, cancellation, preactivation ordering,
+interrupted-candidate recovery and retained-legacy migration tests. Compiled CLI
+test doubles only exercise verifier failure paths; unchanged real Mozhi archives
+and the exact published dispatchers exercise runtime/installer integration.

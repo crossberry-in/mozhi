@@ -38,11 +38,21 @@ test("website distributes only pinned compiled installers for both supported CPU
     assert.ok(html.includes(item.path));
   }
   assert.deepEqual(readdirSync(join(root, "public/install")).sort(), [
+    "SHA256SUMS",
     "linux-aarch64.bin",
     "linux-x86_64.bin",
     "mozhi-3.12.0-linux-aarch64.tar.gz",
     "mozhi-3.12.0-linux-x86_64.tar.gz",
   ]);
+  const expectedSums = Object.entries(release.installers)
+    .map(([target, item]) => `${item.sha256}  ${target}.bin\n`)
+    .join("");
+  for (const directory of ["public", "out"]) {
+    assert.equal(
+      readFileSync(join(root, directory, "install/SHA256SUMS"), "utf8"),
+      expectedSums,
+    );
+  }
   for (const [target, item] of Object.entries(release.targets)) {
     const name = `mozhi-3.12.0-${target}.tar.gz`;
     assert.equal(item.url, `https://cbmz.netlify.app/install/${name}`);
