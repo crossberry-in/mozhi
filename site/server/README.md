@@ -33,6 +33,13 @@ NODE_ENV=production
 MAX_UPLOAD_SIZE=16777216
 ```
 
+The user's official SDK example is also supported: `NXDB_ID` plus `NXDB_TOKEN`
+can replace the database-ID/password pair. If both forms are present the explicit
+NXMIRROR database password form takes precedence. Database tokens need SQL,
+schema and files permissions. NXMIRROR_API_KEY is still independently required;
+it must not be reused as the database token or password. Missing configuration
+responses identify only fixed role names, never values or database identifiers.
+
 The database password and upload key must be different. No secret values belong
 in Git, command-line arguments, frontend bundles, test reports or chat. The SDK
 receives the database password only; the public agent API uses the separate

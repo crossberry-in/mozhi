@@ -35,28 +35,36 @@ export function validateELF(b, arch) {
   )
     fail(422, "invalid_elf_architecture");
 }
+function configured(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function missingConfiguration(env) {
+  return [
+    !configured(env.NXMIRROR_APP_DB_ID) && !configured(env.NXDB_ID)
+      ? "database_identity"
+      : null,
+    !configured(env.NXMIRROR_APP_DB_PASSWORD) && !configured(env.NXDB_TOKEN)
+      ? "database_authentication"
+      : null,
+    !configured(env.NXMIRROR_API_KEY) ? "upload_authentication" : null,
+  ].filter(Boolean);
+}
 export function configuration(env = process.env) {
-  const required = [
-    "NXMIRROR_APP_DB_ID",
-    "NXMIRROR_APP_DB_PASSWORD",
-    "NXMIRROR_API_KEY",
-  ];
-  if (required.some((k) => typeof env[k] !== "string" || !env[k].trim()))
-    fail(503, "backend_not_configured");
-  if (
-    env.NXMIRROR_API_KEY.length < 32 ||
-    env.NXMIRROR_API_KEY === env.NXMIRROR_APP_DB_PASSWORD
-  )
+  if (missingConfiguration(env).length) fail(503, "backend_not_configured");
+  const databaseId = configured(env.NXMIRROR_APP_DB_ID)
+    ? env.NXMIRROR_APP_DB_ID
+    : env.NXDB_ID;
+  const password = configured(env.NXMIRROR_APP_DB_PASSWORD)
+    ? env.NXMIRROR_APP_DB_PASSWORD
+    : undefined;
+  const token = password ? undefined : env.NXDB_TOKEN;
+  const key = env.NXMIRROR_API_KEY;
+  if (key.length < 32 || key === password || key === token)
     fail(503, "invalid_backend_credentials");
   const max = Number(env.MAX_UPLOAD_SIZE ?? 16777216);
   if (!Number.isSafeInteger(max) || max < 64 || max > 16777216)
     fail(503, "invalid_upload_configuration");
-  return {
-    databaseId: env.NXMIRROR_APP_DB_ID,
-    password: env.NXMIRROR_APP_DB_PASSWORD,
-    key: env.NXMIRROR_API_KEY,
-    max,
-  };
+  return { databaseId, password, token, key, max };
 }
 const headers = {
   "Content-Type": "application/json; charset=utf-8",
@@ -142,7 +150,7 @@ export function createService({
       connection = (async () => {
         const db = await connect({
           databaseId: cfg.databaseId,
-          password: cfg.password,
+          ...(cfg.password ? { password: cfg.password } : { token: cfg.token }),
           timeoutMs: 10000,
           retries: 1,
         });
@@ -626,7 +634,13 @@ export function createService({
         code,
       });
       return json(
-        { error: code, request_id: requestId },
+        {
+          error: code,
+          request_id: requestId,
+          ...(code === "backend_not_configured"
+            ? { missing_configuration: missingConfiguration(env) }
+            : {}),
+        },
         status,
         status === 401 ? { "WWW-Authenticate": "Bearer" } : {},
       );

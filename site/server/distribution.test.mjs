@@ -26,7 +26,7 @@ function elf(arch, size = 128) {
 }
 // HTTP CONTRACT FIXTURE, not a fake SDK or a live NxDB service. All calls below
 // execute the actual installed nxmirror-db package against real SQLite SQL.
-async function fixture(t) {
+async function fixture(t, credentials = env) {
   const sql = new DatabaseSync(":memory:");
   const objects = new Map();
   let unavailable = false;
@@ -37,10 +37,17 @@ async function fixture(t) {
         res.end("{}");
         return;
       }
-      assert.equal(
-        req.headers["x-nxdb-password"],
-        env.NXMIRROR_APP_DB_PASSWORD,
-      );
+      if (credentials.NXDB_TOKEN) {
+        assert.equal(
+          req.headers.authorization,
+          "Bearer " + credentials.NXDB_TOKEN,
+        );
+        assert.equal(req.headers["x-nxdb-password"], undefined);
+      } else
+        assert.equal(
+          req.headers["x-nxdb-password"],
+          credentials.NXMIRROR_APP_DB_PASSWORD,
+        );
       const path = new URL(req.url, "http://fixture").pathname;
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -108,7 +115,7 @@ async function fixture(t) {
   const base = `http://127.0.0.1:${server.address().port}/api`;
   const logs = [];
   const service = createService({
-    env,
+    env: credentials,
     connect: (opts) => NxDB.connect({ ...opts, apiBase: base, retries: 0 }),
     logger: (e) => logs.push(e),
   });
@@ -294,4 +301,37 @@ test("16 MiB upload is private until explicit publish and concurrent publish has
   const response = await f.request("/4.0.0/linux-x86_64.bin");
   assert.equal(response.headers.get("content-length"), "16777216");
   assert.equal(sha(Buffer.from(await response.arrayBuffer())), sha(bytes));
+});
+
+test("official NXDB_ID/NXDB_TOKEN form uses actual SDK token headers and separate upload authentication", async (t) => {
+  const tokenEnv = {
+    NXDB_ID: env.NXMIRROR_APP_DB_ID,
+    NXDB_TOKEN: "fixture-scoped-database-token-not-a-real-secret",
+    NXMIRROR_API_KEY: env.NXMIRROR_API_KEY,
+  };
+  const f = await fixture(t, tokenEnv);
+  const response = await f.request("/api/health");
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.ok(!text.includes(tokenEnv.NXDB_TOKEN));
+  assert.ok(!text.includes(tokenEnv.NXDB_ID));
+  assert.throws(() =>
+    configuration({ ...tokenEnv, NXMIRROR_API_KEY: tokenEnv.NXDB_TOKEN }),
+  );
+});
+test("readiness exposes only missing roles, never environment names or values", async () => {
+  const service = createService({
+    env: { NXMIRROR_API_KEY: env.NXMIRROR_API_KEY },
+    logger: () => {},
+  });
+  const r = await service.handle(
+    new Request("https://example.test/api/health"),
+  );
+  assert.equal(r.status, 503);
+  const result = await r.json();
+  assert.deepEqual(result.missing_configuration, [
+    "database_identity",
+    "database_authentication",
+  ]);
+  assert.ok(!JSON.stringify(result).includes(env.NXMIRROR_API_KEY));
 });

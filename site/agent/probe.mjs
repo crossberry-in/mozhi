@@ -7,7 +7,7 @@ if (
 )
   throw Error("Expected official site or its Netlify preview");
 let ready = false;
-let last = { status: 0, error: "no_response" };
+let last = { status: 0, error: "no_response", missing: [] };
 for (let attempt = 0; attempt < 10; attempt++) {
   try {
     const response = await fetch(new URL("/api/health", origin), {
@@ -23,6 +23,15 @@ for (let attempt = 0; attempt < 10; attempt++) {
     }
     last = {
       status: response.status,
+      missing: Array.isArray(health.missing_configuration)
+        ? health.missing_configuration.filter((role) =>
+            [
+              "database_identity",
+              "database_authentication",
+              "upload_authentication",
+            ].includes(role),
+          )
+        : [],
       error:
         typeof health.error === "string" && /^[a-z_]{1,80}$/.test(health.error)
           ? health.error
@@ -62,7 +71,7 @@ for (let attempt = 0; attempt < 10; attempt++) {
 }
 if (!ready)
   console.log(
-    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}. No release was published.`,
+    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}; missing roles: ${last.missing.join(",") || "none"}. No release was published.`,
   );
 assert.ok(
   ready,
