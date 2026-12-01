@@ -1,0 +1,78 @@
+// Public deployment checks only. No API key, release writes or secret output.
+import assert from "node:assert/strict";
+const origin = new URL(process.argv[2] ?? "https://cbmz.netlify.app");
+if (
+  origin.protocol !== "https:" ||
+  !/^((deploy-preview-\d+--)?)cbmz\.netlify\.app$/.test(origin.hostname)
+)
+  throw Error("Expected official site or its Netlify preview");
+let ready = false;
+for (let attempt = 0; attempt < 10; attempt++) {
+  try {
+    const response = await fetch(new URL("/api/health", origin), {
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await response.text();
+    let health;
+    try {
+      health = JSON.parse(text);
+    } catch {
+      health = { error: "non_json_response" };
+    }
+    console.log(
+      JSON.stringify({
+        check: "health",
+        attempt: attempt + 1,
+        status: response.status,
+        error: health.error ?? null,
+        nxdb: health.nxdb ?? null,
+        sdk: health.sdk?.version ?? null,
+      }),
+    );
+    if (
+      response.ok &&
+      health.status === "ok" &&
+      health.nxdb === "connected" &&
+      health.sdk?.package === "nxmirror-db" &&
+      health.sdk?.version === "1.1.1"
+    ) {
+      ready = true;
+      break;
+    }
+  } catch {
+    console.log(
+      JSON.stringify({
+        check: "health",
+        attempt: attempt + 1,
+        error: "network_or_timeout",
+      }),
+    );
+  }
+  if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, 6000));
+}
+assert.ok(
+  ready,
+  "Live NxDB health/authentication/schema check did not pass. Do not claim production integration.",
+);
+const unauthorized = await fetch(new URL("/api/releases/upload", origin), {
+  method: "POST",
+  redirect: "error",
+  headers: { "Content-Type": "application/json" },
+  body: "{}",
+});
+assert.equal(unauthorized.status, 401);
+const releases = await fetch(new URL("/api/releases", origin), {
+  redirect: "error",
+});
+assert.equal(releases.status, 200);
+const catalog = await releases.json();
+assert.ok(Array.isArray(catalog.releases));
+const installer = await fetch(new URL("/install.sh", origin), {
+  redirect: "error",
+});
+assert.equal(installer.status, 200);
+assert.ok((await installer.text()).startsWith("#!/bin/sh"));
+console.log(
+  "Live SDK authentication/schema, public catalog, unauthorized-write rejection and single installer delivery passed. Authorized binary upload/publish/rollback is a separate manual gate.",
+);
