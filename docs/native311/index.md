@@ -1,5 +1,9 @@
 # Mozhi 3.11.0 — Offline help index
 
+> In a 3.12 development binary, this is the inherited 3.11 scalar manual.
+> `mz help universal` documents 3.12 package additions; the 3.11 version and
+> release statements below are historical, not a 3.12 release claim.
+
 Status: experimental native profile; unsupported features are explicitly labeled.
 
 Mozhi 3.11.0 native implementation is experimental and NOT full-language ready.

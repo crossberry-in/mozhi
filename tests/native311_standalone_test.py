@@ -86,7 +86,7 @@ class StandaloneTests(unittest.TestCase):
         cli = self.root / 'mz'
         shutil.copy2(BIN, cli)
         self.invoke(shutil.which('strip'), '--strip-all', cli)
-        self.assertIn(b'3.11.0', self.invoke(cli, '--version').stdout)
+        self.assertIn(os.environ.get('MOZHI_EXPECT_VERSION', '3.11.0').encode(), self.invoke(cli, '--version').stdout)
         self.assertIn(b'Usage:', self.invoke(cli, '--help').stdout)
         out = self.root / 'from-stripped-cli'
         self.invoke(cli, 'build', self.source, '--standalone', '-o', out)

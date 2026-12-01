@@ -25,7 +25,7 @@ fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
 fn load(path: &Path) -> Result<Module, String> {
     let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
     if path.extension().is_some_and(|x| x == "mzx") || b.starts_with(b"MZX\0") {
-        mozhi_mzx::decode(&b)
+        mozhi_mzx::decode_program(&b)
     } else {
         let s = std::str::from_utf8(&b).map_err(|_| "SRC001: invalid UTF-8 source")?;
         mozhi_frontend::compile(s)
@@ -103,10 +103,13 @@ Usage: mz [--json] <command> <file> [options]\n\
   check <file.mz>    compile and verify, without executing\n\
   verify <file.mzx>  validate the MZX format and MIR, without executing\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
+  build [file] --format mzx --mode portable [-o app.mzx]  package 2.0, scalar MIR only\n\
+  build [file] --format bin --mode native [-o app]  host Linux standalone\n\
+  mz app.mzx        execute legacy MIR or package 2.0 (no foreign adapters yet)\n\
   --version | --help\n\
 Standalone means embedded lazy JIT, NOT AOT. See mz help standalone for startup/stripping. --native/AOT is not implemented.\n\
 Stdin is source-only, max 1 MiB; build - requires -o. Stdin does not enable shell or HTTP access.\n\
-Offline documentation: mz help [topic]; try stdin, language, compiler, runtime, jit, mzx, build, run, install, examples.",
+Offline documentation: mz help [topic]; try universal, stdin, language, compiler, runtime, jit, mzx, build, run, install, examples.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -118,7 +121,7 @@ fn cli(args: &[String]) -> Result<(), String> {
     // `mz -` is a source-stream execution shorthand, not a filename. Keep
     // argument parsing and all runtime limits shared with the normal run path.
     let stdin_args;
-    let args = if args[0] == "-" {
+    let args = if args[0] == "-" || (!args[0].starts_with('-') && Path::new(&args[0]).extension().is_some_and(|e| e == "mzx")) {
         stdin_args = std::iter::once("run".to_string())
             .chain(args.iter().cloned())
             .collect::<Vec<_>>();
@@ -178,10 +181,21 @@ fn cli(args: &[String]) -> Result<(), String> {
     let mut limits = Limits::default();
     let mut p = if explicit.is_some() { 2 } else { 1 };
     let mut output_flag = false;
+    let mut format: Option<String> = None;
+    let mut mode: Option<String> = None;
+    let mut target: Option<String> = None;
     while p < args.len() {
         match args[p].as_str() {
             "-O0" if matches!(command.as_str(), "build" | "run" | "check") => optimize = false,
             "-O1" if matches!(command.as_str(), "build" | "run" | "check") => optimize = true,
+            "--format" | "--mode" | "--target" if command == "build" => {
+                let flag = args[p].as_str();
+                p += 1;
+                let value = args.get(p).ok_or_else(|| format!("CLI003: {flag} requires a value"))?;
+                let slot = match flag { "--format" => &mut format, "--mode" => &mut mode, _ => &mut target };
+                if slot.is_some() { return Err(format!("CLI003: duplicate {flag}")); }
+                *slot = Some(value.clone());
+            }
             "-o" if command == "build" => {
                 p += 1;
                 if output_flag {
@@ -217,6 +231,28 @@ fn cli(args: &[String]) -> Result<(), String> {
         }
         p += 1;
     }
+    let package_output = format.as_deref() == Some("mzx");
+    if format.is_none() && (mode.is_some() || target.is_some()) {
+        return Err("CLI003: --mode/--target require explicit --format".into());
+    }
+    if let Some(kind) = format.as_deref() {
+        if standalone { return Err("CLI003: do not combine standalone project/flag mode with --format; use an explicit input or a mzx project mode".into()); }
+        match kind {
+            "mzx" => {
+                if mode.as_deref().unwrap_or("portable") != "portable" || target.is_some() {
+                    return Err("CLI003: phase 1 packages support --mode portable (Mozhi MIR only), without --target; native/both/WASM adapters not implemented".into());
+                }
+            }
+            "bin" => {
+                if mode.as_deref().unwrap_or("native") != "native" || target.is_some() {
+                    return Err("CLI003: phase 1 bin output supports host Linux only, --mode native, without --target".into());
+                }
+                standalone = true;
+            }
+            "all" => return Err("CLI003: --format all/multi-target builds are not implemented; build mzx and host bin separately".into()),
+            _ => return Err("CLI003: --format must be mzx or bin; all is not implemented yet".into()),
+        }
+    }
     // Validate all options before blocking for input. No implicit filename or
     // project output is appropriate for a source stream with no source path.
     if from_stdin && command == "build" && out.is_none() {
@@ -226,8 +262,24 @@ fn cli(args: &[String]) -> Result<(), String> {
         return Err("CLI003: '-' is a source stream, not a build output path".into());
     }
     if command == "verify" || command == "inspect" {
+        // Inspection is non-executing. Standalone images can be larger than MIR;
+        // keep an independent bounded reader and validate their embedded payload.
+        let mut probe = [0u8; 4];
+        let n = File::open(path).and_then(|mut f| f.read(&mut probe))
+            .map_err(|e| format!("CLI001: {e}"))?;
+        if n == 4 && &probe == b"\x7fELF" {
+            let image = read_bounded(path, 160 << 20)?;
+            let m = standalone::decode_image(&image)?;
+            println!("verified standalone ELF; embedded MIR 1.0; runtime ABI {}; functions {}; bytes {}; integrity CRC32 only, not signed; dependencies not certified", mozhi_mzx::RUNTIME_ABI, m.functions.len(), image.len());
+            return Ok(());
+        }
         let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
-        let m = mozhi_mzx::decode(&b)?;
+        let packaged = b.get(..6) == Some(&b"MZX\0\x02\0"[..]);
+        let m = if packaged {
+            let package = mozhi_mzx::package::decode(&b)?;
+            println!("MZX package 2.0; name {}; profile {}; minimum runtime {}; artifact MIR 1.0; integrity SHA256; unsigned", package.manifest.name, package.manifest.profile, package.manifest.minimum_runtime);
+            package.module
+        } else { mozhi_mzx::decode(&b)? };
         if command == "verify" {
             println!(
                 "verified: MZX {}.{} runtime ABI {}",
@@ -279,7 +331,11 @@ fn cli(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "build" => {
-            let data = mozhi_mzx::encode(&m)?;
+            let data = if package_output {
+                // A bounded canonical name, not a filesystem path in the package.
+                let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| *s != "-").unwrap_or("app");
+                mozhi_mzx::package::encode(&m, name)?
+            } else { mozhi_mzx::encode(&m)? };
             let output_path = out
                 .unwrap_or_else(|| path.with_extension(if standalone { "native" } else { "mzx" }));
             let bytes = if standalone {

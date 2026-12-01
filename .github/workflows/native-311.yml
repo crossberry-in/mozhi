@@ -35,6 +35,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+      - name: Select actual native development version (not a publication version)
+        run: |
+          python3 - <<'PYCODE' >> "$GITHUB_ENV"
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path('compiler/main/Cargo.toml').read_text())['package']['version']
+          print('MOZHI_EXPECT_VERSION=' + version)
+          PYCODE
       - name: Native build and unit tests, no third-party crate downloads
         run: |
           python3 -u scripts/native311_ci.py --log target/native311-unit.log cargo test --locked --offline --workspace --all-targets
@@ -56,13 +64,18 @@ jobs:
           command -v strip
           command -v objcopy
           python3 -B tests/native311_standalone_test.py
-          python3 -B tests/native311_package_test.py
+          if [ "$MOZHI_EXPECT_VERSION" = "3.11.0" ]; then
+            python3 -B tests/native311_package_test.py
+          else
+            echo 'Skipping 3.11-only package staging; newer development binaries must not be labeled 3.11.'
+          fi
           python3 -B tests/native311_trace.py --binary target/release/mz
       - name: Verified baseline (not a cross-machine performance gate)
         run: |
           python3 -B benchmarks/native311.py --output target/native311-benchmark.json
           python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 1000
       - name: Stage native npm tarball and Node-free Debian package (no publication)
+        if: env.MOZHI_EXPECT_VERSION == '3.11.0'
         shell: bash
         run: |
           case "$(uname -m)" in
@@ -77,7 +90,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: mozhi-3.11.0-${{ matrix.os }}
+          name: mozhi-native-conformance-${{ matrix.os }}
           path: |
             target/native311-npm/*.tgz
             target/native311-npm/*.deb

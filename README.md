@@ -1,5 +1,13 @@
 # Mozhi Programming Language
 
+> **3.12.0 development update:** the [Universal Build System phase 1](docs/native312/universal.md)
+> adds an opt-in integrity-checked MZX package envelope and `mz app.mzx` execution.
+> Native development crates now report 3.12.0. Earlier versioned sections below
+> remain historical/compatibility documentation. This is not a completed universal
+> release: foreign adapters, WASM, embedded Python and new OS targets are pending.
+> See [design](docs/UNIVERSAL_312_DESIGN.md), [format](docs/UNIVERSAL_312_FORMAT.md)
+> and [test/status report](docs/UNIVERSAL_312_REPORT.md). No 3.12 package is published.
+
 <div align="center">
 
 **A full-stack programming language with a native web platform.**

@@ -131,7 +131,10 @@ fn parse(text: &str) -> Result<Project, String> {
     Ok(p)
 }
 pub fn load() -> Result<Project, String> {
-    let file = match File::open("mozhi.toml") {
+    let new = std::path::Path::new("mz.toml").try_exists().map_err(|e| format!("CFG001: {e}"))?;
+    let old = std::path::Path::new("mozhi.toml").try_exists().map_err(|e| format!("CFG001: {e}"))?;
+    if new && old { return Err("CFG001: both mz.toml and mozhi.toml exist; choose one manifest".into()); }
+    let file = match File::open(if new { "mz.toml" } else { "mozhi.toml" }) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Project::default()),
         Err(e) => return Err(format!("CFG001: {e}")),

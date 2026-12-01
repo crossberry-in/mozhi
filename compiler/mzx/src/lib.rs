@@ -1,4 +1,17 @@
-//! MZX 1.0 draft. See docs/NATIVE_311_DESIGN.md before changing this schema.
+pub mod package;
+mod sha256;
+
+/// Decode either legacy MIR 1.0 or the explicit package 2.0 envelope.
+/// Old artifacts retain their exact encoder and verifier behavior.
+pub fn decode_program(bytes: &[u8]) -> Result<mozhi_mir::Module, String> {
+    if bytes.get(..6) == Some(&b"MZX\0\x02\0"[..]) {
+        Ok(package::decode(bytes)?.module)
+    } else {
+        decode(bytes)
+    }
+}
+
+// Legacy MIR 1.0 encoder/decoder. Keep byte compatibility.
 use mozhi_mir::*;
 pub const MAX_FILE: usize = 16 << 20;
 pub const FORMAT_MAJOR: u16 = 1;

@@ -48,6 +48,13 @@ jobs:
           MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
           MOZHI_INSTALLER_TEST_MZ: ${{ github.workspace }}/target/release/mz
         run: |
+          python3 - <<'PYCODE'
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path('compiler/main/Cargo.toml').read_text())['package']['version']
+          if version != '3.11.0':
+              raise SystemExit('This installer/publication workflow supports only Mozhi 3.11.0; refusing to relabel a newer runtime.')
+          PYCODE
           cargo test --offline --locked --workspace --all-targets
           cargo build --offline --locked --release -p mozhi -p mozhi-engine
           sudo apt-get update -qq

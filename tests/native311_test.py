@@ -46,7 +46,8 @@ class NativeTests(unittest.TestCase):
         return out
 
     def test_native_version_and_help(self):
-        self.assertEqual(b'Mozhi 3.11.0 (experimental native)\n', self.invoke('--version').stdout)
+        expected = os.environ.get('MOZHI_EXPECT_VERSION', '3.11.0')
+        self.assertEqual(f'Mozhi {expected} (experimental native)\n'.encode(), self.invoke('--version').stdout)
         self.assertIn(b'EXPERIMENTAL', self.invoke('--help').stdout)
         self.assertEqual(BIN.read_bytes()[:4], b'\x7fELF')
 

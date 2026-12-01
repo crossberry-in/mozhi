@@ -186,7 +186,7 @@ impl Elf {
     }
 }
 
-fn decode_image(bytes: &[u8]) -> Result<Module, String> {
+pub(crate) fn decode_image(bytes: &[u8]) -> Result<Module, String> {
     let elf = Elf::parse(bytes)?;
     if !elf.mode(bytes)? {
         return Err(error("executable is not marked standalone"));
