@@ -22,6 +22,19 @@ language, web APIs or package commands available in the older npm distribution.
 | **3.11.0 experimental native** | Earlier NXC runtime publication | Inherited scalar/JIT workflow; cannot read the new MZX package 2.0 envelope |
 | **npm 3.10.0** | Earlier published full-language CLI | Interpreter, web platform, package/app commands and a separate C-based native-build subset |
 
+## Official website
+
+The Next.js website lives independently in [`site/`](site/README.md). Netlify is
+configured to build only `site/` and publish its static `out/` directory. Website
+sources are excluded from Mozhi source release archives and runtime packages;
+website-only updates do not publish or change the language runtime.
+
+```sh
+cd site
+npm ci
+npm run dev
+```
+
 ## Interpreter source migration to C++17
 
 The project-owned interpreter/runtime sources now use **C++17** (`interpreter/src/*.cpp`

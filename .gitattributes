@@ -15,3 +15,7 @@
 # Don't count generated files
 *.lock linguist-generated
 Cargo.lock linguist-generated
+
+# The independently deployed website is not part of Mozhi source release archives.
+/site export-ignore
+/netlify.toml export-ignore

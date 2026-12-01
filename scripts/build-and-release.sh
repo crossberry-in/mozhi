@@ -182,6 +182,8 @@ fi
 info "=== Step 4: Creating source archive ==="
 
 tar --exclude='.git' \
+    --exclude='./site' \
+    --exclude='./netlify.toml' \
     --exclude='target' \
     --exclude='interpreter/build' \
     --exclude='node_modules' \
