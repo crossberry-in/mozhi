@@ -1,3 +1,5 @@
+//go:build !website
+
 // mz-installer is a native HTTPS client and transactional Mozhi installer.
 // No Node/Python dependency, downloaded scripts, shell execution or credentials.
 package main

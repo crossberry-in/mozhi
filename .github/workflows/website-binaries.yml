@@ -1,0 +1,119 @@
+name: Native 3.12 runtime and website binary installer gates
+on:
+  pull_request:
+    paths:
+      - 'installer/**'
+      - 'scripts/website_release.py'
+      - '.github/workflows/website-binaries.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    name: Native runtime (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+      - name: Build and execute real native runtime conformance
+        env:
+          MOZHI_EXPECT_VERSION: '3.12.0'
+          MOZHI_311_BIN: ${{ github.workspace }}/target/release/mz
+          MOZHI_311_LIB: ${{ github.workspace }}/target/release/libmozhi_engine.so
+        run: |
+          cargo test --offline --locked --workspace --all-targets
+          cargo build --offline --locked --release -p mozhi -p mozhi-engine
+          target/release/mz --version | grep -Fx 'Mozhi 3.12.0 (experimental native)'
+          python3 -B tests/universal312_test.py
+          python3 -B tests/native311_stdin_test.py
+          python3 -B tests/native311_docs_test.py
+          python3 -B tests/native311_standalone_test.py
+          make -C interpreter -j2 MOZHI_NATIVE=0 BUILD_DIR=build/universal312-reference CFLAGS='-O2 -DMOZHI_NO_DB -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE' LDLIBS='-lm -lpthread'
+          MOZHI_BIN="$PWD/interpreter/build/universal312-reference/mozhi" python3 -B tests/native311_test.py
+          python3 -B tests/native311_fuzz_smoke.py --binary target/release/mz --cases 1000 --seed 312
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-${{ matrix.target }}
+          path: target/release/mz
+          if-no-files-found: error
+  stage:
+    needs: runtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: runtime-*
+          path: target/native-input
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.3'
+          cache: false
+      - name: Stage real runtime archives and compile pinned native installers
+        run: |
+          mkdir -p target/native-release-input
+          mv target/native-input/runtime-linux-x86_64 target/native-release-input/linux-x86_64
+          mv target/native-input/runtime-linux-aarch64 target/native-release-input/linux-aarch64
+          python3 scripts/website_release.py --input target/native-release-input --output target/website-release
+          cp target/website-release/website-release.json installer/website-release.json
+          cd installer
+          gofmt -w common.go registry.go main.go store.go website_*.go
+          go vet -tags website ./...
+          go test ./...
+          for arch in amd64 arm64; do
+            target=linux-x86_64; [ "$arch" != arm64 ] || target=linux-aarch64
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.2.0-$target .
+          done
+          cp common.go registry.go main.go store.go website_*.go ../target/website-release/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: staged-website-release
+          path: target/website-release/
+          if-no-files-found: error
+  installer:
+    name: Native installer (${{ matrix.target }})
+    needs: stage
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: staged-website-release
+          path: target/website-release
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.24.3'
+          cache: false
+      - name: Native installer security, rollback and actual runtime lifecycle
+        env:
+          MOZHI_WEBSITE_TEST_ARCHIVE: ${{ github.workspace }}/target/website-release/mozhi-3.12.0-${{ matrix.target }}.tar.gz
+        run: |
+          cp target/website-release/website-release.json installer/website-release.json
+          cd installer
+          go vet -tags website ./...
+          go test -tags website -race -v ./...
+          chmod +x ../target/website-release/mz-installer-0.2.0-${{ matrix.target }}
+          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} version
+          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} help
+      # No credentials or automatic publication. Both native jobs must pass
+      # before the user-authorized release is uploaded with gh.
