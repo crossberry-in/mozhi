@@ -77,7 +77,7 @@ fn compile(source: &Path, lang: Language, output: &Path, tool: Option<&Path>) ->
         Language::Cpp => { cmd.arg(source).args(["-O2", "-std=c++17", "-o"]).arg(output); }
         Language::Rust => { cmd.arg(source).args(["-O", "-o"]).arg(output); }
         Language::Go => { cmd.args(["build", "-o"]).arg(output).arg(source); }
-        Language::Zig => { cmd.arg("build-exe").arg(source).arg("-O").arg("ReleaseFast").arg("-femit-bin=").arg(output); }
+        Language::Zig => { cmd.arg("build-exe").arg(source).arg("-O").arg("ReleaseFast").arg(format!("-femit-bin={}", output.display())); }
         Language::Python => return Ok(()),
     }
     let result = cmd.output().map_err(|e| format!("Mz-FLI: cannot start {}: {}", tool_name(lang), e))?;
