@@ -86,7 +86,8 @@ pre-journal legacy locks require manual inspection, never blind removal.
 The whole archive is downloaded to a private bounded temporary file and pinned
 SHA256 is checked before parsing/execution. The selected executable's member
 SHA256 and ELF machine are verified, then the **raw runtime** runs `--version`
-and the real smoke program in temporary storage. Only successful preflight may
+and the real smoke program in temporary storage. Executable preflight uses a
+private sibling on the destination filesystem, not a potentially noexec `/tmp`. Only successful preflight may
 create a native-store lock, ownership marker or versioned release directory.
 
 The candidate receives its exact runtime/dispatcher hashes and a recovery journal.

@@ -30,7 +30,13 @@ func (c *config) preflight(data []byte, v versionRecord) (func(), error) {
 			}
 		}
 	}
-	temp, e := os.MkdirTemp("", "mozhi-preflight-*")
+	// Use the destination filesystem, not /tmp (which is commonly mounted
+	// noexec). Creating generic parent directories does not claim a native store.
+	parent := filepath.Dir(c.Root)
+	if e := secureDir(parent); e != nil {
+		return nil, e
+	}
+	temp, e := os.MkdirTemp(parent, ".mozhi-preflight-*")
 	if e != nil {
 		return nil, e
 	}

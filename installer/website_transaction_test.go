@@ -95,6 +95,11 @@ func TestActualVerifierPipelineAndFailures(t *testing.T) {
 					t.Fatal("preflight changed bin link", err)
 				}
 			}
+			pending, err := filepath.Glob(filepath.Join(filepath.Dir(c.Root), ".mozhi-preflight-*"))
+			must(t, err)
+			if len(pending) != 0 {
+				t.Fatal("temporary executable stage retained", pending)
+			}
 			files, err := os.ReadDir(temp)
 			must(t, err)
 			if len(files) != 0 {
@@ -279,6 +284,11 @@ func TestCanceledRuntimeCheckRemovesTemporaryFiles(t *testing.T) {
 	}
 	if _, e = os.Lstat(c.Root); !os.IsNotExist(e) {
 		t.Fatal("canceled preflight created metadata")
+	}
+	pending, e := filepath.Glob(filepath.Join(filepath.Dir(c.Root), ".mozhi-preflight-*"))
+	must(t, e)
+	if len(pending) != 0 {
+		t.Fatal("cancellation retained executable stage", pending)
 	}
 	entries, e := os.ReadDir(temp)
 	must(t, e)
