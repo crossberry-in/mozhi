@@ -10,6 +10,15 @@ const release = JSON.parse(
 );
 const hash = (b) => createHash("sha256").update(b).digest("hex");
 
+test("exported /install.sh is the complete dependency-free JSON-parsing entrypoint", () => {
+  const source = readFileSync(join(root, "public/install.sh"), "utf8");
+  assert.equal(readFileSync(join(root, "out/install.sh"), "utf8"), source);
+  assert.ok(source.startsWith("#!/bin/sh\n"));
+  assert.ok(!/\bjq\b/.test(source));
+  assert.ok(source.includes("json_document()"));
+  assert.ok(source.includes('check_receipt "$NEW"'));
+});
+
 test("website retains pinned compiled recovery tools for both supported CPUs", () => {
   assert.equal(release.version, "3.12.0");
   const pins = JSON.parse(

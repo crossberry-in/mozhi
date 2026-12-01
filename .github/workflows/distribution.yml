@@ -38,12 +38,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Install Node dependencies and shell prerequisites
+      - name: Install Node test dependencies (installer needs no JSON runtime)
         working-directory: site
         run: |
           npm ci
-          sudo apt-get update -qq
-          sudo apt-get install -y jq
       - name: Actual SDK contract and native shell installer (not a live NxDB claim)
         working-directory: site
         env:
