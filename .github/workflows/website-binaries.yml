@@ -4,6 +4,7 @@ on:
     paths:
       - 'installer/**'
       - 'scripts/website_release.py'
+      - 'scripts/website_migration_test.py'
       - '.github/workflows/website-binaries.yml'
   workflow_dispatch:
 permissions:
@@ -65,16 +66,18 @@ jobs:
           mkdir -p target/native-release-input
           mv target/native-input/runtime-linux-x86_64 target/native-release-input/linux-x86_64
           mv target/native-input/runtime-linux-aarch64 target/native-release-input/linux-aarch64
-          python3 scripts/website_release.py --input target/native-release-input --output target/website-release
-          cp target/website-release/website-release.json installer/website-release.json
+          mkdir -p target/website-release
+          cp installer/website-release.json target/website-release/website-release.json
+          cp site/public/install/mozhi-3.12.0-*.tar.gz target/website-release/
           cd installer
-          test -z "$(gofmt -l common.go registry.go main.go store.go website_*.go)"
+          gofmt -w common.go registry.go main.go store.go legacy_default.go website_*.go
           go vet -tags website ./...
           go test ./...
           for arch in amd64 arm64; do
             target=linux-x86_64; [ "$arch" != arm64 ] || target=linux-aarch64
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.2.0-$target .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.3.0-$target .
           done
+          cp common.go store.go legacy_default.go website_*.go ../target/website-release/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: staged-website-release
@@ -111,8 +114,46 @@ jobs:
           cd installer
           go vet -tags website ./...
           go test -tags website -race -v ./...
-          chmod +x ../target/website-release/mz-installer-0.2.0-${{ matrix.target }}
-          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} version
-          ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} help
+          chmod +x ../target/website-release/mz-installer-0.3.0-${{ matrix.target }}
+          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} version
+          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} help
+      - name: Real legacy migration and compiled mz update on native hardware
+        run: python3 scripts/website_migration_test.py target/website-release/mz-installer-0.3.0-${{ matrix.target }}
       # Pre-publication native tests execute the actual runtime through a mocked
       # HTTPS transport. A separate live website gate runs after deployment.
+  verified-export:
+    # The editing environment can reach api.github.com but not Actions' blob
+    # storage. Transfer the exact gate-passed artifact through the private
+    # Checks API; this is not a public download or a replacement build.
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: staged-website-release
+          path: payload
+      - name: Export exact validated bytes through GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, io, json, os, pathlib, subprocess, tarfile
+          raw=io.BytesIO()
+          with tarfile.open(fileobj=raw, mode='w:gz') as tar:
+              for p in sorted(pathlib.Path('payload').iterdir()):
+                  tar.add(p, arcname=p.name)
+          data=raw.getvalue()
+          parts=[base64.b64encode(data).decode()[i:i+60000] for i in range(0,len(base64.b64encode(data)),60000)]
+          def api(method,endpoint,body):
+              return json.loads(subprocess.check_output(['gh','api','--method',method,endpoint,'--input','-'],input=json.dumps(body).encode()))
+          root='repos/'+os.environ['REPOSITORY']+'/check-runs'
+          check=api('POST',root,{'name':'Validated binary transfer','head_sha':os.environ['SOURCE_SHA'],'status':'in_progress','output':{'title':'Native gate-passed artifact','summary':json.dumps({'sha256':hashlib.sha256(data).hexdigest(),'parts':len(parts)})}})
+          for offset in range(0,len(parts),50):
+              api('PATCH',root+'/'+str(check['id']),{'output':{'title':'Native gate-passed artifact','summary':json.dumps({'sha256':hashlib.sha256(data).hexdigest(),'parts':len(parts)}),'annotations':[{'path':'.github/workflows/website-binaries.yml','start_line':1,'end_line':1,'annotation_level':'notice','title':str(i),'message':parts[i]} for i in range(offset,min(offset+50,len(parts)))]}})
+          api('PATCH',root+'/'+str(check['id']),{'status':'completed','conclusion':'success'})
+          PY

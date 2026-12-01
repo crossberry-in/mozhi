@@ -22,6 +22,7 @@ type config struct {
 	Client               *http.Client
 	Root, BinDir, Target string
 	Verify               func(string) error // injected only by tests; not exposed by CLI/env
+ Launcher []byte // website build only: exact running installer for the compiled mz dispatcher
 }
 type receipt struct {
 	Installer     string            `json:"installer"`
@@ -33,6 +34,13 @@ type transaction struct {
 	Old        string `json:"old"`
 	New        string `json:"new"`
 	CreatedBin bool   `json:"created_bin"`
+ Legacy *legacyState `json:"legacy,omitempty"`
+}
+
+type legacyState struct {
+ Link string `json:"link"`
+ Current string `json:"current"`
+ LockID string `json:"lock_id"`
 }
 
 var generationPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(languageVersion) + `-[a-f0-9]{16}-[A-Za-z0-9]+$`)
@@ -349,6 +357,9 @@ func (c *config) recover() error {
 	if cur != t.New && cur != t.Old {
 		return errors.New("current installation changed during transaction")
 	}
+	if t.Legacy != nil {
+  if e = c.restoreLegacy(t.Legacy); e != nil { return e }
+ }
 	if t.CreatedBin {
 		owned, e := c.ownedBin()
 		if e != nil {
@@ -371,7 +382,7 @@ func (c *config) recover() error {
 	if e = os.Remove(p); e != nil {
 		return e
 	}
-	return syncDir(c.Root)
+	if e = syncDir(c.Root); e != nil { return e }; return c.finishLegacy(t.Legacy)
 }
 
 type boundedOutput struct{ bytes.Buffer }
@@ -435,10 +446,12 @@ func (c *config) install(version string) error {
 	if e = secureDir(c.BinDir); e != nil {
 		return e
 	}
-	owned, e := c.ownedBin()
+	owned, legacy, e := c.priorBin()
 	if e != nil {
 		return e
 	}
+	releaseLegacy, e := c.holdLegacy(legacy)
+ if e != nil { return e }; defer releaseLegacy()
 	old, e := c.current()
 	if e != nil {
 		return e
@@ -469,9 +482,7 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
-	if e = c.Verify(filepath.Join(stage, "bin", "mz")); e != nil {
-		return e
-	}
+ if e = c.prepareLauncher(stage, files); e != nil { return e }
 	r := receipt{Installer: "admin/mz-installer", Version: languageVersion, ArchiveSHA256: v.SHA256, Files: files}
 	if e = atomicJSON(filepath.Join(stage, ".mz-receipt.json"), r); e != nil {
 		return e
@@ -491,6 +502,7 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
+	if e = c.Verify(filepath.Join(stage,"bin","mz")); e != nil { return e }
 	g := "releases/" + filepath.Base(stage)
 	if _, e = c.receipt(g); e != nil {
 		return e
@@ -519,7 +531,7 @@ func (c *config) install(version string) error {
 	if e = syncDir(releases); e != nil {
 		return e
 	}
-	t := transaction{Old: old, New: g, CreatedBin: !owned}
+	t := transaction{Old: old, New: g, CreatedBin: !owned && legacy == nil, Legacy: legacy}
 	if e = atomicJSON(filepath.Join(c.Root, ".transaction.json"), t); e != nil {
 		return e
 	}
@@ -530,7 +542,7 @@ func (c *config) install(version string) error {
 		}
 		return cause
 	}
-	if !owned {
+	if !owned && legacy == nil {
 		if e = os.Symlink(c.linkTarget(), c.bin()); e != nil {
 			return rollback(errors.New("cannot create mz link"))
 		}
@@ -541,6 +553,9 @@ func (c *config) install(version string) error {
 	if e = c.swapCurrent(g); e != nil {
 		return rollback(e)
 	}
+	if legacy != nil {
+ if e = c.activateLegacy(legacy); e != nil { return rollback(e) }
+ }
 	if e = c.Verify(c.bin()); e != nil {
 		return rollback(errors.New("installed executable verification failed; previous installation restored"))
 	}
