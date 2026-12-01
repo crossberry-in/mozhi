@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'installer/**'
+      - 'site/public/install/**'
+      - 'site/lib/install-release.json'
       - 'scripts/website_release.py'
       - 'scripts/website_migration_test.py'
       - '.github/workflows/website-binaries.yml'
@@ -75,9 +77,11 @@ jobs:
           go test ./...
           for arch in amd64 arm64; do
             target=linux-x86_64; [ "$arch" != arm64 ] || target=linux-aarch64
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.3.0-$target .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags website -buildvcs=false -trimpath -ldflags='-s -w -buildid=' -o ../target/website-release/mz-installer-0.3.1-$target .
           done
-          cp common.go store.go legacy_default.go website_*.go ../target/website-release/
+          cmp ../target/website-release/mz-installer-0.3.1-linux-x86_64 ../site/public/install/linux-x86_64.bin
+          cmp ../target/website-release/mz-installer-0.3.1-linux-aarch64 ../site/public/install/linux-aarch64.bin
+          (cd ../site/public/install && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: staged-website-release
@@ -109,15 +113,16 @@ jobs:
       - name: Native installer security, rollback and actual runtime lifecycle
         env:
           MOZHI_WEBSITE_TEST_ARCHIVE: ${{ github.workspace }}/target/website-release/mozhi-3.12.0-${{ matrix.target }}.tar.gz
+          MOZHI_WEBSITE_TEST_INSTALLER: ${{ github.workspace }}/site/public/install/${{ matrix.target }}.bin
         run: |
           cp target/website-release/website-release.json installer/website-release.json
           cd installer
           go vet -tags website ./...
           go test -tags website -race -v ./...
-          chmod +x ../target/website-release/mz-installer-0.3.0-${{ matrix.target }}
-          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} version
-          ../target/website-release/mz-installer-0.3.0-${{ matrix.target }} help
+          chmod +x ../target/website-release/mz-installer-0.3.1-${{ matrix.target }}
+          ../target/website-release/mz-installer-0.3.1-${{ matrix.target }} version
+          ../target/website-release/mz-installer-0.3.1-${{ matrix.target }} help
       - name: Real legacy migration and compiled mz update on native hardware
-        run: python3 scripts/website_migration_test.py target/website-release/mz-installer-0.3.0-${{ matrix.target }}
+        run: python3 scripts/website_migration_test.py target/website-release/mz-installer-0.3.1-${{ matrix.target }}
       # Pre-publication native tests execute the actual runtime through a mocked
       # HTTPS transport. A separate live website gate runs after deployment.

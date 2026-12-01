@@ -190,40 +190,25 @@ func TestFailedRollbackRetainsLegacyLockForRetry(t *testing.T) {
 	target := "linux-x86_64"
 	c, _ := fixtureConfig(t, target, testArchive(t, target, fakeELF(target), nil))
 	l := legacyFixture(t, &c, false)
-	calls := 0
-	c.Verify = func(string) error {
-		calls++
-		if calls == 2 {
-			if e := os.Remove(c.bin()); e != nil {
-				return e
-			}
-			if e := os.Symlink("/unrelated", c.bin()); e != nil {
-				return e
-			}
-			return errors.New("injected foreign link during activation")
-		}
-		return nil
-	}
-	if e := c.install(""); e == nil {
-		t.Fatal("failure ignored")
-	}
-	journal, e := os.ReadFile(filepath.Join(c.Root, ".transaction.json"))
-	must(t, e)
-	var tx transaction
-	must(t, decodeJSON(journal, &tx))
-	must(t, c.checkLegacyLock(tx.Legacy))
-	raw, e := os.Readlink(c.bin())
-	must(t, e)
-	if raw != "/unrelated" {
-		t.Fatal("foreign link changed")
-	}
-	must(t, os.Remove(c.bin()))
-	must(t, os.Symlink(c.linkTarget(), c.bin()))
 	lock, e := c.lock()
 	must(t, e)
 	defer lock.Close()
+	release, e := c.holdLegacy(l)
+	must(t, e)
+	g := "releases/3.12.0-" + strings.Repeat("a", 16) + "-abc123"
+	must(t, c.swapCurrent(g))
+	must(t, atomicJSON(filepath.Join(c.Root, ".transaction.json"), transaction{New: g, Legacy: l}))
+	must(t, os.Remove(c.bin()))
+	must(t, os.Symlink("/unrelated", c.bin()))
+	if e = c.recover(); e == nil {
+		t.Fatal("foreign link replaced")
+	}
+	release()
+	must(t, c.checkLegacyLock(l))
+	must(t, os.Remove(c.bin()))
+	must(t, os.Symlink(c.linkTarget(), c.bin()))
 	must(t, c.recover())
-	raw, e = os.Readlink(c.bin())
+	raw, e := os.Readlink(c.bin())
 	must(t, e)
 	if raw != l.Link {
 		t.Fatal("original link not restored")

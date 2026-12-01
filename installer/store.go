@@ -18,6 +18,7 @@ import (
 )
 
 type config struct {
+	Context              context.Context // website operation cancellation; nil preserves historical behavior
 	Registry             string
 	Client               *http.Client
 	Root, BinDir, Target string
@@ -35,6 +36,7 @@ type transaction struct {
 	New        string       `json:"new"`
 	CreatedBin bool         `json:"created_bin"`
 	Legacy     *legacyState `json:"legacy,omitempty"`
+	CleanNew   bool         `json:"clean_new,omitempty"`
 }
 
 type legacyState struct {
@@ -379,8 +381,20 @@ func (c *config) recover() error {
 	if e = c.swapCurrent(t.Old); e != nil {
 		return e
 	}
-	// Keep candidate release (and any interrupted staging) for diagnosis. Only
-	// receipt-verified releases can ever be activated or removed by uninstall.
+	if t.CleanNew {
+		candidate := filepath.Join(c.Root, t.New)
+		if _, err := os.Lstat(candidate); !os.IsNotExist(err) {
+			if _, err = c.receipt(t.New); err != nil {
+				return err
+			}
+			if err = os.RemoveAll(candidate); err != nil {
+				return err
+			}
+			if err = syncDir(filepath.Dir(candidate)); err != nil {
+				return err
+			}
+		}
+	}
 	if e = os.Remove(p); e != nil {
 		return e
 	}
@@ -398,21 +412,56 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
-func verifyRuntime(p string) error {
-	run := func(args ...string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+
+// Accept documented product version forms, not arbitrary substrings or banners.
+var runtimeVersionLine = regexp.MustCompile(`(?i)^mozhi(?: native)?(?: version)?[ \t]+v?([0-9]+\.[0-9]+\.[0-9]+)(?:[ \t]+\([^()\r\n]*\))?$`)
+
+func parseRuntimeVersion(output string) string {
+	m := runtimeVersionLine.FindStringSubmatch(strings.TrimSpace(output))
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
+}
+func (c *config) operationContext() context.Context {
+	if c.Context != nil {
+		return c.Context
+	}
+	return context.Background()
+}
+func (c *config) verify(p, expected string) error {
+	if c.Verify != nil {
+		return c.Verify(p)
+	} // test injection / historical installer
+	return verifyRuntimeContext(c.operationContext(), p, expected)
+}
+func verifyRuntime(p string) error { return verifyRuntimeVersion(p, languageVersion) }
+func verifyRuntimeVersion(p, expected string) error {
+	return verifyRuntimeContext(context.Background(), p, expected)
+}
+func verifyRuntimeContext(parent context.Context, p, expected string) error {
+	run := func(args ...string) ([]byte, []byte, error) {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, p, args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
-		var out boundedOutput
+		var out, stderr boundedOutput
 		cmd.Stdout = &out
+		cmd.Stderr = &stderr
 		e := cmd.Run()
-		return out.Bytes(), e
+		if ctx.Err() != nil {
+			e = ctx.Err()
+		}
+		return out.Bytes(), stderr.Bytes(), e
 	}
-	b, e := run("--version")
-	fields := strings.Fields(string(b))
-	if e != nil || len(fields) < 2 || fields[0] != "Mozhi" || fields[1] != languageVersion {
-		return errors.New("runtime version verification failed")
+	b, stderr, e := run("--version")
+	actual := parseRuntimeVersion(string(b))
+	// Some command-line runtimes legitimately write --version to stderr only.
+	if strings.TrimSpace(string(b)) == "" {
+		actual = parseRuntimeVersion(string(stderr))
+	}
+	if e != nil || actual != expected {
+		return fmt.Errorf("runtime version verification failed: expected Mozhi %s; actual version %q; stdout=%q; stderr=%q; execution error=%v", expected, actual, b, stderr, e)
 	}
 	f, e := os.CreateTemp("", "mozhi-installer-verify-*.mz")
 	if e != nil {
@@ -424,9 +473,9 @@ func verifyRuntime(p string) error {
 	if e != nil || ce != nil {
 		return errors.New("cannot write verification input")
 	}
-	b, e = run("run", f.Name())
+	b, stderr, e = run("run", f.Name())
 	if e != nil || string(b) != "Mozhi installer verification\n42\n" {
-		return errors.New("runtime program verification failed")
+		return fmt.Errorf("runtime program verification failed: stdout=%q; stderr=%q; execution error=%v", b, stderr, e)
 	}
 	return nil
 }
@@ -436,15 +485,31 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
+	if e = c.operationContext().Err(); e != nil {
+		return e
+	}
 	data, e := c.download(v)
 	if e != nil {
 		return e
 	}
+	cleanup, e := c.preflight(data, v)
+	if e != nil {
+		return e
+	}
+	defer cleanup()
+	if e = c.operationContext().Err(); e != nil {
+		return e
+	}
+	_, ownerBefore := os.Lstat(filepath.Join(c.Root, ".owner"))
 	lock, e := c.lock()
 	if e != nil {
 		return e
 	}
 	defer lock.Close()
+	// Under the lock, remove only our empty metadata after an ordinary failure.
+	if websiteTransaction && os.IsNotExist(ownerBefore) {
+		defer c.cleanupEmptyStore()
+	}
 	if e = c.recover(); e != nil {
 		return e
 	}
@@ -470,7 +535,7 @@ func (c *config) install(version string) error {
 			return err
 		}
 		if owned && len(c.Launcher) > 0 && prior.Files["bin/mz"] == sum(c.Launcher) && prior.Files["bin/mz-runtime"] != "" && prior.ArchiveSHA256 == v.SHA256 {
-			if e = c.Verify(c.bin()); e != nil {
+			if e = c.verify(c.bin(), languageVersion); e != nil {
 				return e
 			}
 			fmt.Println("Already up to date; verified installation retained without replacing links or creating a release")
@@ -520,8 +585,10 @@ func (c *config) install(version string) error {
 	if e != nil {
 		return e
 	}
-	if e = c.Verify(filepath.Join(stage, "bin", "mz")); e != nil {
-		return e
+	if !websiteTransaction {
+		if e = c.verify(filepath.Join(stage, "bin", "mz"), v.Version); e != nil {
+			return e
+		}
 	}
 	g := "releases/" + filepath.Base(stage)
 	if _, e = c.receipt(g); e != nil {
@@ -551,7 +618,7 @@ func (c *config) install(version string) error {
 	if e = syncDir(releases); e != nil {
 		return e
 	}
-	t := transaction{Old: old, New: g, CreatedBin: !owned && legacy == nil, Legacy: legacy}
+	t := transaction{Old: old, New: g, CreatedBin: !owned && legacy == nil, Legacy: legacy, CleanNew: websiteTransaction}
 	if e = atomicJSON(filepath.Join(c.Root, ".transaction.json"), t); e != nil {
 		return e
 	}
@@ -562,6 +629,22 @@ func (c *config) install(version string) error {
 		}
 		return cause
 	}
+	if websiteTransaction {
+		// The fully installed candidate has its receipt and recovery journal, but no
+		// active link points to it. Verify it BEFORE committing either active link.
+		if e = c.verify(filepath.Join(stage, "bin", "mz"), v.Version); e != nil {
+			return rollback(fmt.Errorf("installed candidate verification failed (active installation unchanged): %w", e))
+		}
+		if _, e = c.receipt(g); e != nil {
+			return rollback(e)
+		}
+	}
+	if e = c.operationContext().Err(); e != nil {
+		return rollback(e)
+	}
+	if e = c.swapCurrent(g); e != nil {
+		return rollback(e)
+	}
 	if !owned && legacy == nil {
 		if e = os.Symlink(c.linkTarget(), c.bin()); e != nil {
 			return rollback(errors.New("cannot create mz link"))
@@ -570,16 +653,15 @@ func (c *config) install(version string) error {
 			return rollback(e)
 		}
 	}
-	if e = c.swapCurrent(g); e != nil {
-		return rollback(e)
-	}
 	if legacy != nil {
 		if e = c.activateLegacy(legacy); e != nil {
 			return rollback(e)
 		}
 	}
-	if e = c.Verify(c.bin()); e != nil {
-		return rollback(errors.New("installed executable verification failed; previous installation restored"))
+	if !websiteTransaction {
+		if e = c.verify(c.bin(), languageVersion); e != nil {
+			return rollback(fmt.Errorf("installed executable verification failed; previous installation restored: %w", e))
+		}
 	}
 	if e = os.Remove(filepath.Join(c.Root, ".transaction.json")); e != nil {
 		return rollback(e)
@@ -617,7 +699,7 @@ func (c *config) doctor() error {
 	if _, e = c.receipt(g); e != nil {
 		return e
 	}
-	if e = c.Verify(c.bin()); e != nil {
+	if e = c.verify(c.bin(), languageVersion); e != nil {
 		return e
 	}
 	fmt.Printf("OK: managed Mozhi %s at %s\n", languageVersion, c.bin())

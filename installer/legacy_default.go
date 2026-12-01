@@ -22,3 +22,8 @@ func (c *config) finishLegacy(l *legacyState) error {
 	return nil
 }
 func (c *config) prepareLauncher(stage string, files map[string]string) error { return nil }
+
+const websiteTransaction = false
+
+func (c *config) preflight(data []byte, v versionRecord) (func(), error) { return func() {}, nil }
+func (c *config) cleanupEmptyStore()                                     {}
