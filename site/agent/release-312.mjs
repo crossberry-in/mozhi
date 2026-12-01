@@ -182,6 +182,16 @@ try {
       ),
     }),
   );
+} catch (error) {
+  // Surface a bounded failure in GitHub check annotations as well as logs.
+  // All compared release metadata is public; never include provider secrets.
+  const message = String(error.message)
+    .slice(0, 1000)
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+  console.error(`::error title=3.12.0 publication stopped::${message}`);
+  throw error;
 } finally {
   await rm(tmp, { recursive: true, force: true });
 }
