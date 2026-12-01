@@ -1,6 +1,6 @@
 // Server-only distribution service. Never import this module from app/components.
 import NxDB, { SDK_VERSION } from "nxmirror-db";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const CHUNK_SIZE = 1024 * 1024;
 const ARCHES = ["linux-aarch64", "linux-x86_64"];
@@ -46,7 +46,6 @@ function missingConfiguration(env) {
     !configured(env.NXMIRROR_APP_DB_PASSWORD) && !configured(env.NXDB_TOKEN)
       ? "database_authentication"
       : null,
-    !configured(env.mz_API_KEY) ? "upload_authentication" : null,
   ].filter(Boolean);
 }
 export function configuration(env = process.env) {
@@ -58,13 +57,10 @@ export function configuration(env = process.env) {
     ? env.NXMIRROR_APP_DB_PASSWORD
     : undefined;
   const token = password ? undefined : env.NXDB_TOKEN;
-  const key = env.mz_API_KEY;
-  if (key.length < 32 || key === password || key === token)
-    fail(503, "invalid_backend_credentials");
   const max = Number(env.MAX_UPLOAD_SIZE ?? 16777216);
   if (!Number.isSafeInteger(max) || max < 64 || max > 16777216)
     fail(503, "invalid_upload_configuration");
-  return { databaseId, password, token, key, max };
+  return { databaseId, password, token, max };
 }
 const headers = {
   "Content-Type": "application/json; charset=utf-8",
@@ -233,17 +229,6 @@ export function createService({
         throw e;
       });
     return connection;
-  }
-  function authorize(req, cfg) {
-    const value = req.headers.get("authorization") ?? "";
-    if (
-      !/^Bearer [^\s]{1,4096}$/.test(value) ||
-      !timingSafeEqual(
-        Buffer.from(digest(value.slice(7)), "hex"),
-        Buffer.from(digest(cfg.key), "hex"),
-      )
-    )
-      fail(401, "unauthorized");
   }
   async function catalog(db) {
     const result = await db.query(
@@ -573,10 +558,9 @@ export function createService({
       const url = new URL(req.url);
       if (url.pathname.length > 200 || /%2f|%5c|%00|%2e/i.test(url.pathname))
         fail(400, "invalid_path");
-      const cfg = configuration(env);
+      configuration(env);
       const write = !["GET", "HEAD"].includes(req.method);
       const privateRead = url.searchParams.has("draft");
-      if (write || privateRead) authorize(req, cfg);
       const db = await dbReady();
       if (write) await rate(db, ip);
       if (url.pathname === "/api/health" && req.method === "GET") {
@@ -676,7 +660,6 @@ export function createService({
             : {}),
         },
         status,
-        status === 401 ? { "WWW-Authenticate": "Bearer" } : {},
       );
     }
   }

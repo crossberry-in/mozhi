@@ -28,35 +28,29 @@ Set privately using Netlify's environment settings:
 ```
 NXMIRROR_APP_DB_ID=<dedicated SQLite NxDB database>
 NXMIRROR_APP_DB_PASSWORD=<database password>
-mz_API_KEY=<independent random upload key, at least 32 characters>
 NODE_ENV=production
 MAX_UPLOAD_SIZE=16777216
 ```
 
-`mz_API_KEY` is case-sensitive and belongs only to the Mozhi HTTP API, not
-`NxDB.connect()`. Set it privately in both Netlify Functions and the release
-client environment. No legacy upload-key environment alias or hardcoded default
-is accepted. After this rename, configure `mz_API_KEY` in every deployment
-context you use and redeploy; otherwise readiness fails closed with the
-`upload_authentication` missing role. Previously passing preview checks do not
-verify this new environment configuration.
+The official SDK token form `NXDB_ID` + `NXDB_TOKEN` can replace the database
+ID/password pair. If both forms are present, the explicit password form takes
+precedence. Database tokens need SQL, schema and files permissions. Database
+credentials remain server-side and are never needed by release clients.
 
-The user's official SDK example is also supported: `NXDB_ID` plus `NXDB_TOKEN`
-can replace the database-ID/password pair. If both forms are present the explicit
-NXMIRROR database password form takes precedence. Database tokens need SQL,
-schema and files permissions. mz_API_KEY is still independently required;
-it must not be reused as the database token or password. Missing configuration
-responses identify only fixed role names, never values or database identifiers.
+## Keyless API access — explicit owner-requested policy
 
-Production requires a random upload key of at least 32 characters. Short test
-keys such as `mztest` are not accepted, and there is no hardcoded key or public
-frontend setting. `/api/health` is public readiness only; upload requests go to
-`POST /api/releases/upload` with the separate Bearer key.
+All Mozhi endpoints, **including upload, draft inspection, publish, rollback and
+draft deletion**, are accessible without an API key or Authorization header.
+Neither `mz_API_KEY` nor the former upload-key setting is read. No client-side
+secret or default key is embedded. This does not remove NxDB SDK authentication.
 
-The database password and upload key must be different. No secret values belong
-in Git, command-line arguments, frontend bundles, test reports or chat. The SDK
-receives only the configured database password or token for database
-authentication; the public agent API uses the separate Bearer key. No credential/API-base override is exposed through HTTP.
+**Security consequence:** anyone who can reach the deployment can upload valid
+ELF files, publish a release, change latest by rollback or delete drafts. SHA256,
+ELF checks and rate limits do not establish publisher identity or trust. Published
+versions remain immutable, but unauthenticated callers can still publish new
+versions and consume storage/catalog capacity. This policy is not recommended for
+a trusted official binary channel; it is implemented at the owner's explicit
+request. A production deployment exposes these operations to the public internet.
 
 ## Deployment
 
@@ -86,10 +80,10 @@ write durability must be verified on the actual deployment, not inferred from
 SDK construction or the local contract fixture.
 
 Limits: 100 catalog releases, 512 KiB catalog, 8 KiB release notes, 32 KiB legal
-notices, one-hour upload sessions, 120 authenticated requests/minute/IP (SQL
+notices, one-hour upload sessions, 120 mutation requests/minute/IP (SQL
 counter), 240 total requests/minute/IP/domain at Netlify. Catalog exhaustion
-fails closed rather than removing previous releases. There is one shared upload
-role; credential rotation is by deployment environment. Logs include only fixed
+fails closed rather than removing previous releases. There is no publisher
+identity or authorization check. Logs include only fixed
 action/status codes and request IDs, not provider errors, bodies or credentials.
 
 ## API
@@ -97,11 +91,12 @@ action/status codes and request IDs, not provider errors, bodies or credentials.
 Public: `GET /api/health`, `/api/releases`, `/api/releases/latest`,
 `/api/releases/:version`, `/:version/metadata.json`, `/latest.json`,
 `/:version/:architecture.bin`, `/latest/:architecture.bin`.
-Only published releases appear publicly. Missing versions/latest return 404.
+Only published releases appear in the default catalog. Draft metadata is also
+publicly readable using `?draft=1`. Missing versions/latest return 404.
 Published downloads use immutable caching; latest metadata/downloads use no-store.
 HEAD is supported for binary URLs; Range is explicitly rejected with 416.
 
-All mutation endpoints require `Authorization: Bearer <mz_API_KEY>`:
+All mutation endpoints below accept requests **without authentication**:
 
 1. `POST /api/releases/upload` JSON:
    `{operation:"begin",version,architecture,size,sha256,release_notes,
@@ -114,7 +109,7 @@ All mutation endpoints require `Authorization: Bearer <mz_API_KEY>`:
 3. `POST /api/releases/upload` JSON `{operation:"complete",upload_id}` re-reads
    all private SDK objects, checks the full SHA256/size and architecture, and
    adds a **draft** binary. It does not publish or select latest.
-4. `GET /api/releases/:version?draft=1` requires auth and permits draft review.
+4. `GET /api/releases/:version?draft=1` permits draft review without auth.
 5. `POST /api/releases/:version/publish` requires both architectures, rechecks
    their bytes, freezes the release and atomically changes latest. Published
    version files/metadata cannot be replaced or deleted through this API.
@@ -131,7 +126,7 @@ A future GC must prove non-reference against the catalog before deleting objects
 Interrupted completion may require starting a new upload session. Neither issue
 makes incomplete bytes public; operational cleanup is not falsely claimed.
 
-## Authorized agent workflow
+## Release client workflow
 
 Build and test native ARM64 and x86_64 Mozhi on their actual targets first. Do
 not relabel 3.10/3.11, execute unverified downloads, or publish test ELF fixtures.
@@ -150,32 +145,24 @@ node site/agent/releases.mjs rollback --version PREVIOUS_PUBLISHED_VERSION
 
 ### Version-pinned 3.12.0 command
 
-The `release:3.12` script pins `--version 3.12.0`; it contains no credential and
-never publishes automatically. On your trusted Bash terminal, load the **same**
-strong upload key configured as `mz_API_KEY` in the target Netlify context:
+The `release:3.12` script pins `--version 3.12.0`; it needs no API key and
+never publishes automatically:
 
 ```bash
-read -rsp 'Mozhi upload API key: ' mz_API_KEY; printf '\n'
-export mz_API_KEY
 # These are paths to verified raw ELF binaries, not .tar.gz archives.
 npm --prefix site run release:3.12 -- upload --arch linux-x86_64 --file /path/to/linux-x86_64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
 npm --prefix site run release:3.12 -- upload --arch linux-aarch64 --file /path/to/linux-aarch64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
 npm --prefix site run release:3.12 -- inspect
 # Only after reviewing both binaries and separately approving publication:
 # npm --prefix site run release:3.12 -- publish
-unset mz_API_KEY
 ```
 
 Commands default to production, which must have the API deployed first. For the
 currently working preview, append
 `--origin https://deploy-preview-13--cbmz.netlify.app` to each command. The client
-rejects missing keys, keys shorter than 32 characters and header newlines before
-making requests. Never use `set -x`, paste the key into source, or send database
-credentials to the release client. This does not provision or rotate Netlify
-secrets; the operator sets those privately.
-
-Set the upload key privately in the agent environment. `--origin` accepts only a
-trusted HTTPS deployment origin; redirects are rejected to prevent leaking keys.
+sends no Authorization header. No environment key setup is needed. Do not send
+database credentials to the release client. `--origin` accepts an HTTPS deployment
+origin; redirects are rejected.
 Native runtime version/startup execution remains a publisher/installer check;
 the backend **never executes arbitrary uploaded binaries**.
 
@@ -184,10 +171,10 @@ the backend **never executes arbitrary uploaded binaries**.
 `node --test server/distribution.test.mjs` uses the **real installed NxDB SDK**
 against an explicitly labeled local HTTP contract fixture backed by real SQLite.
 It tests SDK serialization, auth headers, private storage, checksums, ELF machines,
-manual publication, immutable releases, rollback, streaming, auth failure,
+keyless manual publication, immutable releases, rollback, streaming, validation,
 traversal and sanitized errors. It is **not** live NxDB authentication/storage
 verification. A healthy deployed `/api/health` proves explicit live authentication,
-schema setup and the private 1 MiB storage round trip; a real authorized upload/publish/rollback round trip is still
+schema setup and the private 1 MiB storage round trip; a real upload/publish/rollback round trip is still
 required before claiming complete production integration. Never publish fixture
 binaries for this purpose. Keep the existing proven downloads until that gate.
 

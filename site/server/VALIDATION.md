@@ -52,31 +52,24 @@ configuration and support for the official SDK token credential form. They are
 historical failures, not the current preview result. Production deployment at
 https://cbmz.netlify.app is not certified by these preview checks.
 
-## Upload-key rename deployment gate
+## Current access policy — keyless by explicit owner request
 
-The current code uses the case-sensitive `mz_API_KEY` solely for the Mozhi
-upload/publish API. The historical successful live runs above predate this rename.
-Set `mz_API_KEY` privately in Netlify Functions for the target context and rerun
-readiness after redeploying. The old upload-key setting is no longer read.
-Database ID/password/token configuration and SDK options are unchanged; the Mozhi
-API key is never supplied to `NxDB.connect()`. No secret was provisioned by this
-code change, and a new successful live run is not yet claimed.
+The owner explicitly requested no API key, including for upload. Current server
+and client code no longer read an upload/publish key or require Authorization.
+Upload, draft review, publish, rollback and draft deletion are all anonymous.
+Anyone who reaches the deployment can mutate the release catalog within the
+remaining validation/rate/immutability limits. Checksums and ELF validation do
+not authenticate the publisher; official release trust is therefore not assured.
 
-## Production credentials
+NxDB SDK authentication is unchanged: configure database ID/password or
+`NXDB_ID`/`NXDB_TOKEN` privately in Netlify Functions. `NODE_ENV=production` and
+`MAX_UPLOAD_SIZE=16777216` remain documented settings. No database secret is
+exposed to clients. All upload-key environment settings are now unused.
 
-Set credentials privately in Netlify with Functions scope and the appropriate
-production context, then redeploy. Required database configuration is either
-`NXMIRROR_APP_DB_ID` + `NXMIRROR_APP_DB_PASSWORD`, or `NXDB_ID` + `NXDB_TOKEN`.
-An independent random `mz_API_KEY` of at least 32 characters is required
-in either case. It must differ from the database password/token.
-`NODE_ENV=production` and `MAX_UPLOAD_SIZE=16777216` are the documented settings.
-
-The user selected production with a strong key. Do not hardcode `mztest`, add a
-short-key exception, or expose any key in browser code. Upload authorization uses
-`Authorization: Bearer <mz_API_KEY>`; `/api/health` is a public readiness
-endpoint, not the upload endpoint. Never paste values into chat, logs, issue
-bodies or this file. Positive authenticated access with the production key has
-not been tested by this agent.
+The historical live successes above predate this policy change. Rerun deployment
+readiness after redeploying. The updated probe submits only an invalid upload
+operation with no auth and expects validation HTTP 400, with no release/session
+created. This is not a new live upload/publish success claim.
 
 ## Gates still required
 
@@ -88,7 +81,7 @@ not been tested by this agent.
    review metadata and licensing, and separately authorize publish. Test fixtures
    must never be used as public releases. No automatic seeding is performed.
 3. Verify live versioned/latest downloads and exact SHA256, both native installer
-   targets, previous-version access, authenticated rollback and published-delete
+   targets, previous-version access, keyless rollback and published-delete
    rejection on the actual service.
 4. Beyond the passed concurrent-CAS startup smoke check, verify sustained NxDB
    concurrent-write durability, storage throughput and the

@@ -1,4 +1,4 @@
-// Public deployment checks only. No API key, release writes or secret output.
+// Keyless deployment checks only. No valid release writes or secret output.
 import assert from "node:assert/strict";
 const origin = new URL(process.argv[2] ?? "https://cbmz.netlify.app");
 if (
@@ -25,11 +25,7 @@ for (let attempt = 0; attempt < 10; attempt++) {
       status: response.status,
       missing: Array.isArray(health.missing_configuration)
         ? health.missing_configuration.filter((role) =>
-            [
-              "database_identity",
-              "database_authentication",
-              "upload_authentication",
-            ].includes(role),
+            ["database_identity", "database_authentication"].includes(role),
           )
         : [],
       error:
@@ -78,23 +74,16 @@ assert.ok(
   ready,
   "Live NxDB health/authentication/schema check did not pass. Do not claim production integration.",
 );
-const unauthorized = await fetch(new URL("/api/releases/upload", origin), {
+// An invalid operation must reach validation without authorization, creating
+// no upload session, binary, draft or publication.
+const invalidOperation = await fetch(new URL("/api/releases/upload", origin), {
   method: "POST",
   redirect: "error",
   headers: { "Content-Type": "application/json" },
   body: "{}",
 });
-assert.equal(unauthorized.status, 401);
-const invalidKey = await fetch(new URL("/api/releases/upload", origin), {
-  method: "POST",
-  redirect: "error",
-  headers: {
-    "Content-Type": "application/json",
-    Authorization: "Bearer invalid-test-key-not-a-credential",
-  },
-  body: "{}",
-});
-assert.equal(invalidKey.status, 401);
+assert.equal(invalidOperation.status, 400);
+assert.equal((await invalidOperation.json()).error, "invalid_upload_operation");
 const releases = await fetch(new URL("/api/releases", origin), {
   redirect: "error",
 });
@@ -107,5 +96,5 @@ const installer = await fetch(new URL("/install.sh", origin), {
 assert.equal(installer.status, 200);
 assert.ok((await installer.text()).startsWith("#!/bin/sh"));
 console.log(
-  "Live SDK authentication/schema/private storage/concurrent CAS, public catalog, unauthorized-write rejection and single installer delivery passed. Authorized binary upload/publish/rollback is a separate manual gate.",
+  "Live SDK authentication/schema/private storage/concurrent CAS, public catalog, keyless upload validation and single installer delivery passed. Actual binary upload/publish/rollback is a separate manual gate.",
 );

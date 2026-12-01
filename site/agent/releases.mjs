@@ -5,6 +5,7 @@ import { readFile, stat, open } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 const { values, positionals } = parseArgs({
+  args: process.argv.slice(2),
   allowPositionals: true,
   options: {
     origin: { type: "string", default: "https://cbmz.netlify.app" },
@@ -27,18 +28,12 @@ if (
   origin.hash
 )
   throw Error("A trusted HTTPS origin is required");
-const key = process.env.mz_API_KEY;
-if (!key || key.length < 32 || /[\r\n]/.test(key))
-  throw Error(
-    "Set mz_API_KEY privately to an independent random key of at least 32 characters; never pass it as an argument",
-  );
 async function api(path, method = "GET", body) {
   const r = await fetch(new URL(path, origin), {
     method,
     redirect: "error",
     signal: AbortSignal.timeout(55000),
     headers: {
-      Authorization: `Bearer ${key}`,
       ...(Buffer.isBuffer(body)
         ? {
             "Content-Type": "application/octet-stream",
