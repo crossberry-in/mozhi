@@ -1,5 +1,14 @@
 // Keyless deployment checks only. No valid release writes or secret output.
 import assert from "node:assert/strict";
+process.on("uncaughtException", (error) => {
+  const message = String(error.message)
+    .slice(0, 1000)
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+  console.error(`::error title=Live readiness failure::${message}`);
+  process.exitCode = 1;
+});
 const origin = new URL(process.argv[2] ?? "https://cbmz.netlify.app");
 if (
   origin.protocol !== "https:" ||
@@ -82,19 +91,26 @@ const invalidOperation = await fetch(new URL("/api/releases/upload", origin), {
   headers: { "Content-Type": "application/json" },
   body: "{}",
 });
-assert.equal(invalidOperation.status, 400);
+assert.equal(
+  invalidOperation.status,
+  400,
+  "Keyless invalid upload must return validation HTTP 400",
+);
 assert.equal((await invalidOperation.json()).error, "invalid_upload_operation");
 const releases = await fetch(new URL("/api/releases", origin), {
   redirect: "error",
 });
-assert.equal(releases.status, 200);
+assert.equal(releases.status, 200, "Public catalog must return HTTP 200");
 const catalog = await releases.json();
 assert.ok(Array.isArray(catalog.releases));
 const installer = await fetch(new URL("/install.sh", origin), {
   redirect: "error",
 });
-assert.equal(installer.status, 200);
-assert.ok((await installer.text()).startsWith("#!/bin/sh"));
+assert.equal(installer.status, 200, "Public installer must return HTTP 200");
+assert.ok(
+  (await installer.text()).startsWith("#!/bin/sh"),
+  "Installer must be shell, not HTML",
+);
 console.log(
   "Live SDK authentication/schema/private storage/concurrent CAS, public catalog, keyless upload validation and single installer delivery passed. Actual binary upload/publish/rollback is a separate manual gate.",
 );
