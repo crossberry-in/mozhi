@@ -194,8 +194,27 @@ try {
         signal: AbortSignal.timeout(55000),
       });
       assert.equal(r.status, 200);
-      assert.equal(Number(r.headers.get("content-length")), entry.size);
-      assert.equal(sha(Buffer.from(await r.arrayBuffer())), entry.sha256);
+      // Netlify can omit Content-Length on a streamed response. Never infer
+      // successful transfer from headers alone: require exact bytes AND SHA256.
+      const length = r.headers.get("content-length");
+      if (length !== null) assert.equal(Number(length), entry.size);
+      const bytes = Buffer.from(await r.arrayBuffer());
+      assert.equal(
+        bytes.length,
+        entry.size,
+        `${prefix}/${arch}: downloaded size`,
+      );
+      assert.equal(sha(bytes), entry.sha256);
+      console.log(
+        JSON.stringify({
+          check: "download",
+          prefix,
+          architecture: arch,
+          size: bytes.length,
+          sha256: sha(bytes),
+          content_length_header: length,
+        }),
+      );
     }
   }
   console.log(

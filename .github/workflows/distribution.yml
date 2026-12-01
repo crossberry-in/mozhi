@@ -86,3 +86,27 @@ jobs:
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
         run: node site/agent/release-312.mjs "$RELEASE_ORIGIN" --publish
+  live-native-312:
+    name: Published 3.12.0 native download (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch' && inputs.release_312
+    needs: release-312
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: SHA256 before execution, exact version and native smoke for versioned/latest URLs
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+          RELEASE_ARCH: ${{ matrix.target }}
+        run: node site/agent/verify-live-312.mjs "$RELEASE_ORIGIN" "$RELEASE_ARCH"
