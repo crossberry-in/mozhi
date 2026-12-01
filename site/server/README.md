@@ -50,7 +50,11 @@ can terminate a stream; clients must verify the final file checksum and retry.
 Public downloads do not reveal storage URLs, object IDs, database IDs or keys.
 
 Cold initialization validates configuration, authenticates explicitly and creates
-namespaced tables. Existing/unrelated database tables are not changed. A single
+namespaced tables. It then uploads, downloads, SHA256-verifies and deletes a
+private 1 MiB capability-probe object under a random system-only path. This is
+not a release, never public, and never changes latest. Health succeeds only after
+this actual SDK private storage round trip passes; a cleanup failure fails closed.
+The probe runs once per cold service instance, not once per healthy warm request. Existing/unrelated database tables are not changed. A single
 SQLite compare-and-swap catalog UPDATE commits immutable published metadata,
 latest selection and audit event together. Storage objects remain private and
 are not public until referenced by that catalog. Underlying NxDB concurrent
@@ -132,8 +136,8 @@ against an explicitly labeled local HTTP contract fixture backed by real SQLite.
 It tests SDK serialization, auth headers, private storage, checksums, ELF machines,
 manual publication, immutable releases, rollback, streaming, auth failure,
 traversal and sanitized errors. It is **not** live NxDB authentication/storage
-verification. A healthy deployed `/api/health` proves explicit live authentication
-and schema setup; a real authorized upload/publish/rollback round trip is still
+verification. A healthy deployed `/api/health` proves explicit live authentication,
+schema setup and the private 1 MiB storage round trip; a real authorized upload/publish/rollback round trip is still
 required before claiming complete production integration. Never publish fixture
 binaries for this purpose. Keep the existing proven downloads until that gate.
 

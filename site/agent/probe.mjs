@@ -7,6 +7,7 @@ if (
 )
   throw Error("Expected official site or its Netlify preview");
 let ready = false;
+let last = { status: 0, error: "no_response" };
 for (let attempt = 0; attempt < 10; attempt++) {
   try {
     const response = await fetch(new URL("/api/health", origin), {
@@ -20,6 +21,13 @@ for (let attempt = 0; attempt < 10; attempt++) {
     } catch {
       health = { error: "non_json_response" };
     }
+    last = {
+      status: response.status,
+      error:
+        typeof health.error === "string" && /^[a-z_]{1,80}$/.test(health.error)
+          ? health.error
+          : "none",
+    };
     console.log(
       JSON.stringify({
         check: "health",
@@ -34,6 +42,7 @@ for (let attempt = 0; attempt < 10; attempt++) {
       response.ok &&
       health.status === "ok" &&
       health.nxdb === "connected" &&
+      health.binary_storage === "private_startup_round_trip_verified" &&
       health.sdk?.package === "nxmirror-db" &&
       health.sdk?.version === "1.1.1"
     ) {
@@ -51,6 +60,10 @@ for (let attempt = 0; attempt < 10; attempt++) {
   }
   if (attempt < 9) await new Promise((resolve) => setTimeout(resolve, 6000));
 }
+if (!ready)
+  console.log(
+    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}. No release was published.`,
+  );
 assert.ok(
   ready,
   "Live NxDB health/authentication/schema check did not pass. Do not claim production integration.",

@@ -152,6 +152,40 @@ export function createService({
           fail(503, "nxdb_sqlite_unavailable");
         await db.query("SELECT 1 AS connected");
         await db.exec(schema);
+        // Private capability probe: non-release bytes, never public or latest.
+        const probe = Buffer.alloc(CHUNK_SIZE, 0x4d);
+        let objectId;
+        try {
+          const stored = await db.storage.upload({
+            path: `mozhi-distribution-system/probes/${randomUUID()}`,
+            file: probe,
+            mime: "application/octet-stream",
+            public: false,
+          });
+          if (
+            typeof stored?.id !== "string" ||
+            !stored.id ||
+            stored.public === true
+          )
+            fail(503, "nxdb_private_storage_probe_failed");
+          objectId = stored.id;
+          const fetched = Buffer.from(await db.storage.download(objectId));
+          if (
+            fetched.length !== probe.length ||
+            digest(fetched) !== digest(probe)
+          )
+            fail(503, "nxdb_storage_integrity_probe_failed");
+        } catch {
+          fail(503, "nxdb_storage_probe_failed");
+        } finally {
+          if (objectId) {
+            try {
+              await db.storage.delete(objectId);
+            } catch {
+              fail(503, "nxdb_storage_probe_cleanup_failed");
+            }
+          }
+        }
         return db;
       })().catch((e) => {
         connection = undefined;
@@ -511,6 +545,7 @@ export function createService({
           status: "ok",
           backend: "node",
           nxdb: "connected",
+          binary_storage: "private_startup_round_trip_verified",
           sdk: { package: "nxmirror-db", version: SDK_VERSION },
         });
       }
