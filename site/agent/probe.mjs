@@ -35,6 +35,9 @@ for (let attempt = 0; attempt < 4; attempt++) {
     }
     last = {
       status: response.status,
+      request_id: response.headers.get("x-request-id") ?? "absent",
+      implementation:
+        response.headers.get("x-mozhi-backend-revision") ?? "unknown",
       missing: Array.isArray(health.missing_configuration)
         ? health.missing_configuration.filter((role) =>
             ["database_identity", "database_authentication"].includes(role),
@@ -45,6 +48,10 @@ for (let attempt = 0; attempt < 4; attempt++) {
           ? health.error
           : "none",
     };
+    if (!response.ok)
+      console.log(
+        `::warning title=Backend readiness attempt::HTTP ${last.status}; ${last.error}; request ${last.request_id}; implementation ${last.implementation}`,
+      );
     console.log(
       JSON.stringify({
         check: "health",
@@ -83,7 +90,7 @@ for (let attempt = 0; attempt < 4; attempt++) {
 }
 if (!ready)
   console.log(
-    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}; missing roles: ${last.missing.join(",") || "none"}. No release was published.`,
+    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}; request ${last.request_id}; implementation ${last.implementation}; missing roles: ${last.missing.join(",") || "none"}. No release was published.`,
   );
 assert.ok(
   ready,

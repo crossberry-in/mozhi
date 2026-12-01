@@ -711,6 +711,7 @@ export function createService({
     return context.run({ requestId }, async () => {
       const response = await handleInner(req, options);
       response.headers.set("X-Request-ID", requestId);
+      response.headers.set("X-Mozhi-Backend-Revision", "cas-returning-v2");
       return response;
     });
   }

@@ -331,14 +331,33 @@ export function createProbes({
           changes.push(
             typeof result.changes === "number" ? result.changes : null,
           );
-          if (
-            returned(
-              result,
-              { id, revision: 1, owner: candidates[index] },
-              "nxdb_concurrent_cas_probe_failed",
+          try {
+            if (
+              returned(
+                result,
+                { id, revision: 1, owner: candidates[index] },
+                "nxdb_concurrent_cas_probe_failed",
+              )
             )
-          )
-            winners.push(candidates[index]);
+              winners.push(candidates[index]);
+          } catch (error) {
+            note({
+              event: "nxdb_cas_statement_invalid",
+              probe_run_id: probeRun,
+              worker_index: index,
+              returned_rows: Array.isArray(result?.rows)
+                ? result.rows.length
+                : null,
+              truncated: !!result?.truncated,
+              id_matches: result?.rows?.[0]?.id === id,
+              owner_matches: result?.rows?.[0]?.owner === candidates[index],
+              revision_type: typeof result?.rows?.[0]?.revision,
+              revision_one: result?.rows?.[0]?.revision === 1,
+              reported_changes:
+                typeof result?.changes === "number" ? result.changes : null,
+            });
+            throw error;
+          }
         }
         const persisted = await db.query(
           `SELECT id,revision,owner FROM ${PROBE_TABLE} WHERE id=?`,

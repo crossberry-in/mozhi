@@ -113,9 +113,16 @@ it is not a claim of remote provider testing.
 
 Live preview and native CI passed at `c8e28f6`:
 https://github.com/crossberry-in/mozhi/actions/runs/46727932779
-Both native CPU jobs and real deployed preview readiness succeeded. The live job
+Both native CPU jobs and real deployed preview readiness succeeded **in that run**. The live job
 requires the new `returning-owner-v2` header, so an older cached success cannot
-satisfy the gate. Production deployment/verification is pending at this stage.
+satisfy the gate. However subsequent preview runs **failed**, so this is not a stable readiness
+claim: run 46728402411 reported `nxdb_storage_probe_cleanup_failed`; run
+46728894318 at `b0b31ff` reported `nxdb_concurrent_cas_probe_failed`. Both native
+CPU jobs still passed. **Production merge/deployment is blocked** until these
+real-provider failures are understood. Health remains fail-closed. Read-only
+live production verification has not been run with these undeployed changes.
+Additional fixed-shape statement diagnostics and per-attempt request IDs identify
+the matching server logs without publishing provider records or credentials.
  `verify-backend.mjs` performs only GETs: concurrent health checks with
 new proof headers/request IDs, unchanged latest metadata, pinned raw binary hashes
 and complete unchanged install.sh bytes. It uploads/publishes no releases.
