@@ -11,17 +11,17 @@ export const metadata: Metadata = {
     process.env.SITE_URL ||
       process.env.DEPLOY_PRIME_URL ||
       process.env.URL ||
-      "http://localhost:3000",
+      "https://cbmz.netlify.app",
   ),
   title: { default: "Mozhi — Code in your language.", template: "%s · Mozhi" },
   description:
-    "Meet Mozhi: a programming language with a native toolchain, a web platform, and a bigger vision. Explore the language, documentation and Universal Build System roadmap.",
+    "Mozhi is a proprietary closed-source programming language with a native toolchain and web platform. Explore CLI guides, language documentation and the Universal Build System roadmap. All Rights Reserved.",
   applicationName: "Mozhi",
   icons: { icon: "/brand/mozhi-logo.png", apple: "/brand/mozhi-logo.png" },
   openGraph: {
     title: "Mozhi — Code in your language.",
     description:
-      "A small language. A bigger possibility. Explore Mozhi and build something of your own.",
+      "A small language. A bigger possibility. Proprietary Software – All Rights Reserved. Explore Mozhi documentation and examples.",
     type: "website",
     images: [
       {

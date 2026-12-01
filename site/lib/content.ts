@@ -1,4 +1,5 @@
-export const repository = "https://github.com/crossberry-in/mozhi";
+export const productStatus = "Proprietary Software – All Rights Reserved.";
+export const copyright = "© 2026 Mozhi. All Rights Reserved.";
 export const examples = [
   {
     id: "hello",
@@ -31,8 +32,15 @@ export const examples = [
 
 export const docEntries = [
   {
+    title: "Install Mozhi",
+    description:
+      "Verified Linux and Android Linux installation, update and uninstall.",
+    href: "/install/",
+    category: "Start here",
+  },
+  {
     title: "Quick start",
-    description: "Build the native CLI and run your first program.",
+    description: "Install the published CLI and run your first program.",
     href: "/docs/#quick-start",
     category: "Start here",
   },
@@ -82,6 +90,12 @@ export const docEntries = [
     title: "Roadmap",
     description: "The path toward the Universal Build System.",
     href: "/roadmap/",
+    category: "Project",
+  },
+  {
+    title: "Software terms",
+    description: "Proprietary closed-source software and distribution terms.",
+    href: "/legal/",
     category: "Project",
   },
 ];

@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   ArrowRight,
-  ArrowUpRight,
   Box,
   Braces,
   Check,
@@ -13,7 +12,6 @@ import {
   Layers3,
   ShieldCheck,
 } from "lucide-react";
-import { repository } from "@/lib/content";
 
 export const metadata: Metadata = {
   title: "Roadmap",
@@ -48,8 +46,8 @@ const phases = [
       "Export registration + proposed mz-abi-v1",
       "One tested C integration",
     ],
-    link: `${repository}/blob/main/docs/UNIVERSAL_312_DESIGN.md`,
-    linkLabel: "Read the engineering design",
+    link: "/docs/#compiler",
+    linkLabel: "Understand the compiler and ABI",
   },
   {
     number: "03",
@@ -97,7 +95,7 @@ export default function Roadmap() {
       <div className="page-heading">
         <span className="kicker">
           <span />
-          BUILT STEP BY STEP. IN THE OPEN.
+          BUILT STEP BY STEP. WITH INTENTION.
         </span>
         <h1>
           A bigger vision.
@@ -149,33 +147,27 @@ export default function Roadmap() {
                   </li>
                 ))}
               </ul>
-              {phase.link &&
-                (phase.link.startsWith("/") ? (
-                  <Link className="text-link" href={phase.link}>
-                    {phase.linkLabel}
-                    <ArrowRight size={14} />
-                  </Link>
-                ) : (
-                  <a className="text-link" href={phase.link}>
-                    {phase.linkLabel}
-                    <ArrowUpRight size={14} />
-                  </a>
-                ))}
+              {phase.link && (
+                <Link className="text-link" href={phase.link}>
+                  {phase.linkLabel}
+                  <ArrowRight size={14} />
+                </Link>
+              )}
             </div>
           </article>
         ))}
       </div>
-      <div className="roadmap-contribute">
+      <div className="roadmap-progress">
         <Cpu size={25} />
-        <h2>Good foundations take a community.</h2>
+        <h2>Good foundations. Thoughtful progress.</h2>
         <p>
-          Try the working core, inspect the design, and help us build the next
-          step.
+          Explore the documented core, understand the limitations, and follow
+          the next step.
         </p>
-        <a className="button button-green" href={`${repository}/issues`}>
-          Join the conversation
-          <ArrowUpRight size={15} />
-        </a>
+        <Link className="button button-green" href="/releases/">
+          Follow project announcements
+          <ArrowRight size={15} />
+        </Link>
       </div>
     </div>
   );

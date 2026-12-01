@@ -1,7 +1,15 @@
 import { expect, test } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-const routes = ["/", "/docs/", "/playground/", "/roadmap/", "/releases/"];
+const routes = [
+  "/",
+  "/docs/",
+  "/playground/",
+  "/roadmap/",
+  "/releases/",
+  "/legal/",
+  "/install/",
+];
 
 for (const width of [360, 390, 768, 1440]) {
   test(`all pages fit a ${width}px viewport`, async ({ page }) => {
@@ -67,11 +75,11 @@ test("profile tabs show the correct copyable command", async ({
   await expect(page.locator(".install-command code")).toContainText("@3.10.0");
   await page.getByRole("button", { name: /Native 3.12 dev/ }).click();
   await expect(page.locator(".install-command code")).toContainText(
-    "cargo build --offline",
+    "mz --version",
   );
   await page.getByRole("button", { name: "Copy install command" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
-    "cargo build --offline",
+    "mz --version",
   );
 });
 
@@ -118,3 +126,109 @@ for (const route of routes) {
     expect(result.violations).toEqual([]);
   });
 }
+
+test("all pages retain proprietary notices and use only local product links", async ({
+  page,
+}) => {
+  for (const route of routes) {
+    await page.goto(route);
+    const footer = page.locator("footer");
+    await expect(
+      footer.getByText("© 2026 Mozhi. All Rights Reserved.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      footer.getByText("Proprietary Software – All Rights Reserved.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      page.locator('a[href*="github.com"], a[href*="githubusercontent.com"]'),
+    ).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(
+      /MIT licensed|Built in the open|Explore the source|Build from source/i,
+    );
+  }
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Search documentation", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill("terms");
+  await dialog.getByRole("link", { name: /Software terms/ }).click();
+  await expect(page).toHaveURL(/\/legal\//);
+});
+
+test("installer commands copy exact verified scripts and public endpoints match", async ({
+  page,
+  context,
+  request,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/install/");
+  const script = await request.get("/install.sh");
+  expect(script.status()).toBe(200);
+  expect(script.headers()["content-type"]).toContain("text/plain");
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256")
+    .update(await script.body())
+    .digest("hex");
+  expect(await (await request.get("/install.sha256")).text()).toBe(
+    `${hash}  install.sh\n`,
+  );
+  for (const [title, action] of [
+    ["Install the verified interpreter", "install"],
+    ["Update the managed installation", "update"],
+    ["Check a managed installation", "status"],
+    ["Uninstall the managed installation", "uninstall"],
+  ]) {
+    const block = page.locator(".doc-code").filter({ hasText: title });
+    await block.getByRole("button", { name: "Copy code", exact: true }).click();
+    const command = await page.evaluate(() => navigator.clipboard.readText());
+    expect(command).toContain(hash);
+    expect(command).toContain("https://cbmz.netlify.app/install.sh");
+    expect(command).toContain("sha256sum -c -\n");
+    expect(command).toContain(`sh "$work/install.sh" ${action}\n`);
+    expect(command).not.toContain("\\n  set");
+    const { spawnSync } = await import("node:child_process");
+    expect(spawnSync("sh", ["-n"], { input: command }).status).toBe(0);
+    if (action === "install") {
+      // Actually run the copied bootstrap with a substituted, corrupt download.
+      // The pinned checksum must stop it before any downloaded code executes.
+      const { mkdtempSync, writeFileSync, existsSync, rmSync } =
+        await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const temp = mkdtempSync(join(tmpdir(), "mozhi-bootstrap-"));
+      try {
+        writeFileSync(
+          join(temp, "curl"),
+          `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then shift; printf 'touch "$HOME/unverified-executed"\\n' > "$1"; exit 0; fi
+  shift
+done
+exit 1
+`,
+          { mode: 0o755 },
+        );
+        const result = spawnSync("sh", ["-c", command], {
+          env: {
+            ...process.env,
+            HOME: temp,
+            PATH: temp + ":" + process.env.PATH,
+          },
+          encoding: "utf8",
+          timeout: 10000,
+        });
+        expect(result.status).not.toBe(0);
+        expect(result.stdout + result.stderr).toContain("FAILED");
+        expect(existsSync(join(temp, "unverified-executed"))).toBe(false);
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    }
+  }
+  await page.goto("/");
+  await page.getByRole("link", { name: "Install Mozhi", exact: true }).click();
+  await expect(page).toHaveURL(/\/install\//);
+});

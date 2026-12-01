@@ -1,18 +1,19 @@
 "use client";
 
-import { GithubIcon } from "@/components/github-icon";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  BookOpen,
+  ShieldCheck,
   ArrowUpRight,
   Command,
   Menu,
   Search,
   X,
 } from "lucide-react";
-import { docEntries, repository } from "@/lib/content";
+import { copyright, docEntries, productStatus } from "@/lib/content";
 
 export function Brand({ footer = false }: { footer?: boolean }) {
   return (
@@ -38,7 +39,7 @@ export function Header() {
   const input = useRef<HTMLInputElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const links = [
-    { title: "Why Mozhi", href: "/#why-mozhi" },
+    { title: "Install", href: "/install/" },
     { title: "Docs", href: "/docs/" },
     { title: "Playground", href: "/playground/" },
     { title: "Roadmap", href: "/roadmap/" },
@@ -117,15 +118,13 @@ export function Header() {
                 <Command size={10} />K
               </kbd>
             </button>
-            <a
-              className="github-link"
-              href={repository}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Mozhi on GitHub"
+            <Link
+              className="header-docs-link"
+              href="/docs/"
+              aria-label="Mozhi documentation"
             >
-              <GithubIcon size={20} />
-            </a>
+              <BookOpen size={20} />
+            </Link>
             <button
               className="mobile-toggle"
               onClick={() => setMenu(!menu)}
@@ -214,18 +213,12 @@ export function Footer() {
           <Brand footer />
           <p>
             A language to make things.
-            <br />A community to make it better.
+            <br />
+            Built with intention.
           </p>
           <div className="footer-social">
-            <a
-              href={repository}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="GitHub"
-            >
-              <GithubIcon size={19} />
-            </a>
-            <span>Made with curiosity.</span>
+            <ShieldCheck size={19} />
+            <span>{productStatus}</span>
           </div>
         </div>
         <div className="footer-column">
@@ -238,34 +231,20 @@ export function Footer() {
           <h3>Project</h3>
           <Link href="/roadmap/">Roadmap</Link>
           <Link href="/releases/">Release status</Link>
-          <a href={`${repository}/blob/main/LICENSE`}>
-            MIT license
-            <ArrowUpRight size={12} />
-          </a>
+          <Link href="/legal/">Software terms</Link>
         </div>
         <div className="footer-column">
-          <h3>Build together</h3>
-          <a href={repository}>
-            Source code
-            <ArrowUpRight size={12} />
-          </a>
-          <a href={`${repository}/issues`}>
-            Report an issue
-            <ArrowUpRight size={12} />
-          </a>
-          <a href={`${repository}/pulls`}>
-            Contribute
-            <ArrowUpRight size={12} />
-          </a>
+          <h3>Keep exploring</h3>
+          <Link href="/install/">Installation guide</Link>
+          <Link href="/docs/#compiler">Compiler &amp; interpreter</Link>
+          <Link href="/docs/#packages">MZX documentation</Link>
         </div>
       </div>
       <div className="container footer-bottom">
-        <span>
-          © {new Date().getUTCFullYear()} Mozhi. Code in your language.
-        </span>
+        <span>{copyright}</span>
         <span>
           <span className="status-dot" />
-          Built in the open<span className="footer-divider">/</span>
+          Closed-source language<span className="footer-divider">/</span>
           <span lang="ta">மொழி</span>
         </span>
       </div>

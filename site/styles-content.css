@@ -87,7 +87,7 @@
 .sidebar-group > a:hover {
   color: #285b3d;
 }
-.sidebar-source {
+.sidebar-reference {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
@@ -611,21 +611,21 @@
   margin-top: 5px;
   font-size: 10px;
 }
-.roadmap-contribute {
+.roadmap-progress {
   text-align: center;
   margin-top: 55px;
   border-top: 1px solid #e0e6d6;
   padding-top: 45px;
 }
-.roadmap-contribute > svg {
+.roadmap-progress > svg {
   color: #606d50;
   margin-bottom: 15px;
 }
-.roadmap-contribute h2 {
+.roadmap-progress h2 {
   font-size: 27px;
   letter-spacing: -1px;
 }
-.roadmap-contribute p {
+.roadmap-progress p {
   font-size: 12px;
   color: #606b54;
   margin-bottom: 25px;
@@ -893,7 +893,7 @@
     padding-top: 0;
   }
   .sidebar-tip,
-  .sidebar-source {
+  .sidebar-reference {
     display: none;
   }
   .breadcrumbs {
@@ -1183,14 +1183,14 @@
   .roadmap-page {
     padding-bottom: 45px;
   }
-  .roadmap-contribute {
+  .roadmap-progress {
     margin-top: 36px;
     padding-top: 30px;
   }
-  .roadmap-contribute h2 {
+  .roadmap-progress h2 {
     font-size: 24px;
   }
-  .roadmap-contribute p {
+  .roadmap-progress p {
     font-size: 11px;
   }
   .release-page {
@@ -1253,4 +1253,35 @@
   .not-found p {
     font-size: 11px;
   }
+}
+
+.legal-article {
+  max-width: 760px;
+  margin-inline: auto;
+}
+
+.install-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 22px;
+  margin: 26px 0;
+}
+.install-sections a {
+  color: var(--green-dark, #23583c);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font-size: 13px;
+}
+.installer-hash {
+  overflow-wrap: anywhere;
+}
+.install-article .doc-section {
+  scroll-margin-top: 100px;
+}
+.install-article li {
+  margin-bottom: 12px;
+}
+.install-article .doc-bottom {
+  flex-wrap: wrap;
+  gap: 16px;
 }
