@@ -9,6 +9,8 @@ import {
   readlink,
   stat,
   symlink,
+  unlink,
+  cp,
   rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -135,4 +137,36 @@ test("actual immutable native archive: new shell installation and verification f
     active,
   );
   assert.equal((await stat(link)).size, binary.length);
+  // Correct SHA/ELF with a wrong exact release version must still fail.
+  metadata.version = "3.99.0";
+  metadata.files[target].url = `/3.99.0/${target}.bin`;
+  metadata.files[target].sha256 = sha(binary);
+  await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
+  r = run();
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes("Runtime version mismatch"));
+  assert.equal(
+    await readlink(join(home, ".local/share/mozhi-distribution/current")),
+    active,
+  );
+  // Simulate an interrupted activation with a receipt-verified candidate.
+  const store = join(home, ".local/share/mozhi-distribution");
+  const candidate = "releases/3.12.0.AbCd1234";
+  await cp(join(store, active), join(store, candidate), { recursive: true });
+  await writeFile(
+    join(store, ".transaction.json"),
+    JSON.stringify({ old: active, new: candidate, had_bin: 1 }),
+  );
+  await unlink(join(store, "current"));
+  await symlink(candidate, join(store, "current"));
+  // Even a failed subsequent download must first restore the previous link.
+  metadata.version = "3.12.0";
+  metadata.files[target].url = `/3.12.0/${target}.bin`;
+  metadata.files[target].sha256 = "0".repeat(64);
+  await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
+  r = run();
+  assert.notEqual(r.status, 0);
+  assert.equal(await readlink(join(store, "current")), active);
+  await assert.rejects(stat(join(store, candidate)));
+  await assert.rejects(stat(join(store, ".transaction.json")));
 });

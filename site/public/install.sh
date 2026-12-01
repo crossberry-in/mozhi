@@ -60,7 +60,7 @@ recover_transaction() {
  current=$(readlink "$STORE/current" 2>/dev/null || true)
  [ "$current" = "$new" ] || [ "$current" = "$old" ] || fail 'Current link changed; recovery blocked.'
  if [ -e "$LINK" ] || [ -L "$LINK" ]; then [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$TARGET" ] || fail 'Foreign bin destination preserved; recovery blocked.'; fi
- if [ -n "$old" ]; then atomic_link "$STORE/current" "$old"; else [ ! -L "$STORE/current" ] || rm "$STORE/current"; fi
+ if [ -n "$old" ]; then check_receipt "$old"; atomic_link "$STORE/current" "$old"; else [ ! -L "$STORE/current" ] || rm "$STORE/current"; fi
  if [ "$had_bin" = 0 ] && [ -L "$LINK" ]; then rm "$LINK"; fi
  if [ -d "$STORE/$new" ]; then check_receipt "$new"; rm "$STORE/$new/mz" "$STORE/$new/receipt.json" "$STORE/$new/metadata.json" "$STORE/$new/LICENSE"; rmdir "$STORE/$new"; fi
  rm "$STORE/.transaction.json"
@@ -78,6 +78,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 private_path "$BIN_DIR"; private_path "$STORE"; owned_link
+# Recover an existing journal before network/preflight; an unavailable latest
+# release must not prevent restoration after an interrupted activation.
+if [ -e "$STORE/.transaction.json" ] || [ -L "$STORE/.transaction.json" ]; then
+ regular "$STORE/.owner"; [ "$(cat "$STORE/.owner")" = "$OWNER" ] || fail 'Unrecognized recovery store.'
+ if [ -e "$STORE/.lock" ] || [ -L "$STORE/.lock" ]; then regular "$STORE/.lock"; fi
+ exec 9>>"$STORE/.lock"; flock -n 9 || fail 'Another installer is running.'; LOCKED=1
+ recover_transaction
+fi
 mkdir -p "$HOME/.local/share"
 TEMP=$(mktemp -d "$HOME/.local/share/.mozhi-preflight.XXXXXXXX")
 get() { curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$3" "$BASE$1" -o "$2"; }
@@ -116,7 +124,7 @@ private_path "$STORE"; private_path "$BIN_DIR"
 if [ ! -e "$STORE/.owner" ]; then [ -z "$(ls -A "$STORE")" ] || fail 'Refusing to adopt a nonempty unowned store.'; printf '%s\n' "$OWNER" > "$STORE/.owner"; fi
 regular "$STORE/.owner"; [ "$(cat "$STORE/.owner")" = "$OWNER" ] || fail 'Store ownership mismatch.'
 if [ -e "$STORE/.lock" ] || [ -L "$STORE/.lock" ]; then regular "$STORE/.lock"; fi
-exec 9>>"$STORE/.lock"; flock -n 9 || fail 'Another installer is running.'; LOCKED=1
+if [ "$LOCKED" = 0 ]; then exec 9>>"$STORE/.lock"; flock -n 9 || fail 'Another installer is running.'; LOCKED=1; fi
 recover_transaction
 owned_link
 if [ -e "$STORE/current" ] || [ -L "$STORE/current" ]; then [ -L "$STORE/current" ] || fail 'Foreign current file preserved.'; fi
