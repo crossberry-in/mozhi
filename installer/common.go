@@ -1,14 +1,15 @@
 package main
 
 import (
- "bytes"
- "crypto/sha256"
- "encoding/hex"
- "encoding/json"
- "errors"
- "io"
- "regexp"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
 )
+
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Reject duplicate JSON keys: last-key-wins is unsuitable for security metadata.
@@ -71,4 +72,3 @@ func decodeJSON(data []byte, out any) error {
 }
 
 func sum(data []byte) string { d := sha256.Sum256(data); return hex.EncodeToString(d[:]) }
-

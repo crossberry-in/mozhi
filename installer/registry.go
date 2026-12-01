@@ -38,7 +38,6 @@ type registryDetail struct {
 	Versions []versionRecord `json:"versions"`
 }
 
-
 func originURL(base, raw string) (string, error) {
 	b, e := url.Parse(base)
 	if e != nil || b.Scheme != "https" || b.Host == "" || b.User != nil {

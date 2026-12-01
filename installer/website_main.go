@@ -4,15 +4,16 @@
 package main
 
 import (
- "errors"
- "fmt"
- "net/http"
- "os"
- "os/exec"
- "path/filepath"
- "runtime"
- "strings"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 )
+
 const usage = `mz-installer 0.2.0 — Mozhi 3.12.0 experimental native installer
 Usage: mz-installer install
        mz-installer update
@@ -27,33 +28,68 @@ Not the npm interpreter/launcher or a complete universal multi-language system.
 No sudo, shell-profile changes or replacement of unrelated mz commands.
 Update reinstalls this installer's approved 3.12.0 release, not arbitrary latest.
 `
+
 func userConfig(target string) (config, error) {
- home, e := os.UserHomeDir()
- if e != nil || !filepath.IsAbs(home) || filepath.Clean(home) != home || home == "/" || strings.ContainsAny(home,"\x00\r\n") {
-  return config{}, errors.New("HOME must be an absolute user directory")
- }
- return config{Registry:officialRegistry, Client:http.DefaultClient, Target:target, Root:filepath.Join(home,".local/share/mozhi-native"), BinDir:filepath.Join(home,".local/bin"), Verify:verifyRuntime},nil
+	home, e := os.UserHomeDir()
+	if e != nil || !filepath.IsAbs(home) || filepath.Clean(home) != home || home == "/" || strings.ContainsAny(home, "\x00\r\n") {
+		return config{}, errors.New("HOME must be an absolute user directory")
+	}
+	return config{Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Verify: verifyRuntime}, nil
 }
 func execute(args []string) error {
- if len(args)==0 || len(args)==1 && (args[0]=="help" || args[0]=="--help") { fmt.Print(usage); return nil }
- if len(args)!=1 { return errors.New("expected one command; use help") }
- if args[0]=="version" || args[0]=="--version" { fmt.Printf("mz-installer %s (Mozhi %s experimental native; %s/%s)\n",installerVersion,languageVersion,runtime.GOOS,runtime.GOARCH); return nil }
- target,e:=platform(runtime.GOOS,runtime.GOARCH); if e!=nil{return e}
- if os.Getenv("ANDROID_ROOT")!="" || os.Getenv("ANDROID_DATA")!="" { return errors.New("native Android is unsupported; use a supported Debian/Ubuntu Linux environment") }
- c,e:=userConfig(target); if e!=nil{return e}
- switch args[0] {
- case "install","update":
-  // Resolve conflicts locally before network or mutation.
-  if _,e=c.ownedBin();e!=nil{return e}
-  if args[0]=="update" { if e=c.doctor();e!=nil{return errors.New("update needs a verified managed installation; use install first")} }
-  fmt.Printf("Detected %s; installing experimental native Mozhi %s\n",target,languageVersion)
-  if e=c.install("");e!=nil{return e}
-  fmt.Printf("Mozhi %s (experimental native)\nInstalled: %s\n",languageVersion,c.bin())
-  if p,e:=exec.LookPath("mz");e!=nil || p!=c.bin(){fmt.Println(`For this terminal: export PATH="$HOME/.local/bin:$PATH"; hash -r`)}
-  return nil
- case "status","doctor": return c.doctor()
- case "uninstall": return c.uninstall()
- default:return errors.New("unknown command; use help")
- }
+	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
+		fmt.Print(usage)
+		return nil
+	}
+	if len(args) != 1 {
+		return errors.New("expected one command; use help")
+	}
+	if args[0] == "version" || args[0] == "--version" {
+		fmt.Printf("mz-installer %s (Mozhi %s experimental native; %s/%s)\n", installerVersion, languageVersion, runtime.GOOS, runtime.GOARCH)
+		return nil
+	}
+	target, e := platform(runtime.GOOS, runtime.GOARCH)
+	if e != nil {
+		return e
+	}
+	if os.Getenv("ANDROID_ROOT") != "" || os.Getenv("ANDROID_DATA") != "" {
+		return errors.New("native Android is unsupported; use a supported Debian/Ubuntu Linux environment")
+	}
+	c, e := userConfig(target)
+	if e != nil {
+		return e
+	}
+	switch args[0] {
+	case "install", "update":
+		// Resolve conflicts locally before network or mutation.
+		if _, e = c.ownedBin(); e != nil {
+			return e
+		}
+		if args[0] == "update" {
+			if e = c.doctor(); e != nil {
+				return errors.New("update needs a verified managed installation; use install first")
+			}
+		}
+		fmt.Printf("Detected %s; installing experimental native Mozhi %s\n", target, languageVersion)
+		if e = c.install(""); e != nil {
+			return e
+		}
+		fmt.Printf("Mozhi %s (experimental native)\nInstalled: %s\n", languageVersion, c.bin())
+		if p, e := exec.LookPath("mz"); e != nil || p != c.bin() {
+			fmt.Println(`For this terminal: export PATH="$HOME/.local/bin:$PATH"; hash -r`)
+		}
+		return nil
+	case "status", "doctor":
+		return c.doctor()
+	case "uninstall":
+		return c.uninstall()
+	default:
+		return errors.New("unknown command; use help")
+	}
 }
-func main(){if e:=execute(os.Args[1:]);e!=nil{fmt.Fprintln(os.Stderr,"mz-installer:",e);os.Exit(1)}}
+func main() {
+	if e := execute(os.Args[1:]); e != nil {
+		fmt.Fprintln(os.Stderr, "mz-installer:", e)
+		os.Exit(1)
+	}
+}

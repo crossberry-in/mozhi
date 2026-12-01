@@ -115,8 +115,8 @@ jobs:
           chmod +x ../target/website-release/mz-installer-0.2.0-${{ matrix.target }}
           ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} version
           ../target/website-release/mz-installer-0.2.0-${{ matrix.target }} help
-      # No credentials or automatic publication. Both native jobs must pass
-      # before the user-authorized release is uploaded with gh.
+      # Pre-publication native tests execute the actual runtime through a mocked
+      # HTTPS transport. A separate live website gate runs after deployment.
   verified-export:
     # The editing environment can reach api.github.com but not Actions' blob
     # storage. Transfer the exact gate-passed artifact through the private

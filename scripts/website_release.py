@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '3.12.0'
 TARGETS = {'linux-x86_64':62,'linux-aarch64':183}
-ORIGIN = 'https://github.com/crossberry-in/mozhi-doc/releases/download/v3.12.0/'
+ORIGIN = 'https://cbmz.netlify.app/install/'
 def digest(b): return hashlib.sha256(b).hexdigest()
 def main():
     p=argparse.ArgumentParser(description=__doc__)
