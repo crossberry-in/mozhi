@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   ArrowRight,
-  ArrowUpRight,
   BookOpen,
   ChevronRight,
   CircleHelp,
@@ -12,7 +11,6 @@ import {
   Terminal,
 } from "lucide-react";
 import { CodeBlock } from "@/components/ui";
-import { repository } from "@/lib/content";
 
 export const metadata: Metadata = {
   title: "Documentation",
@@ -31,6 +29,7 @@ const sections = [
     label: "THE LANGUAGE",
     links: [
       { id: "language", name: "Language basics" },
+      { id: "compiler", name: "Compiler & interpreter" },
       { id: "stdin", name: "Terminal input" },
     ],
   },
@@ -62,10 +61,10 @@ export default function Docs() {
             ))}
           </div>
         ))}
-        <a className="sidebar-source" href={`${repository}/tree/main/docs`}>
-          Full source manual
-          <ArrowUpRight size={13} />
-        </a>
+        <Link className="sidebar-reference" href="/releases/">
+          Release compatibility
+          <ArrowRight size={13} />
+        </Link>
         <div className="sidebar-tip">
           <CircleHelp size={17} />
           <strong>A little help, offline.</strong>
@@ -109,19 +108,27 @@ export default function Docs() {
             <span>01</span>Your first five minutes
           </h2>
           <p>
-            The 3.12 native development CLI is built from source. You’ll need a
-            Rust toolchain and host linker on Linux. Local validation is x86_64;
-            the existing native architecture also targets AArch64, but the
-            newest changes are not verified there yet.
+            Mozhi is proprietary closed-source software. To try the previously
+            published full-language CLI, use Node.js 22+ and the pinned npm
+            installation below. Check the terms supplied with that release and
+            verify the installed version before following profile-specific
+            commands.
           </p>
           <CodeBlock
-            title="Build from source"
-            code={`git clone ${repository}.git\ncd mozhi\ncargo build --offline --locked --release -p mozhi -p mozhi-engine\n./target/release/mz --version`}
+            title="Install the published CLI"
+            code="npm install -g @crossberryweb/mozhi@3.10.0"
           />
           <p>
-            Use <code>./target/release/mz</code> below, or add its directory to
-            your <code>PATH</code>. Building it does not update another
-            installed CLI.
+            Run <code>mz --version</code> to identify your installed CLI. Native
+            3.12 is in development with no public package documented yet; its
+            package and standalone commands below require that matching runtime
+            and are not supported by the npm 3.10 CLI.
+          </p>
+          <p>
+            On Ubuntu or Debian, the{" "}
+            <Link href="/install/">official verified Linux installer</Link>{" "}
+            installs the 3.10 interpreter without Node.js. It does not include
+            npm-launcher package/app commands.
           </p>
           <h3>Write your first program</h3>
           <p>
@@ -153,7 +160,7 @@ export default function Docs() {
           </p>
           <div className="profile-list">
             <div>
-              <span className="tag tag-green">SOURCE DEVELOPMENT</span>
+              <span className="tag tag-green">NATIVE DEVELOPMENT</span>
               <h3>Native 3.12.0</h3>
               <p>
                 Scalar syntax, Rust native JIT, stdin, MIR and the new MZX
@@ -185,9 +192,9 @@ export default function Docs() {
             </div>
           </div>
           <p>
-            The interpreter sources in this repository have migrated to C++17.
-            Its source version remains 3.10.0; this does not imply a new
-            published npm binary.
+            The broader interpreter is implemented in C++17, with its existing
+            3.10.0 version kept separate from the Rust native scalar toolchain.
+            Implementation changes do not imply a newly published npm binary.
           </p>
         </section>
         <section id="language" className="doc-section">
@@ -210,12 +217,33 @@ export default function Docs() {
             These scalar examples do not imply support for arrays, objects,
             closures, string concatenation, imports, shell calls or web APIs in
             the native CLI. For the broader interpreter language, follow the
-            version-scoped repository guides.
+            profile-specific installation and CLI guidance on this site.
           </p>
           <Link className="text-link" href="/playground/">
             Explore more examples
             <ArrowRight size={15} />
           </Link>
+        </section>
+        <section id="compiler" className="doc-section">
+          <h2>Compiler &amp; interpreter</h2>
+          <p>
+            The native scalar toolchain is implemented in Rust: supported Mozhi
+            programs pass through typed MIR and verification before execution by
+            a lazy native JIT. Existing W^X, fuel, depth and output protections
+            remain part of that runtime. The broader C++17 interpreter provides
+            the separate full-language web, package and app profile.
+          </p>
+          <p>
+            MZX package version 2.0, legacy MIR version 1.0 and scalar runtime
+            ABI 1 are separate compatibility contracts. The proposed foreign
+            module ABI, export registration and language adapters are planned,
+            not usable APIs today. Native modules are not inherently sandboxed.
+          </p>
+          <p>
+            Current package-core validation is Linux x86_64. The existing native
+            architecture also targets AArch64, but the newest changes are not
+            certified there. WASM and new OS backends remain planned.
+          </p>
         </section>
         <section id="stdin" className="doc-section">
           <h2>
@@ -271,13 +299,14 @@ export default function Docs() {
             both. These are not ZIP archives, and <code>chmod +x</code> does not
             convert MIR into an executable.
           </p>
-          <a
-            className="text-link"
-            href={`${repository}/blob/main/docs/UNIVERSAL_312_FORMAT.md`}
-          >
-            Read the exact format specification
-            <ArrowUpRight size={15} />
-          </a>
+          <p>
+            Package 2.0 uses a 96-byte header and a single 64-byte artifact
+            index, with a maximum total size of 16 MiB. Its manifest identifies
+            the scalar profile and minimum runtime. Unknown versions, flags,
+            kinds, targets, noncanonical offsets, trailing bytes and corrupt
+            inner MIR are rejected. The scalar runtime ABI remains 1; proposed
+            foreign adapters use a separate, not-yet-implemented ABI contract.
+          </p>
         </section>
         <section id="standalone" className="doc-section">
           <h2>
@@ -312,22 +341,22 @@ export default function Docs() {
               </div>
               <ArrowRight size={17} />
             </Link>
-            <a href={`${repository}/tree/main/docs`}>
+            <Link href="/releases/#validation">
               <Code2 size={20} />
               <div>
-                <strong>Go deeper in the source</strong>
-                <p>Design, runtime and test evidence.</p>
+                <strong>Understand release validation</strong>
+                <p>Runtime profiles and platform limitations.</p>
               </div>
-              <ArrowUpRight size={17} />
-            </a>
+              <ArrowRight size={17} />
+            </Link>
           </div>
         </section>
         <div className="doc-bottom">
-          <span>Grounded in the repository’s implementation reports.</span>
-          <a href={`${repository}/issues`}>
-            Improve this guide
-            <ArrowUpRight size={12} />
-          </a>
+          <span>Profile-specific documentation for the Mozhi toolchain.</span>
+          <Link href="/legal/">
+            Software terms
+            <ArrowRight size={12} />
+          </Link>
         </div>
       </article>
     </div>

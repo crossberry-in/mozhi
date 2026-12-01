@@ -1,0 +1,15 @@
+Mozhi Official Website
+
+© 2026 Mozhi. All Rights Reserved.
+Proprietary Software – All Rights Reserved.
+
+Mozhi is a proprietary closed-source programming language. No permission to
+copy, modify, redistribute or sublicense Mozhi's proprietary implementation or
+this website is granted by this notice. Any permissions must be provided
+separately by the rights holder.
+
+Distributed software releases remain subject to the terms accompanying each
+release. This notice does not retroactively replace those terms.
+
+Third-party components retain their respective ownership, notices and applicable
+terms. Those notices and obligations are not replaced by this notice.

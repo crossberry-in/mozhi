@@ -1,0 +1,29 @@
+{
+  "version": "3.10.0",
+  "profile": "Published interpreter executable (not the npm command launcher)",
+  "archive": {
+    "url": "https://registry.npmjs.org/@crossberryweb/mozhi/-/mozhi-3.10.0.tgz",
+    "sha256": "5d445c1e43b73d59bda1e2ae9bf64fda7fe2831f0e483615709b10eeeca8f262",
+    "size": 8097555,
+    "npmIntegrity": "sha512-idGDCYvKmp3klSSaKtw0+weHWWpa/vJT0oaBaf9HQDjJMhIuWkrtSK5+82PLIyGkdAPTwFzz+aIh1OeNelwPCQ==",
+    "metadata": "https://registry.npmjs.org/@crossberryweb%2fmozhi/3.10.0"
+  },
+  "terms": {
+    "member": "package/LICENSE",
+    "sha256": "8015faa96f4668fcaeb70be04f853fab71999b804f6c7edb0ae5d859b03d7216"
+  },
+  "targets": {
+    "x86_64": {
+      "member": "package/bin/mozhi-linux-x86_64",
+      "sha256": "caf0da617fb956f761457bb847a120197f648253e51c51e735d3191dc256b6ca",
+      "size": 13637272,
+      "validation": "Official binary SHA256 and native Linux x86_64 version/program execution verified"
+    },
+    "arm64": {
+      "member": "package/bin/mozhi-linux-arm64",
+      "sha256": "8ea049fb90cf8d7f02e8a17427830c1639262e4c7a7607aa27cb6a4c1505945b",
+      "size": 14309192,
+      "validation": "Official binary SHA256 and ELF64 AArch64 structure verified; not hardware execution in this task"
+    }
+  }
+}

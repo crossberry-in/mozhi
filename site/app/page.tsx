@@ -1,10 +1,10 @@
-import { GithubIcon } from "@/components/github-icon";
 import Link from "next/link";
 import {
   ArrowDown,
   ArrowRight,
   ArrowUpRight,
   Box,
+  BookOpen,
   Braces,
   Check,
   ChevronRight,
@@ -17,7 +17,6 @@ import {
   Waypoints,
 } from "lucide-react";
 import { ExampleWindow, Faq, InstallCommand } from "@/components/ui";
-import { repository } from "@/lib/content";
 
 export default function Home() {
   return (
@@ -49,30 +48,25 @@ export default function Home() {
               build something that’s yours.
             </p>
             <div className="hero-buttons">
-              <Link className="button button-green" href="/docs/">
-                Start building
+              <Link className="button button-green" href="/install/">
+                Install Mozhi
                 <ArrowRight size={17} />
               </Link>
-              <a
-                className="button button-light"
-                href={repository}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <GithubIcon size={17} />
-                Explore the source
+              <Link className="button button-light" href="/playground/">
+                <Code2 size={17} />
+                Explore the examples
                 <ArrowUpRight size={14} />
-              </a>
+              </Link>
             </div>
             <InstallCommand />
             <div className="hero-meta">
               <span>
                 <Check size={13} />
-                MIT licensed
+                Proprietary software
               </span>
               <span>
                 <Check size={13} />
-                Built in the open
+                Closed-source language
               </span>
               <span>
                 <Check size={13} />
@@ -133,8 +127,7 @@ export default function Home() {
           </span>
           <i />
           <span>
-            <GitBranch size={19} />
-            An open roadmap
+            <GitBranch size={19} />A clear roadmap
           </span>
         </div>
       </section>
@@ -152,8 +145,8 @@ export default function Home() {
             </h2>
           </div>
           <p>
-            Start with something familiar. Explore what’s underneath. Help shape
-            what comes next.
+            Start with something familiar. Explore the language. Follow what
+            comes next.
           </p>
         </div>
         <div className="feature-grid">
@@ -380,10 +373,10 @@ export default function Home() {
             good on you.
           </h2>
           <p>Something else on your mind?</p>
-          <a className="text-link" href={`${repository}/issues`}>
-            Let’s talk on GitHub
+          <Link className="text-link" href="/docs/">
+            Explore the documentation
             <ArrowUpRight size={16} />
-          </a>
+          </Link>
         </div>
         <Faq
           items={[
@@ -403,8 +396,9 @@ export default function Home() {
               answer: (
                 <p>
                   Use npm 3.10.0 for the published full-language CLI (Node.js
-                  22+). Build native 3.12.0 from source to explore the scalar
-                  JIT and MZX package core. They support different features.{" "}
+                  22+). Native 3.12.0 is in development; its scalar JIT and MZX
+                  package core are documented, but no public 3.12 package is
+                  available. The profiles support different features.{" "}
                   <Link href="/docs/#profiles">Compare the profiles.</Link>
                 </p>
               ),
@@ -432,13 +426,14 @@ export default function Home() {
               ),
             },
             {
-              question: "How can I contribute?",
+              question: "What are Mozhi’s usage terms?",
               answer: (
                 <p>
-                  Read the source, try the documented examples, report a
-                  reproducible issue or open a focused pull request. Mozhi’s
-                  repository is MIT licensed, and its roadmap is open to
-                  explore.
+                  Mozhi is proprietary closed-source software. All rights are
+                  reserved. You can explore the language documentation and
+                  examples; use of each distributed release is governed by its
+                  accompanying terms.{" "}
+                  <Link href="/legal/">Read the software terms.</Link>
                 </p>
               ),
             },
@@ -457,18 +452,18 @@ export default function Home() {
             starts with a line of code.
           </h2>
           <div className="hero-buttons">
-            <Link className="button button-green" href="/docs/">
+            <Link className="button button-green" href="/install/">
               Write your first line
               <ArrowRight size={16} />
             </Link>
-            <a className="button button-light" href={repository}>
-              <GithubIcon size={17} />
-              Build with us
+            <Link className="button button-light" href="/releases/">
+              <BookOpen size={17} />
+              See what’s available
               <ArrowUpRight size={13} />
-            </a>
+            </Link>
           </div>
           <span className="cta-signoff">
-            Open. Thoughtful. A little more possible.
+            Thoughtful. Purposeful. A little more possible.
           </span>
         </div>
       </section>

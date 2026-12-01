@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   readFileSync,
+  readdirSync,
   existsSync,
   mkdtempSync,
   writeFileSync,
@@ -15,7 +16,15 @@ import { tmpdir } from "node:os";
 const root = resolve(new URL("../", import.meta.url).pathname);
 const repo = resolve(root, "..");
 const out = join(root, "out");
-const routes = ["/", "/docs/", "/playground/", "/roadmap/", "/releases/"];
+const routes = [
+  "/",
+  "/docs/",
+  "/playground/",
+  "/roadmap/",
+  "/releases/",
+  "/legal/",
+  "/install/",
+];
 
 test("all pages are statically exported with titles and one main landmark", () => {
   for (const route of routes) {
@@ -48,13 +57,18 @@ test("all same-origin page, image, script and stylesheet links resolve in the st
   }
 });
 
-test("brand assets preserve the supplied originals", () => {
-  for (const name of ["mozhi-logo.png", "mozhi-banner.png"]) {
-    assert.deepEqual(
-      readFileSync(join(root, "public/brand", name)),
-      readFileSync(join(repo, "docs/assets", name)),
-    );
-  }
+test("logo remains original and proprietary banner retains the original dimensions", () => {
+  assert.deepEqual(
+    readFileSync(join(root, "public/brand/mozhi-logo.png")),
+    readFileSync(join(repo, "docs/assets/mozhi-logo.png")),
+  );
+  const banner = readFileSync(join(root, "public/brand/mozhi-banner.png"));
+  assert.deepEqual(
+    banner.subarray(0, 8),
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  );
+  assert.equal(banner.readUInt32BE(16), 1536);
+  assert.equal(banner.readUInt32BE(20), 1024);
 });
 
 test("site stays private, isolated and excluded from source release archives", () => {
@@ -155,5 +169,85 @@ test("source tar exclusions omit the website and preserve compiler code", () => 
     assert.doesNotMatch(listing, /site|netlify/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+function textFiles(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    return entry.isDirectory()
+      ? textFiles(path)
+      : /\.(?:tsx?|m?js|html|json|txt|md|css)$/.test(entry.name)
+        ? [path]
+        : [];
+  });
+}
+
+test("all public pages and the 404 display the exact proprietary and copyright notices", () => {
+  for (const route of [
+    ...routes.map((route) => join(out, route, "index.html")),
+    join(out, "404.html"),
+  ]) {
+    const html = readFileSync(route, "utf8");
+    assert.ok(
+      html.includes("Proprietary Software – All Rights Reserved."),
+      route,
+    );
+    assert.ok(html.includes("© 2026 Mozhi. All Rights Reserved."), route);
+    assert.doesNotMatch(
+      html,
+      /MIT licen[sc]e|built in the open|explore the source|source code|build from source/i,
+    );
+  }
+});
+
+test("first-party content and the complete static export have no public implementation links", () => {
+  const files = [
+    ...["app", "components", "lib", "public"].flatMap((name) =>
+      textFiles(join(root, name)),
+    ),
+    join(root, "README.md"),
+    join(root, "LICENSE.txt"),
+  ];
+  for (const path of files) {
+    assert.doesNotMatch(
+      readFileSync(path, "utf8"),
+      /\bMIT\b|https?:\/\/(?:www\.)?github\.com|open[- ]source|built in the open|cargo build|git clone/i,
+      path,
+    );
+  }
+  for (const path of textFiles(out)) {
+    // Third-party framework bundles can retain their own required notices.
+    // They must never retain Mozhi's old public implementation links or CTAs.
+    assert.doesNotMatch(
+      readFileSync(path, "utf8"),
+      /(?:github\.com|githubusercontent\.com)\/crossberry-in\/mozhi|Explore the source|Build from source|Built in the open|MIT licensed/i,
+      path,
+    );
+  }
+});
+
+test("website ownership metadata changes without altering dependency license metadata", () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const lock = JSON.parse(
+    readFileSync(join(root, "package-lock.json"), "utf8"),
+  );
+  assert.equal(pkg.license, "UNLICENSED");
+  assert.equal(lock.packages[""].license, "UNLICENSED");
+  for (const name of [
+    "react",
+    "react-dom",
+    "next",
+    "lucide-react",
+    "@fontsource-variable/manrope",
+  ]) {
+    const installed = JSON.parse(
+      readFileSync(join(root, "node_modules", name, "package.json"), "utf8"),
+    );
+    assert.equal(
+      lock.packages["node_modules/" + name].license,
+      installed.license,
+      name,
+    );
   }
 });

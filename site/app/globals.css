@@ -256,10 +256,10 @@ svg {
   font-size: 10px;
   color: #626a61;
 }
-.github-link {
+.header-docs-link {
   display: flex;
 }
-.github-link:hover {
+.header-docs-link:hover {
   color: var(--green);
 }
 .mobile-toggle {

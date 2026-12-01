@@ -96,7 +96,7 @@ export function CodeBlock({
         </span>
         <CopyButton text={code} />
       </div>
-      <pre>
+      <pre tabIndex={0} aria-label={`${title} snippet`}>
         <code>{language === "mozhi" ? <Highlight code={code} /> : code}</code>
       </pre>
     </div>
@@ -108,7 +108,7 @@ export function InstallCommand() {
   const code =
     mode === "npm"
       ? "npm install -g @crossberryweb/mozhi@3.10.0"
-      : "cargo build --offline --locked --release -p mozhi -p mozhi-engine";
+      : "mz --version";
   return (
     <div className="install-widget">
       <div className="install-tabs" aria-label="Choose installation profile">
@@ -130,7 +130,7 @@ export function InstallCommand() {
       <p>
         {mode === "npm"
           ? "Node.js 22+ · Published full-language CLI"
-          : "Run from the repository · Rust + host linker · Linux"}
+          : "Check your CLI · Native 3.12 is in development, not a public download"}
       </p>
     </div>
   );
