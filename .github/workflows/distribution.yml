@@ -1,0 +1,112 @@
+name: Node NxDB distribution platform
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'netlify.toml'
+      - '.github/workflows/distribution.yml'
+  workflow_dispatch:
+    inputs:
+      release_312:
+        description: 'Upload, review and publish experimental 3.12.0 (explicit authorization)'
+        type: boolean
+        default: false
+      release_origin:
+        description: 'Official API origin (production must already serve the API)'
+        type: choice
+        options:
+          - https://deploy-preview-13--cbmz.netlify.app
+          - https://cbmz.netlify.app
+        default: https://deploy-preview-13--cbmz.netlify.app
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Node SDK and shell (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install Node dependencies and shell prerequisites
+        working-directory: site
+        run: |
+          npm ci
+          sudo apt-get update -qq
+          sudo apt-get install -y jq
+      - name: Actual SDK contract and native shell installer (not a live NxDB claim)
+        working-directory: site
+        env:
+          MOZHI_SHELL_TEST_ARCHIVE: public/install/mozhi-3.12.0-${{ matrix.target }}.tar.gz
+        run: npm run test:distribution
+      - name: Build and check frontend isolation
+        working-directory: site
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+  live-readiness:
+    name: Live NxDB preview readiness (no release writes)
+    if: github.event_name == 'pull_request'
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require actual deployed SDK authentication instead of assuming success
+        run: node site/agent/probe.mjs https://deploy-preview-${{ github.event.number }}--cbmz.netlify.app
+  release-312:
+    name: Explicitly approved experimental 3.12.0 publication
+    if: github.event_name == 'workflow_dispatch' && inputs.release_312
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: mozhi-release-312
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify pinned archives, upload both drafts, review, publish and verify downloads
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: node site/agent/release-312.mjs "$RELEASE_ORIGIN" --publish
+  live-native-312:
+    name: Published 3.12.0 native download (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch' && inputs.release_312
+    needs: release-312
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: SHA256 before execution, exact version and native smoke for versioned/latest URLs
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+          RELEASE_ARCH: ${{ matrix.target }}
+        run: node site/agent/verify-live-312.mjs "$RELEASE_ORIGIN" "$RELEASE_ARCH"

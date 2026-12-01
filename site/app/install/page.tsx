@@ -1,3 +1,4 @@
+import { ReleaseDistribution } from "@/components/release-distribution";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, ShieldCheck } from "lucide-react";
@@ -45,6 +46,7 @@ export default function Install() {
           <a href="#manage">Update &amp; uninstall</a>
           <a href="#platforms">Platforms &amp; testing</a>
         </nav>
+        <ReleaseDistribution />
         <section className="doc-section" id="linux">
           <h2>01 · Install the native toolchain</h2>
           <p>
