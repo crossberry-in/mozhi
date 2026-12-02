@@ -76,6 +76,20 @@ try {
     [join(root, "site/agent/probe.mjs"), origin.origin],
     { stdio: "inherit", timeout: 240000 },
   );
+  // A backend-only deploy must not switch metadata under an older shell.
+  const shellURL = new URL("/install.sh", origin);
+  shellURL.searchParams.set("validation", randomUUID());
+  const shellResponse = await fetch(shellURL, {
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(55000),
+  });
+  assert.equal(shellResponse.status, 200);
+  assert.deepEqual(
+    Buffer.from(await shellResponse.arrayBuffer()),
+    await readFile(join(root, "site/public/install.sh")),
+    "Deploy the exact archive-aware installer before uploading archives",
+  );
   const existing = await get("/api/releases/3.12.0?draft=1", true);
   const latestBefore = await get("/api/releases/latest", true);
   const notes =

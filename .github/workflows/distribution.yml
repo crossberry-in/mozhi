@@ -7,6 +7,10 @@ on:
       - '.github/workflows/distribution.yml'
   workflow_dispatch:
     inputs:
+      verify_readiness:
+        description: 'Three sequential live readiness checks, no release writes'
+        type: boolean
+        default: false
       verify_backend:
         description: 'Read-only live CAS/health/latest/installer/binary verification'
         type: boolean
@@ -23,6 +27,7 @@ on:
         description: 'Official API origin (production must already serve the API)'
         type: choice
         options:
+          - https://deploy-preview-15--cbmz.netlify.app
           - https://deploy-preview-13--cbmz.netlify.app
           - https://cbmz.netlify.app
         default: https://deploy-preview-13--cbmz.netlify.app
@@ -136,7 +141,7 @@ jobs:
           import {readFile} from 'node:fs/promises';
           import {createHash} from 'node:crypto';
           const origin = process.env.RELEASE_ORIGIN;
-          assert.ok(['https://cbmz.netlify.app','https://deploy-preview-13--cbmz.netlify.app'].includes(origin));
+          assert.ok(['https://cbmz.netlify.app','https://deploy-preview-13--cbmz.netlify.app','https://deploy-preview-15--cbmz.netlify.app'].includes(origin));
           const response = await fetch(new URL('/install.sh?verify=jq-free', origin), {redirect:'error',signal:AbortSignal.timeout(30000)});
           assert.equal(response.status, 200);
           const served = Buffer.from(await response.arrayBuffer());
@@ -146,8 +151,8 @@ jobs:
           JS
   verify-backend:
     name: Live atomic backend and unchanged release verification
-    if: github.event_name == 'workflow_dispatch' && inputs.verify_backend
-    needs: native
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.verify_backend && needs.native.result == 'success' && (needs.release-312.result == 'success' || needs.release-312.result == 'skipped')
+    needs: [native, release-312]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -159,3 +164,21 @@ jobs:
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
         run: node site/agent/verify-backend.mjs "$RELEASE_ORIGIN"
+  verify-readiness:
+    name: Repeated live readiness without release writes
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_readiness
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require three sequential complete proofs before deployment
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: |
+          for check in 1 2 3; do
+            node site/agent/probe.mjs "$RELEASE_ORIGIN" || exit "$?"
+          done
