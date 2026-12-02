@@ -173,7 +173,7 @@ export function validateRuntimeDependencies(binary, arch) {
           ? "/lib/ld-linux-aarch64.so.1\0"
           : "/lib64/ld-linux-x86-64.so.2\0";
       aptAssert(
-        binary.subarray(start, start + size).toString("ascii") === expected,
+        ascii(binary.subarray(start, start + size)) === expected,
         "unsupported_apt_dynamic_loader",
       );
     }
@@ -221,7 +221,7 @@ export function validateRuntimeDependencies(binary, arch) {
     aptAssert(at < strings.length);
     const end = strings.indexOf(0, at);
     aptAssert(
-      end >= at && supplied.has(strings.subarray(at, end).toString("ascii")),
+      end >= at && supplied.has(ascii(strings.subarray(at, end))),
       "undeclared_apt_runtime_dependency",
     );
   }

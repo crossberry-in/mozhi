@@ -568,6 +568,9 @@ test("ELF dynamic dependencies must be supplied by declared libc6/libgcc-s1 pack
   const changed = Buffer.from(binary),
     at = changed.indexOf(Buffer.from("libgcc_s.so.1"));
   assert.ok(at >= 0);
+  const high = Buffer.from(binary);
+  high[at] |= 0x80;
+  assert.throws(() => validateRuntimeDependencies(high, "amd64"));
   changed.write("libfake_.so.1", at, "ascii");
   assert.throws(
     () => validateRuntimeDependencies(changed, "amd64"),
