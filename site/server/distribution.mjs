@@ -163,8 +163,7 @@ export function createService({
     // Deploy-preview diagnostics contain only fixed-shape capability-probe
     // counters/booleans, never provider data, identities, paths or credentials.
     if (
-      env.CONTEXT === "deploy-preview" &&
-      ctx &&
+      ctx?.previewDiagnostics &&
       [
         "nxdb_cas_statement_invalid",
         "nxdb_concurrent_cas_result",
@@ -817,13 +816,19 @@ export function createService({
   }
   function handle(req, options) {
     const requestId = randomUUID();
-    return context.run({ requestId }, async () => {
+    const previewDiagnostics =
+      env.CONTEXT !== "production" &&
+      (env.CONTEXT === "deploy-preview" ||
+        /^deploy-preview-\d+--cbmz\.netlify\.app$/.test(
+          new URL(req.url).hostname,
+        ));
+    return context.run({ requestId, previewDiagnostics }, async () => {
       const response = await handleInner(req, options);
       response.headers.set("X-Request-ID", requestId);
-      response.headers.set("X-Mozhi-Backend-Revision", "cas-returning-v2");
+      response.headers.set("X-Mozhi-Backend-Revision", "cas-returning-v3-diag");
       response.headers.set("X-Mozhi-Archive-Format", "tar.gz-v1");
       if (
-        env.CONTEXT === "deploy-preview" &&
+        context.getStore().previewDiagnostics &&
         response.status === 503 &&
         context.getStore().probeTrace?.length
       )
