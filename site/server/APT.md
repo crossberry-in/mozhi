@@ -245,10 +245,21 @@ does not uninstall or migrate old home-managed installers.
   commands, runtime smoke, no-op upgrade and removal in disposable state/root.
   Altered package hashes, unsigned metadata and missing packages were rejected.
   The host dpkg status hash was unchanged. No sudo/system dpkg writes were used.
-- Native ARM64/Ubuntu/Debian CI results must be recorded after execution. Tests use
-  ephemeral non-official keys and unchanged experimental 3.12.0 binaries. Unit
-  source-catalog stable markers are isolated synthetic metadata, not a published
-  stable release. No fake executable or public test package is produced.
+- GitHub Actions run [46831789971](https://github.com/crossberry-in/mozhi/actions/runs/46831789971)
+  at commit `2cb68ac` passed native ARM64 **and** AMD64 tests on Ubuntu 24.04 and
+  Debian Bookworm containers, including real APT install/commands/smoke/no-op
+  upgrade/remove and tamper rejection. Tests use ephemeral non-official keys and
+  unchanged experimental 3.12.0 binaries. Unit source-catalog stable markers are
+  isolated synthetic metadata, not a published stable release. No fake
+  executable or public test package is produced.
+- That run also verified the actual Netlify PR preview APT routes/authentication
+  guards fail closed without configuration and `/install.sh` matches the
+  existing installer byte-for-byte. This is **surface/guard validation only**,
+  not an activated official repository or live remote-package install proof.
+- Local regression at `7410e27`: distribution **51/51**, static **12/12**,
+  typecheck and formatting passed. Independent authenticated concurrent
+  publications have exactly one winner in the SQLite/real-SDK contract fixture;
+  this does **not** establish the remote provider's atomicity.
 - **Version-changing apt upgrade is not yet certified**: only one genuine source
   runtime is available here. The upgrade command runs against that version as a
   real no-op. Two genuine approved releases are needed for end-to-end version
@@ -259,3 +270,16 @@ does not uninstall or migrate old home-managed installers.
   and verification tools are ready but have not been run with official secrets.
 - No production deployment/publication is performed in this task. It requires
   the requested explicit subsequent approval and successful live preview proof.
+
+
+## Signing dependency notice
+
+The server/offline signer uses unmodified, exact-pinned **OpenPGP.js 6.3.3**
+(`openpgp`), licensed **LGPL-3.0-or-later** (package spelling `LGPL-3.0+`).
+Upstream source: https://github.com/openpgpjs/openpgpjs/tree/v6.3.3 .
+The installed package carries its upstream `LICENSE`; preserve that notice and
+applicable LGPL/GPL terms with any redistribution of the dependency. It is
+loaded as an external server module, not included in the Debian runtime payload
+or the website's client code. This does not relicense Mozhi or its bundled native
+runtime notices. Dependency modifications or alternative bundling need separate
+license review; no such modifications are made here.
