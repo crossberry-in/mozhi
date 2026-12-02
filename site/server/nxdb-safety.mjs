@@ -30,7 +30,7 @@ function transient(e) {
 
 export function createGuard({
   log,
-  operationMs = 4000,
+  operationMs = 8000,
   backoffMs = 100,
   uncertaintyMs = 600000,
   sleep = delay,

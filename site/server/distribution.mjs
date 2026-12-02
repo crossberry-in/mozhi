@@ -238,7 +238,7 @@ export function createService({
                 ...(cfg.password
                   ? { password: cfg.password }
                   : { token: cfg.token }),
-                timeoutMs: 4000,
+                timeoutMs: 8000,
                 retries: 0,
               }),
             { retry: true },

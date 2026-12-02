@@ -61,7 +61,7 @@ header `X-Mozhi-CAS-Proof: returning-owner-v2`; all responses add `X-Request-ID`
   must match the configured ID. Password/token values are never logged.
 - Configuration diagnostics log only the source role, deployment context and
   namespace tag, not database identity/password/token values or hashes.
-- SDK automatic retries are zero. An outer four-second per-operation deadline
+- SDK automatic retries are zero. An outer eight-second per-operation deadline
   also bounds response-body reads. Only idempotent reads/deletes retry (at most
   three attempts, exponential 100/200 ms backoff); ambiguous CAS/upload POSTs
   are never blindly replayed. Connect setup has a 12-second deadline, proof
@@ -152,3 +152,15 @@ run 46825809465; both native CPU suites passed as well. This is one later
 successful run, not a claim that the prior provider failures are explained.
 No production merge/deploy or actual archive release writes were performed.
 See ARCHIVE-DISTRIBUTION.md for the format migration and its separate tests.
+
+
+During the requested deployment attempt, diagnostic run 46826807739 at 9b87678
+proved the new code was serving requests, but its first health attempt timed
+out a SQL query at the four-second operation limit; cleanup correctly reported
+`nxdb_probe_cleanup_pending`, then following requests stayed quarantined.
+The operation and official SDK header limits are now eight seconds, retaining
+all existing whole-probe (25s), cleanup (8s), CAS, no-mutation-retry and unknown-
+outcome safety gates. This addresses an observed premature timeout, not proof
+that the separate earlier provider CAS failures are resolved.
+Preview-only fixed-shape diagnostic headers contain counters/booleans/fixed
+codes, no provider records/IDs/tokens, and are never exposed in production.
