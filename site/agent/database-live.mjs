@@ -131,4 +131,9 @@ for (const r of results)
   console.log(
     `::${r.passed ? "notice" : "error"} title=Live database endpoint::${r.path}: HTTP ${r.http ?? "unavailable"}; ${r.passed ? "PASS" : (r.error ?? "not_ready")}`,
   );
+const health = results.find((r) => r.path === "/api/database/health");
+if (health?.atomic_update)
+  console.log(
+    `::notice title=Live database atomic update::${JSON.stringify(health.atomic_update)}`,
+  );
 if (!report.ready) process.exitCode = 1;
