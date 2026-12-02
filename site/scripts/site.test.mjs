@@ -271,8 +271,12 @@ test("installation page has a discoverable Linux quick start and conditional APT
   );
   assert.match(html, /mz run hello\.mz/);
   assert.match(html, /Do not run the installer with sudo/);
-  assert.match(html, /APT prerequisites/);
-  assert.match(html, /signed-by=\/usr\/share\/keyrings\/mozhi\.gpg/);
-  assert.match(html, /use only after repository activation/);
+  assert.match(html, /APT setup commands are unavailable/);
+  assert.doesNotMatch(html, /sudo apt install mozhi/);
+  assert.doesNotMatch(
+    html,
+    /sudo tee \/etc\/apt\/sources\.list\.d\/mozhi\.list/,
+  );
+  assert.match(html, /Undo the unavailable Mozhi APT source/);
   assert.ok(html.indexOf('id="published-install"') < html.indexOf('id="apt"'));
 });

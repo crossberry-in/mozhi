@@ -17,17 +17,24 @@ type AptStatus = {
     url: string;
   }[];
 };
-const setup = `curl -fsSL https://cbmz.netlify.app/apt/key.gpg \\
-  | sudo gpg --dearmor -o /usr/share/keyrings/mozhi.gpg
+const setup = `(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT HUP INT TERM
 
-echo "deb [arch=arm64,amd64 signed-by=/usr/share/keyrings/mozhi.gpg] https://cbmz.netlify.app/apt stable main" \\
-  | sudo tee /etc/apt/sources.list.d/mozhi.list
+  # Stop on a failed download; do not create a keyring or APT source.
+  curl -fsSL https://cbmz.netlify.app/apt/key.gpg -o "$work/key.asc"
+  gpg --batch --dearmor -o "$work/mozhi.gpg" "$work/key.asc"
+  sudo install -m 0644 "$work/mozhi.gpg" /usr/share/keyrings/mozhi.gpg
 
-sudo apt update
-sudo apt install mozhi
+  echo "deb [arch=arm64,amd64 signed-by=/usr/share/keyrings/mozhi.gpg] https://cbmz.netlify.app/apt stable main" \\
+    | sudo tee /etc/apt/sources.list.d/mozhi.list
 
-mozhi --version
-mz --version`;
+  sudo apt-get -o APT::Update::Error-Mode=any update
+  sudo apt-get install mozhi
+  mozhi --version
+  mz --version
+)`;
 export function AptDistribution() {
   const [status, setStatus] = useState<AptStatus | null>(null);
   useEffect(() => {
@@ -54,7 +61,7 @@ export function AptDistribution() {
           ? "Checking signed repository availability…"
           : status.available
             ? `Latest signed stable package: Mozhi ${status.version}`
-            : "APT is not currently verified as available. Do not add this source until a signed stable snapshot and its official fingerprint are published. Existing installation methods remain available below."}
+            : "APT is not currently verified as available. Do not add this source until a signed stable snapshot and its official fingerprint are published. Other installation instructions are linked below."}
       </p>
       <p>
         Packages target Ubuntu 22.04 or newer and Debian 12 or newer, with GNU
@@ -75,27 +82,53 @@ export function AptDistribution() {
           Metadata valid until <time>{status.valid_until}</time>.
         </p>
       )}
-      <h3>1 · Prepare your system</h3>
-      <CodeBlock
-        title="APT prerequisites · supported Linux systems only"
-        code={`dpkg --print-architecture
+      {status?.available && status.fingerprint ? (
+        <>
+          <h3>1 · Prepare your system</h3>
+          <CodeBlock
+            title="APT prerequisites · supported Linux systems only"
+            code={`dpkg --print-architecture
 sudo apt update
 sudo apt install ca-certificates curl gnupg`}
-      />
-      <p>
-        Continue only if your architecture is listed in the active snapshot and
-        you have independently confirmed the signing fingerprint above.
-      </p>
-      <h3>2 · Add the signed repository and install</h3>
-      <CodeBlock
-        title="Ubuntu / Debian · use only after repository activation"
-        code={setup}
-      />
-      <h3>3 · Update or uninstall</h3>
-      <CodeBlock
-        title="Update and uninstall"
-        code={`sudo apt update\nsudo apt upgrade mozhi\n\n# Remove only the APT-managed package\nsudo apt remove mozhi`}
-      />
+          />
+          <p>
+            Continue only if your architecture is listed in the active snapshot
+            and you have independently confirmed the signing fingerprint above.
+          </p>
+          <h3>2 · Add the signed repository and install</h3>
+          <CodeBlock
+            title="Ubuntu / Debian · use only after repository activation"
+            code={setup}
+          />
+          <h3>3 · Update or uninstall</h3>
+          <CodeBlock
+            title="Update and uninstall"
+            code={`sudo apt update\nsudo apt upgrade mozhi\n\n# Remove only the APT-managed package\nsudo apt remove mozhi`}
+          />
+        </>
+      ) : (
+        <div className="callout">
+          <div>
+            <strong>APT setup commands are unavailable</strong>
+            <p>
+              No available signed stable repository has been confirmed. Do not
+              add the preview or production APT source, and do not bypass 503,
+              missing-key or signature errors. See the{" "}
+              <a href="#published-install">Linux quick start</a> or the{" "}
+              <a href="#linux">pinned binary alternative</a> instead.
+            </p>
+            <p>
+              Already added the unavailable source? Remove only the Mozhi source
+              entry you just created, then refresh APT. This does not uninstall
+              any runtime or remove your projects.
+            </p>
+            <CodeBlock
+              title="Undo the unavailable Mozhi APT source"
+              code={`sudo rm -f /etc/apt/sources.list.d/mozhi.list\nsudo apt update`}
+            />
+          </div>
+        </div>
+      )}
       <p>
         APT manages /usr/bin/mozhi and /usr/bin/mz. It does not migrate or
         delete home-managed installations, edit your shell profile, or remove
