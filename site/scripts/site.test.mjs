@@ -256,3 +256,23 @@ test("website ownership metadata changes without altering dependency license met
     );
   }
 });
+
+test("installation page has a discoverable Linux quick start and conditional APT instructions", () => {
+  const html = readFileSync(join(out, "install/index.html"), "utf8");
+  assert.match(html, /href="#published-install"/);
+  assert.match(html, /id="published-install"/);
+  assert.match(html, /Linux quick start/);
+  assert.match(html, /Check your platform and prerequisites/);
+  assert.match(html, /Install Mozhi as your normal user/);
+  assert.match(html, /Set PATH and run your first program/);
+  assert.match(
+    html,
+    /curl -fsSL https:\/\/cbmz\.netlify\.app\/install\.sh \| sh/,
+  );
+  assert.match(html, /mz run hello\.mz/);
+  assert.match(html, /Do not run the installer with sudo/);
+  assert.match(html, /APT prerequisites/);
+  assert.match(html, /signed-by=\/usr\/share\/keyrings\/mozhi\.gpg/);
+  assert.match(html, /use only after repository activation/);
+  assert.ok(html.indexOf('id="published-install"') < html.indexOf('id="apt"'));
+});

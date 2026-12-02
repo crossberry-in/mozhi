@@ -75,10 +75,23 @@ export function AptDistribution() {
           Metadata valid until <time>{status.valid_until}</time>.
         </p>
       )}
+      <h3>1 · Prepare your system</h3>
+      <CodeBlock
+        title="APT prerequisites · supported Linux systems only"
+        code={`dpkg --print-architecture
+sudo apt update
+sudo apt install ca-certificates curl gnupg`}
+      />
+      <p>
+        Continue only if your architecture is listed in the active snapshot and
+        you have independently confirmed the signing fingerprint above.
+      </p>
+      <h3>2 · Add the signed repository and install</h3>
       <CodeBlock
         title="Ubuntu / Debian · use only after repository activation"
         code={setup}
       />
+      <h3>3 · Update or uninstall</h3>
       <CodeBlock
         title="Update and uninstall"
         code={`sudo apt update\nsudo apt upgrade mozhi\n\n# Remove only the APT-managed package\nsudo apt remove mozhi`}

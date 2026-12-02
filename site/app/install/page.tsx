@@ -42,14 +42,35 @@ export default function Install() {
           </div>
         </div>
         <nav aria-label="Installation sections" className="install-sections">
+          <a href="#published-install">Quick start · Linux</a>
           <a href="#apt">APT · Ubuntu / Debian</a>
-          <a href="#linux">Install</a>
+          <a href="#linux">Pinned binary alternative</a>
           <a href="#downloads">Binary downloads</a>
           <a href="#manage">Update &amp; uninstall</a>
           <a href="#platforms">Platforms &amp; testing</a>
         </nav>
-        <AptDistribution />
+        <section
+          className="doc-section"
+          aria-labelledby="choose-install-heading"
+        >
+          <h2 id="choose-install-heading">Choose your installation method</h2>
+          <p>
+            New to Mozhi? Follow the{" "}
+            <a href="#published-install">Linux quick start</a> to install a
+            published native release as your normal user. Check its stable or
+            experimental label before installing. You do not need Node.js, npm,
+            Python or a compiler.
+          </p>
+          <p>
+            Prefer system packages? The{" "}
+            <a href="#apt">Ubuntu / Debian APT instructions</a> are below. Use
+            them only when that section reports an available signed stable
+            repository. Do not mix installation methods without checking which{" "}
+            <code>mz</code> command is on PATH.
+          </p>
+        </section>
         <ReleaseDistribution />
+        <AptDistribution />
         <section className="doc-section" id="linux">
           <h2>01 · Install the native toolchain</h2>
           <p>
