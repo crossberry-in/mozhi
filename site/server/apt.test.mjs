@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from "node:zlib";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdtemp, rm, mkdir } from "node:fs/promises";
@@ -7,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import * as pgp from "openpgp";
 import { buildDeb } from "../agent/apt-build.mjs";
 import { inspectArchive } from "./release-archive.mjs";
-import { inspectDeb, sha256, indexesFor, releaseText } from "./apt-format.mjs";
+import { inspectDeb, sha256, indexesFor, readTarGz } from "./apt-format.mjs";
 import { signSnapshot, verifySnapshot } from "./apt-signatures.mjs";
 import { fixture } from "./fixtures/sdk-http.mjs";
 const passphrase = "TEST ONLY ephemeral key passphrase";
@@ -500,4 +501,46 @@ test("two independent authenticated publications against the same revision have 
     .get();
   assert.equal(state.revision, 1);
   assert.equal(JSON.parse(state.history).length, 1);
+});
+
+test("Debian payload reader rejects path traversal, absolute paths, links, duplicates and privileged modes", () => {
+  const deb = bytesByArch.amd64;
+  let data;
+  for (let offset = 8; offset < deb.length;) {
+    const h = deb.subarray(offset, offset + 60);
+    const name = h.subarray(0, 16).toString().trim().replace(/\/$/, "");
+    const size = Number(h.subarray(48, 58).toString().trim());
+    if (name === "data.tar.gz")
+      data = deb.subarray(offset + 60, offset + 60 + size);
+    offset += 60 + size + (size % 2);
+  }
+  const tar = gunzipSync(data);
+  function mutate(edit) {
+    const b = Buffer.from(tar);
+    edit(b);
+    b.fill(32, 148, 156);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += b[i];
+    b.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+    return gzipSync(b);
+  }
+  for (const bad of [
+    mutate((b) => {
+      b.fill(0, 0, 100);
+      b.write("../outside", 0);
+    }),
+    mutate((b) => {
+      b.fill(0, 0, 100);
+      b.write("/usr/bin/other", 0);
+    }),
+    mutate((b) => {
+      b[156] = 50;
+      b.write("/outside", 157);
+    }),
+    mutate((b) => {
+      b.write("0004777\0", 100, "ascii");
+    }),
+    gzipSync(Buffer.concat([tar.subarray(0, 512), tar])),
+  ])
+    assert.throws(() => readTarGz(bad));
 });
