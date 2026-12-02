@@ -947,3 +947,27 @@ test("archive upload fails closed on wrong CPU, version, gzip content or complet
     assert.equal((await f.request("/api/releases/latest")).status, 404);
   }
 });
+
+test("only preview failures expose bounded capability counters, never probe IDs/owners/credentials; production logs stay server-only", async (t) => {
+  for (const preview of [true, false]) {
+    const f = await fixture(
+      t,
+      { ...env, CONTEXT: preview ? "deploy-preview" : "production" },
+      { faults: { unsafeCAS: true } },
+    );
+    const r = await f.request("/api/health");
+    assert.equal(r.status, 503);
+    const header = r.headers.get("x-mozhi-preview-probe-trace");
+    assert.equal(!!header, preview);
+    if (preview) {
+      const trace = Buffer.from(header, "base64url").toString("utf8");
+      assert.ok(trace.includes("returning_winners"));
+      assert.ok(!trace.includes(env.NXMIRROR_APP_DB_PASSWORD));
+      assert.ok(!trace.includes(env.NXMIRROR_APP_DB_ID));
+      assert.doesNotMatch(
+        trace,
+        /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/,
+      );
+    }
+  }
+});

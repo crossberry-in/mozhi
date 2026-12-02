@@ -158,11 +158,47 @@ export function createService({
   readinessTtlMs = 30000,
 } = {}) {
   const context = new AsyncLocalStorage();
-  const log = (entry) =>
-    logger({
-      request_id: context.getStore()?.requestId ?? "startup",
-      ...entry,
-    });
+  const log = (entry) => {
+    const ctx = context.getStore();
+    // Deploy-preview diagnostics contain only fixed-shape capability-probe
+    // counters/booleans, never provider data, identities, paths or credentials.
+    if (
+      env.CONTEXT === "deploy-preview" &&
+      ctx &&
+      [
+        "nxdb_cas_statement_invalid",
+        "nxdb_concurrent_cas_result",
+        "nxdb_probe_cleanup_failed",
+        "nxdb_operation_failed",
+      ].includes(entry.event)
+    ) {
+      ctx.probeTrace ??= [];
+      if (ctx.probeTrace.length < 8) {
+        const safe = { event: entry.event };
+        for (const key of [
+          "stage",
+          "code",
+          "attempt",
+          "provider_status",
+          "worker_index",
+          "returned_rows",
+          "truncated",
+          "id_matches",
+          "owner_matches",
+          "revision_type",
+          "revision_one",
+          "reported_changes",
+          "workers",
+          "returning_winners",
+          "persisted_rows",
+          "persisted_revision",
+        ])
+          if (entry[key] !== undefined) safe[key] = entry[key];
+        ctx.probeTrace.push(safe);
+      }
+    }
+    logger({ request_id: ctx?.requestId ?? "startup", ...entry });
+  };
   const guard = createGuard({ log, ...safetyOptions });
   const probes = createProbes({ guard, log, ...probeOptions });
   let connection;
@@ -785,6 +821,18 @@ export function createService({
       const response = await handleInner(req, options);
       response.headers.set("X-Request-ID", requestId);
       response.headers.set("X-Mozhi-Backend-Revision", "cas-returning-v2");
+      response.headers.set("X-Mozhi-Archive-Format", "tar.gz-v1");
+      if (
+        env.CONTEXT === "deploy-preview" &&
+        response.status === 503 &&
+        context.getStore().probeTrace?.length
+      )
+        response.headers.set(
+          "X-Mozhi-Preview-Probe-Trace",
+          Buffer.from(JSON.stringify(context.getStore().probeTrace)).toString(
+            "base64url",
+          ),
+        );
       return response;
     });
   }

@@ -48,6 +48,17 @@ for (let attempt = 0; attempt < 4; attempt++) {
           ? health.error
           : "none",
     };
+    const trace = response.headers.get("x-mozhi-preview-probe-trace");
+    if (!response.ok && trace && trace.length <= 8192) {
+      try {
+        const decoded = JSON.parse(
+          Buffer.from(trace, "base64url").toString("utf8"),
+        );
+        console.log(
+          `::warning title=Preview capability diagnostics::${JSON.stringify(decoded).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`,
+        );
+      } catch {}
+    }
     if (!response.ok)
       console.log(
         `::warning title=Backend readiness attempt::HTTP ${last.status}; ${last.error}; request ${last.request_id}; implementation ${last.implementation}`,
