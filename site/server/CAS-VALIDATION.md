@@ -145,3 +145,10 @@ logs were not accessible in this session. No merge or production deploy was
 performed. The changes are a tested hardening implementation, **not yet a
 completed live-provider repair**. The next investigation requires those safe
 server-side diagnostics; do not send credentials or raw provider data.
+
+
+Subsequent archive-delivery revision `6757caf` passed live preview readiness in
+run 46825809465; both native CPU suites passed as well. This is one later
+successful run, not a claim that the prior provider failures are explained.
+No production merge/deploy or actual archive release writes were performed.
+See ARCHIVE-DISTRIBUTION.md for the format migration and its separate tests.

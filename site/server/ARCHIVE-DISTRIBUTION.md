@@ -123,10 +123,18 @@ path/link/extension/duplicate attacks, actual SDK private archive upload/publish
 streaming and same-executable legacy migration with unchanged old download bytes.
 Client tests prove it uploads gzip bytes and refuses raw .bin before networking.
 Production build/typecheck and 12/12 static export tests pass; formatting passes.
-Native ARM64/x86_64 CI results will be recorded after running the updated suite.
+Updated CI at commit `6757caf` passed on native ARM64 and x86_64, including
+actual archive-based shell setup on each CPU:
+https://github.com/crossberry-in/mozhi/actions/runs/46825809465
+The live preview readiness job also passed **in this run**. Website CI passed:
+https://github.com/crossberry-in/mozhi/actions/runs/46825809464
+This is not an actual NxDB archive upload/download certification: live release
+write/publication and native remote-download jobs were skipped as intended.
 
 **Not deployed or uploaded to production.** PR15's live NxDB CAS/cleanup gate is
-still unresolved (CAS-VALIDATION.md). Its first success was not reproducible.
+not yet demonstrated stable (CAS-VALIDATION.md). An initial pass was followed by
+multiple failed runs, then this archive revision passed. This latest isolated
+success does not establish the root cause or sustained provider reliability.
 Do not claim archive availability, force a merge, bypass health or blindly
 republish a release while this gate fails. After resolution: deploy verified
 preview, run explicit archive attachment/publication, test actual NxDB tar.gz
