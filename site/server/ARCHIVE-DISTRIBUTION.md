@@ -140,3 +140,15 @@ republish a release while this gate fails. After resolution: deploy verified
 preview, run explicit archive attachment/publication, test actual NxDB tar.gz
 and native shell install on both CPUs, then promote and repeat read-only live
 validation. A read-only archive verifier is not evidence until it actually runs.
+
+### Explicit deployment/upload attempt after user approval
+
+Pre-deployment run 46827211013 at `d5c5641` passed both native suites and exact
+preview installer byte delivery, but failed live atomicity: **7 or 8 valid unique
+RETURNING winners out of 8 contenders with persisted revision 1**. Production
+merge/deployment and archive upload/publication were therefore not started.
+This is a real-provider CAS contract violation, not merely an unverified counter
+hypothesis. Full request IDs and evidence are in CAS-VALIDATION.md. The archive
+implementation remains ready for provider-side repair and a new successful gate;
+no archive artifact, original executable, checksum or existing production release
+was replaced. The updated local suite is 41/41 without skips.

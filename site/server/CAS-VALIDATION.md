@@ -164,3 +164,51 @@ outcome safety gates. This addresses an observed premature timeout, not proof
 that the separate earlier provider CAS failures are resolved.
 Preview-only fixed-shape diagnostic headers contain counters/booleans/fixed
 codes, no provider records/IDs/tokens, and are never exposed in production.
+
+## Requested production deployment: confirmed live CAS contract violation
+
+User explicitly authorized deployment and archive upload. Pre-deployment checks
+were run at `d5c5641`, including a separate workflow_dispatch gate, rather than
+promoting the earlier isolated success. Production was **not** merged/deployed
+and **no** release archive was uploaded or published because the gate failed.
+
+Read-only release preflight run:
+https://github.com/crossberry-in/mozhi/actions/runs/46827211013
+
+- Both native ARM64/x86_64 SDK + actual archive installer suites passed.
+- Exact served preview install.sh byte comparison passed.
+- Repeated live readiness failed. The diagnostic code revision was confirmed as
+  `cas-returning-v3-diag`. Each contender still uses its distinct owner token;
+  a returned winner has already passed strict id/revision/that-owner equality.
+
+| Health request ID | Competing statements | Valid RETURNING winners | Persisted rows | Persisted revision | Cleanup |
+| --- | --- | --- | --- | --- | --- |
+| 10ca6854-3acc-4162-9e28-5a6a8a830301 | 8 | 7 | 1 | 1 | completed |
+| 9a88b9e8-bcd4-43d9-8ad6-803a6a2496c1 | 8 | 8 | 1 | 1 | row absence verification failed |
+| 5fc03652-61ec-48d5-8e73-a770d1a5fcb3 | 8 | 7 | 1 | 1 | SQL operation timeout |
+| a382ee95-1d03-466a-a6e4-dc2627ea5998 | 8 | 8 | 1 | 1 | completed |
+
+The final response reported `nxdb_concurrent_cas_probe_failed`. In the eight-
+winner attempts the provider changes counters were also all 1, but they were
+**not used to decide winners**. The per-statement owner proofs themselves show
+the violation. Thus the current remote API does not provide the required atomic
+conditional-update contract: competing writes can all report success against
+revision zero while only one revision-one state remains. This is stronger than
+the earlier local bad-counter reproduction. It does not identify the provider's
+internal implementation or prove the exact cause of historical v1 failures.
+
+Increasing operation timeouts did not solve this actual multiwinner failure.
+Do not increase them further as a supposed CAS fix, serialize only this client's
+probe, replace the proof with affected-row counters, bypass readiness, or retry
+until one isolated success to justify a release. The NxDB SQL write/commit path
+must provide cross-request/cross-instance atomic updates (and acknowledged
+cleanup must remain visible). A per-Function JavaScript mutex cannot guarantee
+that. Upstream provider source/control-plane access was not available here.
+
+The archive publisher now also requires the served installer to equal the exact
+archive-aware source bytes **before any release mutation**, so a partial backend
+rollout cannot switch release metadata under an old shell. The workflow's optional
+post-upload verifier waits for the explicit publication/attachment job; read-only
+readiness and source delivery can be checked separately without release writes.
+Latest local full distribution suite: **41/41 passed**, no skips. The relevant
+website CI at `d5c5641`, run 46827208831, passed. PR15 remains open, not merged.
