@@ -59,7 +59,11 @@ complete license/copyright notices, and version/architecture/hash/channel data
 under `/usr/share/doc/mozhi/`. Permissions are 0755 executables / 0644 documents.
 No maintainer scripts, network hooks, downloaded dependencies or build tools are
 required on the end-user machine. Runtime dependencies: libc6 >= 2.34 and
-libgcc-s1. Package name mozhi, Maintainer Mozhi Official, Section devel, Priority
+libgcc-s1. ELF program headers, dynamic loader and DT_NEEDED SONAMEs are checked
+against this declared system-library profile; RPATH/RUNPATH and undeclared
+libraries fail packaging/publication instead of assuming build-runner libraries
+exist on the user's machine. Future dependency additions need a reviewed
+Depends/validator change. Package name mozhi, Maintainer Mozhi Official, Section devel, Priority
 optional, and exact upstream numeric version are enforced.
 
 The backend independently parses bounded Debian ar and gzip tar archives. Only

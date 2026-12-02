@@ -135,6 +135,97 @@ export function parseControl(text) {
   }
   return result;
 }
+// Restrict dynamic dependencies to the declared libc6/libgcc-s1 profile.
+// Never infer that an arbitrary publisher's runner has the same libraries as
+// an end-user system. Adding a new SONAME requires a reviewed Depends change.
+export function validateRuntimeDependencies(binary, arch) {
+  const integer = (n) => {
+    aptAssert(n <= BigInt(Number.MAX_SAFE_INTEGER));
+    return Number(n);
+  };
+  const offset = integer(binary.readBigUInt64LE(32)),
+    entry = binary.readUInt16LE(54),
+    count = binary.readUInt16LE(56);
+  aptAssert(
+    entry === 56 &&
+      count > 0 &&
+      count <= 128 &&
+      offset + entry * count <= binary.length,
+    "invalid_apt_elf_program_headers",
+  );
+  const loads = [];
+  let dynamic;
+  for (let i = 0; i < count; i++) {
+    const p = offset + i * entry,
+      type = binary.readUInt32LE(p),
+      start = integer(binary.readBigUInt64LE(p + 8)),
+      address = integer(binary.readBigUInt64LE(p + 16)),
+      size = integer(binary.readBigUInt64LE(p + 32));
+    aptAssert(start + size <= binary.length);
+    if (type === 1) loads.push({ start, address, size });
+    if (type === 2) {
+      aptAssert(!dynamic);
+      dynamic = { start, size };
+    }
+    if (type === 3) {
+      const expected =
+        arch === "arm64"
+          ? "/lib/ld-linux-aarch64.so.1\0"
+          : "/lib64/ld-linux-x86-64.so.2\0";
+      aptAssert(
+        binary.subarray(start, start + size).toString("ascii") === expected,
+        "unsupported_apt_dynamic_loader",
+      );
+    }
+  }
+  if (!dynamic) return;
+  aptAssert(dynamic.size % 16 === 0);
+  let stringAddress, stringSize;
+  const needed = [];
+  for (let p = dynamic.start; p < dynamic.start + dynamic.size; p += 16) {
+    const tag = binary.readBigInt64LE(p),
+      value = integer(binary.readBigUInt64LE(p + 8));
+    if (tag === 0n) break;
+    aptAssert(tag !== 15n && tag !== 29n, "apt_runtime_search_path_forbidden");
+    if (tag === 1n) needed.push(value);
+    if (tag === 5n) stringAddress = value;
+    if (tag === 10n) stringSize = value;
+  }
+  aptAssert(
+    Number.isSafeInteger(stringAddress) &&
+      Number.isSafeInteger(stringSize) &&
+      stringSize <= 1048576,
+  );
+  const load = loads.find(
+    (l) =>
+      stringAddress >= l.address &&
+      stringAddress + stringSize <= l.address + l.size,
+  );
+  aptAssert(load);
+  const strings = binary.subarray(
+    load.start + stringAddress - load.address,
+    load.start + stringAddress - load.address + stringSize,
+  );
+  const supplied = new Set([
+    "libc.so.6",
+    "libm.so.6",
+    "libgcc_s.so.1",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libutil.so.1",
+    "libresolv.so.2",
+    arch === "arm64" ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2",
+  ]);
+  for (const at of needed) {
+    aptAssert(at < strings.length);
+    const end = strings.indexOf(0, at);
+    aptAssert(
+      end >= at && supplied.has(strings.subarray(at, end).toString("ascii")),
+      "undeclared_apt_runtime_dependency",
+    );
+  }
+}
 export function inspectDeb(deb, expected) {
   aptVersion(expected.version);
   aptAssert(APT_ARCHES.includes(expected.arch));
@@ -201,6 +292,7 @@ export function inspectDeb(deb, expected) {
       binary.readUInt16LE(18) === (expected.arch === "arm64" ? 183 : 62),
     "deb_elf_mismatch",
   );
+  validateRuntimeDependencies(binary, expected.arch);
   aptAssert(
     data.files.get("usr/bin/mz").mode === 0o755 &&
       data.files.get("usr/bin/mozhi").mode === 0o755,

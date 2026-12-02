@@ -8,7 +8,13 @@ import { execFileSync } from "node:child_process";
 import * as pgp from "openpgp";
 import { buildDeb } from "../agent/apt-build.mjs";
 import { inspectArchive } from "./release-archive.mjs";
-import { inspectDeb, sha256, indexesFor, readTarGz } from "./apt-format.mjs";
+import {
+  inspectDeb,
+  sha256,
+  indexesFor,
+  readTarGz,
+  validateRuntimeDependencies,
+} from "./apt-format.mjs";
 import { signSnapshot, verifySnapshot } from "./apt-signatures.mjs";
 import { fixture } from "./fixtures/sdk-http.mjs";
 const passphrase = "TEST ONLY ephemeral key passphrase";
@@ -543,4 +549,28 @@ test("Debian payload reader rejects path traversal, absolute paths, links, dupli
     gzipSync(Buffer.concat([tar.subarray(0, 512), tar])),
   ])
     assert.throws(() => readTarGz(bad));
+});
+
+test("ELF dynamic dependencies must be supplied by declared libc6/libgcc-s1 packages", () => {
+  const binary = execFileSync(
+    "tar",
+    [
+      "-xOzf",
+      new URL(
+        "../public/install/mozhi-3.12.0-linux-x86_64.tar.gz",
+        import.meta.url,
+      ).pathname,
+      "mozhi/linux-x86_64/bin/mz",
+    ],
+    { maxBuffer: 16777216 },
+  );
+  validateRuntimeDependencies(binary, "amd64");
+  const changed = Buffer.from(binary),
+    at = changed.indexOf(Buffer.from("libgcc_s.so.1"));
+  assert.ok(at >= 0);
+  changed.write("libfake_.so.1", at, "ascii");
+  assert.throws(
+    () => validateRuntimeDependencies(changed, "amd64"),
+    /undeclared_apt_runtime_dependency/,
+  );
 });

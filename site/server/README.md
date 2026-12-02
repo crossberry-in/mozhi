@@ -41,8 +41,11 @@ configuration source roles/context, never the ID/password/token values.
 
 ## Keyless API access — explicit owner-requested policy
 
-All Mozhi endpoints, **including upload, draft inspection, publish, rollback and
-draft deletion**, are accessible without an API key or Authorization header.
+The legacy release endpoints, **including upload, draft inspection, publish,
+rollback and draft deletion**, remain accessible without an API key or
+Authorization header. The new `/api/apt/*` administration endpoints are an
+explicit exception: the APT request requires authenticated administration.
+See **APT.md** for isolated credentials, signing custody and deployment gates.
 Neither `mz_API_KEY` nor the former upload-key setting is read. No client-side
 secret or default key is embedded. This does not remove NxDB SDK authentication.
 
@@ -231,3 +234,13 @@ CPU, version and startup before atomic activation. Existing pinned archives and
 binaries were not modified or repacked. Production is still blocked on the
 separate CAS/cleanup issue recorded in CAS-VALIDATION.md. Historical successful
 raw-binary release runs below are not evidence of archive deployment.
+
+
+## Official APT distribution (separate authenticated trust boundary)
+
+See **APT-PLAN.md** and **APT.md** for the implemented signed snapshot service,
+Debian builders/validators, operator workflow, real isolated APT tests, signing
+key custody, preview checks and remaining activation prerequisites. Public
+`/apt/*` is read-only; missing signing configuration/stable publication fails
+closed. No official stable repository or trust root has been fabricated. The
+existing shell installer, direct artifacts and legacy API contracts are unchanged.
