@@ -1,4 +1,4 @@
-name: Node NxDB distribution platform
+name: Node database distribution platform
 on:
   pull_request:
     paths:
@@ -71,7 +71,7 @@ jobs:
           npm run typecheck
           npm test
   live-readiness:
-    name: Live NxDB preview readiness (no release writes)
+    name: Live database preview readiness (no release writes)
     if: github.event_name == 'pull_request'
     needs: native
     runs-on: ubuntu-24.04

@@ -45,7 +45,7 @@ for (let attempt = 0; attempt < 4; attempt++) {
         : [],
       error:
         typeof health.error === "string" && /^[a-z_]{1,80}$/.test(health.error)
-          ? health.error
+          ? health.error.replace(/^nxdb_/, "database_")
           : "none",
     };
     const trace = response.headers.get("x-mozhi-preview-probe-trace");
@@ -55,7 +55,7 @@ for (let attempt = 0; attempt < 4; attempt++) {
           Buffer.from(trace, "base64url").toString("utf8"),
         );
         console.log(
-          `::warning title=Preview capability diagnostics::${JSON.stringify(decoded).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`,
+          `::warning title=Preview capability diagnostics::${JSON.stringify(decoded).replaceAll("nxdb_", "database_").replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`,
         );
       } catch {}
     }
@@ -68,8 +68,8 @@ for (let attempt = 0; attempt < 4; attempt++) {
         check: "health",
         attempt: attempt + 1,
         status: response.status,
-        error: health.error ?? null,
-        nxdb: health.nxdb ?? null,
+        error: last.error === "none" ? null : last.error,
+        database: health.nxdb ?? null,
         sdk: health.sdk?.version ?? null,
         cas_proof: response.headers.get("x-mozhi-cas-proof"),
       }),
@@ -101,11 +101,11 @@ for (let attempt = 0; attempt < 4; attempt++) {
 }
 if (!ready)
   console.log(
-    `::error title=Live NxDB readiness blocked::HTTP ${last.status}; ${last.error}; request ${last.request_id}; implementation ${last.implementation}; missing roles: ${last.missing.join(",") || "none"}. No release was published.`,
+    `::error title=Live database readiness blocked::HTTP ${last.status}; ${last.error}; request ${last.request_id}; implementation ${last.implementation}; missing roles: ${last.missing.join(",") || "none"}. No release was published.`,
   );
 assert.ok(
   ready,
-  "Live NxDB health/authentication/schema check did not pass. Do not claim production integration.",
+  "Live database health/authentication/schema check did not pass. Do not claim production integration.",
 );
 // An invalid operation must reach validation without authorization, creating
 // no upload session, binary, draft or publication.
