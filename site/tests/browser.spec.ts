@@ -267,7 +267,7 @@ test("APT hides setup commands while loading, unavailable or failing", async ({
     0,
   );
   finish();
-  await expect(apt.getByRole("status")).toContainText(
+  await expect(apt.locator('p[role="status"]')).toContainText(
     "not currently verified as available",
   );
   await expect(
@@ -287,7 +287,7 @@ test("APT hides setup commands while loading, unavailable or failing", async ({
   await page.unroute("**/api/apt/status");
   await page.route("**/api/apt/status", (route) => route.abort());
   await page.reload();
-  await expect(apt.getByRole("status")).toContainText(
+  await expect(apt.locator('p[role="status"]')).toContainText(
     "not currently verified as available",
   );
   await expect(apt.locator("pre").filter({ hasText: "sudo tee" })).toHaveCount(
