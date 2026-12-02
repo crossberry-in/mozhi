@@ -11,7 +11,13 @@ type Release = {
   publication_timestamp: string;
   files: Record<
     string,
-    { filename: string; sha256: string; size: number; url: string }
+    {
+      filename: string;
+      sha256: string;
+      size: number;
+      url: string;
+      format?: string;
+    }
   >;
 };
 export function ReleaseDistribution() {
@@ -54,7 +60,7 @@ export function ReleaseDistribution() {
   return (
     <section className="doc-section" aria-labelledby="distribution-heading">
       <span className="kicker">OFFICIAL RELEASE CATALOG</span>
-      <h2 id="distribution-heading">Native binaries. Explicit releases.</h2>
+      <h2 id="distribution-heading">Native archives. Explicit releases.</h2>
       <p role="status">{state}</p>
       <p>
         {stable
@@ -68,10 +74,11 @@ export function ReleaseDistribution() {
       <p>
         This downloads the one official shell installer. Review it before piping
         it to your shell. It never downloads another script, verifies the
-        selected native binary before execution, and refuses to replace
-        unrelated or legacy commands. Prerequisites include curl, GNU coreutils,
-        flock and GNU libc 2.34+. No published latest release means installation
-        stops without changing Mozhi.
+        selected .tar.gz archive before extraction and its native executable
+        before execution, and refuses to replace unrelated or legacy commands.
+        Prerequisites include curl, GNU coreutils, tar, gzip, flock and GNU libc
+        2.34+. No published latest release means installation stops without
+        changing Mozhi.
       </p>
       {releases.map((release) => (
         <article className="release-card" key={release.version}>
@@ -88,29 +95,31 @@ export function ReleaseDistribution() {
             · {release.release_date}
           </p>
           <p style={{ whiteSpace: "pre-wrap" }}>{release.release_notes}</p>
-          {Object.entries(release.files).map(([arch, file]) => (
-            <div key={arch}>
-              <a
-                href={`/${release.version}/${arch}.bin`}
-                download={file.filename}
-              >
-                {arch} · {file.size.toLocaleString("en-US")} bytes
-              </a>
-              <p className="installer-hash">
-                <code>{file.sha256}</code>
-              </p>
-              <CodeBlock
-                title={`SHA256 · ${release.version} · ${arch}`}
-                code={file.sha256}
-              />
-            </div>
-          ))}
+          {Object.entries(release.files)
+            .filter(([, file]) => file.format === "tar.gz")
+            .map(([arch, file]) => (
+              <div key={arch}>
+                <a
+                  href={`/${release.version}/${arch}.tar.gz`}
+                  download={file.filename}
+                >
+                  {arch}.tar.gz · {file.size.toLocaleString("en-US")} bytes
+                </a>
+                <p className="installer-hash">
+                  <code>{file.sha256}</code>
+                </p>
+                <CodeBlock
+                  title={`SHA256 · ${release.version} · ${arch}`}
+                  code={file.sha256}
+                />
+              </div>
+            ))}
         </article>
       ))}
       <p>
         No database credentials, upload keys or storage object identifiers are
-        sent to this component. Upload and publish are separate authenticated
-        agent operations.
+        sent to this component. Upload and publish are separate, explicitly
+        requested agent operations; these public APIs are keyless.
       </p>
     </section>
   );

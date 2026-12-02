@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Agent client: upload and publish are deliberately separate commands.
 import { createReadStream } from "node:fs";
-import { readFile, stat, open } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { inspectArchive } from "../server/release-archive.mjs";
 import { parseArgs } from "node:util";
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
@@ -71,26 +72,20 @@ if (positionals[0] === "upload") {
     );
   const info = await stat(values.file);
   if (!info.isFile() || info.size < 64 || info.size > 16777216)
-    throw Error("Binary must be a regular file of 64 bytes–16 MiB");
-  const handle = await open(values.file, "r");
-  const head = Buffer.alloc(64);
-  try {
-    await handle.read(head, 0, 64, 0);
-  } finally {
-    await handle.close();
-  }
-  if (
-    !head.subarray(0, 7).equals(Buffer.from([127, 69, 76, 70, 2, 1, 1])) ||
-    ![2, 3].includes(head.readUInt16LE(16)) ||
-    head.readUInt16LE(18) !== (values.arch === "linux-aarch64" ? 183 : 62)
-  )
-    throw Error(
-      "Binary ELF architecture does not match --arch; nothing uploaded",
-    );
+    throw Error("Archive must be a regular file of 64 bytes–16 MiB");
+  if (!values.file.endsWith(".tar.gz"))
+    throw Error("Release upload requires a .tar.gz archive, not a raw .bin");
+  const inspected = inspectArchive(
+    await readFile(values.file),
+    values.arch,
+    version,
+  );
+  if (inspected.notices !== (await readFile(values.notices, "utf8")))
+    throw Error("License notices must match the complete archive notices");
   const hash = createHash("sha256");
   for await (const part of createReadStream(values.file)) hash.update(part);
   const u = await api("/api/releases/upload", "POST", {
-    operation: "begin",
+    operation: "begin_archive",
     version,
     architecture: values.arch,
     size: info.size,
@@ -114,7 +109,7 @@ if (positionals[0] === "upload") {
     upload_id: u.upload_id,
   });
   console.error(
-    "Uploaded draft only. Review both architectures before issuing a separate publish command.",
+    "Archive uploaded and verified. New releases remain drafts until an explicit publish; a legacy published release only receives an identical-binary archive attachment.",
   );
 } else if (positionals[0] === "inspect")
   result = await api(`/api/releases/${version}?draft=1`);

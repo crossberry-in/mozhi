@@ -65,12 +65,14 @@ for (const arch of ["linux-x86_64", "linux-aarch64"]) {
   const expected = manifest.files.find(
     (entry) => entry.path === `${arch}/bin/mz`,
   );
-  assert.equal(after.files[arch].sha256, expected.sha256);
-  assert.equal(after.files[arch].size, expected.size);
-  const response = await get(`/3.12.0/${arch}.bin`);
+  assert.equal(after.files[arch].format, "tar.gz");
+  assert.equal(after.files[arch].sha256, pins.targets[arch].sha256);
+  assert.equal(after.files[arch].size, pins.targets[arch].size);
+  assert.equal(after.files[arch].executable.sha256, expected.sha256);
+  const response = await get(`/3.12.0/${arch}.tar.gz`);
   const binary = Buffer.from(await response.arrayBuffer());
-  assert.equal(binary.length, expected.size);
-  assert.equal(sha(binary), expected.sha256);
+  assert.equal(binary.length, pins.targets[arch].size);
+  assert.equal(sha(binary), pins.targets[arch].sha256);
   files[arch] = { size: binary.length, sha256: sha(binary) };
 }
 const installer = Buffer.from(await (await get("/install.sh")).arrayBuffer());

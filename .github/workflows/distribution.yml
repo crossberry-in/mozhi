@@ -88,7 +88,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Verify pinned archives, upload both drafts, review, publish and verify downloads
+      - name: Verify pinned tar.gz, attach identical legacy archives or publish drafts, verify downloads
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
         run: node site/agent/release-312.mjs "$RELEASE_ORIGIN" --publish
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: SHA256 before execution, exact version and native smoke for versioned/latest URLs
+      - name: Archive SHA256 before extraction, executable SHA256 before native smoke
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
           RELEASE_ARCH: ${{ matrix.target }}
@@ -155,7 +155,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Verify concurrent health, exact probe proof, existing latest, installer and binary hashes
+      - name: Verify concurrent health, exact probe proof, existing latest, installer and archive hashes
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
         run: node site/agent/verify-backend.mjs "$RELEASE_ORIGIN"

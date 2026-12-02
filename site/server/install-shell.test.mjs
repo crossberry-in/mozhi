@@ -66,7 +66,8 @@ test("actual immutable native archive: new shell installation and verification f
   const pinned = JSON.parse(
     await readFile("../installer/website-release.json", "utf8"),
   ).targets[target];
-  assert.equal(sha(await readFile(archive)), pinned.sha256);
+  const archiveBytes = await readFile(archive);
+  assert.equal(sha(archiveBytes), pinned.sha256);
   const extracted = spawnSync("tar", [
     "-xOf",
     archive,
@@ -85,21 +86,27 @@ test("actual immutable native archive: new shell installation and verification f
       "Native runtime fixture; original notices remain in pinned archive",
     files: {
       [target]: {
-        filename: target + ".bin",
-        url: `/3.12.0/${target}.bin`,
-        sha256: sha(binary),
-        size: binary.length,
+        filename: target + ".tar.gz",
+        url: `/3.12.0/${target}.tar.gz`,
+        format: "tar.gz",
+        sha256: sha(archiveBytes),
+        size: archiveBytes.length,
+        executable: {
+          path: `mozhi/${target}/bin/mz`,
+          sha256: sha(binary),
+          size: binary.length,
+        },
       },
     },
     runtime: { smoke_mode: "run", glibc_min: "2.34" },
   };
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
-  await writeFile(join(fixtures, "mz"), binary);
+  await writeFile(join(fixtures, "release.tar.gz"), archiveBytes);
   // Trusted test transport only. The production installer has no URL override
   // or insecure TLS switch; no downloaded code is involved in this fixture.
   await writeFile(
     join(tools, "curl"),
-    `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const url=args.find(s=>s.startsWith('https://'));if(!url?.startsWith('https://cbmz.netlify.app/'))process.exit(7);fs.copyFileSync(process.env.MOZHI_FIXTURES+(url.endsWith('/latest')?'/metadata.json':'/mz'),out);\n`,
+    `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const url=args.find(s=>s.startsWith('https://'));if(!url?.startsWith('https://cbmz.netlify.app/')||(!url.endsWith('/latest')&&!url.endsWith('.tar.gz')))process.exit(7);fs.copyFileSync(process.env.MOZHI_FIXTURES+(url.endsWith('/latest')?'/metadata.json':'/release.tar.gz'),out);\n`,
   );
   await chmod(join(tools, "curl"), 0o700);
   const home = join(root, "home");
@@ -136,6 +143,8 @@ test("actual immutable native archive: new shell installation and verification f
     HOME: home,
     PATH: tools,
     MOZHI_FIXTURES: fixtures,
+    TAR_OPTIONS: "--this-option-must-never-be-used",
+    GZIP: "--this-option-must-never-be-used",
   };
   const run = () =>
     spawnSync("sh", [script], { env, encoding: "utf8", timeout: 60000 });
@@ -187,10 +196,31 @@ test("actual immutable native archive: new shell installation and verification f
     active,
   );
   assert.equal((await stat(link)).size, binary.length);
+  // A valid compressed hash never bypasses the separate executable identity.
+  metadata.files[target].sha256 = sha(archiveBytes);
+  metadata.files[target].executable.sha256 = "0".repeat(64);
+  await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
+  r = run();
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes("Executable SHA256 mismatch"));
+  assert.equal(await readlink(join(storePath, "current")), active);
+  metadata.files[target].executable.sha256 = sha(binary);
+  // Correctly hashed but invalid gzip/archive fails before execution/activation.
+  const invalid = Buffer.alloc(128, 7);
+  metadata.files[target].sha256 = sha(invalid);
+  metadata.files[target].size = invalid.length;
+  await writeFile(join(fixtures, "release.tar.gz"), invalid);
+  await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
+  r = run();
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes("Archive extraction failed"));
+  assert.equal(await readlink(join(storePath, "current")), active);
+  metadata.files[target].size = archiveBytes.length;
+  await writeFile(join(fixtures, "release.tar.gz"), archiveBytes);
   // Correct SHA/ELF with a wrong exact release version must still fail.
   metadata.version = "3.99.0";
-  metadata.files[target].url = `/3.99.0/${target}.bin`;
-  metadata.files[target].sha256 = sha(binary);
+  metadata.files[target].url = `/3.99.0/${target}.tar.gz`;
+  metadata.files[target].sha256 = sha(archiveBytes);
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
   r = run();
   assert.notEqual(r.status, 0);
@@ -211,7 +241,7 @@ test("actual immutable native archive: new shell installation and verification f
   await symlink(candidate, join(store, "current"));
   // Even a failed subsequent download must first restore the previous link.
   metadata.version = "3.12.0";
-  metadata.files[target].url = `/3.12.0/${target}.bin`;
+  metadata.files[target].url = `/3.12.0/${target}.tar.gz`;
   metadata.files[target].sha256 = "0".repeat(64);
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
   r = run();
@@ -235,7 +265,7 @@ test("actual immutable native archive: new shell installation and verification f
     receiptPath,
     savedReceipt.replace("{", '{"sha256":"' + sha(binary) + '",'),
   );
-  metadata.files[target].sha256 = sha(binary);
+  metadata.files[target].sha256 = sha(archiveBytes);
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
   r = run();
   assert.notEqual(r.status, 0);
@@ -258,16 +288,36 @@ test("actual immutable native archive: new shell installation and verification f
   });
   assert.equal(compiled.status, 0, compiled.stderr);
   const oldBytes = await readFile(fixtureBinary);
+  const packageRoot = join(root, "old-package");
+  await mkdir(join(packageRoot, `mozhi/${target}/bin`), { recursive: true });
+  await cp(fixtureBinary, join(packageRoot, `mozhi/${target}/bin/mz`));
+  const oldArchivePath = join(root, "old.tar.gz");
+  assert.equal(
+    spawnSync("tar", [
+      "-czf",
+      oldArchivePath,
+      "-C",
+      packageRoot,
+      `mozhi/${target}/bin/mz`,
+    ]).status,
+    0,
+  );
+  const oldArchive = await readFile(oldArchivePath);
   const upgradeHome = join(root, "upgrade-home");
   await mkdir(upgradeHome);
   env.HOME = upgradeHome;
   metadata.version = "0.0.1";
   Object.assign(metadata.files[target], {
-    url: `/0.0.1/${target}.bin`,
-    sha256: sha(oldBytes),
-    size: oldBytes.length,
+    url: `/0.0.1/${target}.tar.gz`,
+    sha256: sha(oldArchive),
+    size: oldArchive.length,
+    executable: {
+      path: `mozhi/${target}/bin/mz`,
+      sha256: sha(oldBytes),
+      size: oldBytes.length,
+    },
   });
-  await writeFile(join(fixtures, "mz"), oldBytes);
+  await writeFile(join(fixtures, "release.tar.gz"), oldArchive);
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
   r = run();
   assert.equal(r.status, 0, r.stderr + r.stdout);
@@ -275,11 +325,16 @@ test("actual immutable native archive: new shell installation and verification f
   const oldGeneration = await readlink(join(upgradeStore, "current"));
   metadata.version = "3.12.0";
   Object.assign(metadata.files[target], {
-    url: `/3.12.0/${target}.bin`,
-    sha256: sha(binary),
-    size: binary.length,
+    url: `/3.12.0/${target}.tar.gz`,
+    sha256: sha(archiveBytes),
+    size: archiveBytes.length,
+    executable: {
+      path: `mozhi/${target}/bin/mz`,
+      sha256: sha(binary),
+      size: binary.length,
+    },
   });
-  await writeFile(join(fixtures, "mz"), binary);
+  await writeFile(join(fixtures, "release.tar.gz"), archiveBytes);
   await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
   r = run();
   assert.equal(r.status, 0, r.stderr + r.stdout);

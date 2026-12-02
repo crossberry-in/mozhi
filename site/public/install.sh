@@ -1,13 +1,13 @@
 #!/bin/sh
 # Mozhi official installer. This is the only public shell installer.
-# Downloads data and a SHA256-verified native executable, never another script.
+# Downloads a SHA256-verified tar.gz via the Mozhi API, never another script.
 set -eu
 umask 077
 LC_ALL=C; export LC_ALL
 BASE=https://cbmz.netlify.app
 OWNER=mozhi-official-distribution-v1
 fail() { printf '%s\n' "Mozhi: $*" >&2; exit 1; }
-for cmd in curl sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
+for cmd in tar gzip curl sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
 [ "$(uname -s)" = Linux ] || fail 'Only Linux is supported.'
 case "$(uname -m)" in x86_64|amd64) ARCH=linux-x86_64; MACHINE=3e00 ;; aarch64|arm64) ARCH=linux-aarch64; MACHINE=b700 ;; *) fail 'Only ARM64 and x86_64 are supported.' ;; esac
 # Strict bounded JSON decoder. No eval, source, regex extraction of JSON,
@@ -106,6 +106,7 @@ json_size() { json_match "$1" '^[1-9][0-9]{1,7}$'; [ "$1" -ge 64 ] && [ "$1" -le
 json_accept() {
  case "$J_KIND:$1:$2" in
   metadata:root:object|metadata:root/files:object|metadata:root/runtime:object|receipt:root:object|journal:root:object) ;;
+  metadata:root/files/*/executable:object) ;;
   metadata:root/files/linux-aarch64:object|metadata:root/files/linux-x86_64:object) J_A=${1##*/}; M_FILES="$M_FILES$J_A|" ;;
   metadata:root/version:string|receipt:root/version:string) json_version "$3"; M_VERSION=$3 ;;
   metadata:root/status:string) [ "$3" = published ] || json_bad ;;
@@ -122,14 +123,25 @@ json_accept() {
    if [ "$J_KIND" = receipt ]; then [ "$3" = "$J_ARCH" ] || json_bad
    else case "$M_ARCHES" in *"|$3|"*) json_bad ;; esac; M_ARCHES="$M_ARCHES$3|"; fi ;;
   metadata:root/filenames/element:string)
-   case "$3" in linux-aarch64.bin|linux-x86_64.bin) ;; *) json_bad ;; esac
-   J_A=${3%.bin}; case "$M_NAMES" in *"|$J_A|"*) json_bad ;; esac; M_NAMES="$M_NAMES$J_A|" ;;
+   case "$3" in linux-aarch64.bin|linux-x86_64.bin|linux-aarch64.tar.gz|linux-x86_64.tar.gz) ;; *) json_bad ;; esac
+   J_A=${3%.bin}; J_A=${J_A%.tar.gz}; case "$M_NAMES" in *"|$J_A|"*) json_bad ;; esac; M_NAMES="$M_NAMES$J_A|" ;;
   metadata:root/files/*/filename:string)
-   J_A=${1#root/files/}; J_A=${J_A%%/*}; [ "$3" = "$J_A.bin" ] || json_bad ;;
+   J_A=${1#root/files/}; J_A=${J_A%%/*}; case "$3" in "$J_A.bin"|"$J_A.tar.gz") ;; *) json_bad ;; esac
+   if [ "$J_A" = "$J_ARCH" ]; then M_FILENAME=$3; fi ;;
   metadata:root/files/*/url:string)
    J_A=${1#root/files/}; J_A=${J_A%%/*}
-   json_match "$3" "^/(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})/$J_A\\.bin$"
-   M_URLS="$M_URLS $3" ;;
+   json_match "$3" "^/(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})/$J_A\\.(bin|tar\\.gz)$"
+   M_URLS="$M_URLS $3"
+   if [ "$J_A" = "$J_ARCH" ]; then M_SELECTED_URL=$3; fi ;;
+  metadata:root/files/*/format:string)
+   [ "$3" = tar.gz ] || json_bad
+   if [ "$1" = "root/files/$J_ARCH/format" ]; then M_FORMAT=$3; fi ;;
+  metadata:root/files/*/executable/path:string)
+   J_A=${1#root/files/}; J_A=${J_A%%/*}; [ "$3" = "mozhi/$J_A/bin/mz" ] || json_bad ;;
+  metadata:root/files/*/executable/sha256:string)
+   json_hash "$3"; if [ "$1" = "root/files/$J_ARCH/executable/sha256" ]; then M_EX_SHA=$3; fi ;;
+  metadata:root/files/*/executable/size:number)
+   json_size "$3"; if [ "$1" = "root/files/$J_ARCH/executable/size" ]; then M_EX_SIZE=$3; fi ;;
   metadata:root/files/*/sha256:string|receipt:root/sha256:string)
    json_hash "$3"
    if [ "$J_KIND" = receipt ] || [ "$1" = "root/files/$J_ARCH/sha256" ]; then M_SHA=$3; fi ;;
@@ -151,6 +163,7 @@ json_object_end() {
  case "$J_KIND:$1" in
   metadata:root) for J_R in version status license_notices files runtime; do json_required "$2" "$J_R"; done ;;
   metadata:root/files) json_required "$2" "$J_ARCH" ;;
+  metadata:root/files/*/executable) for J_R in path sha256 size; do json_required "$2" "$J_R"; done ;;
   metadata:root/files/*) for J_R in filename url sha256 size; do json_required "$2" "$J_R"; done ;;
   metadata:root/runtime) json_required "$2" smoke_mode; json_required "$2" glibc_min ;;
   receipt:root) for J_R in version architecture sha256 size metadata_sha256 license_sha256; do json_required "$2" "$J_R"; done ;;
@@ -209,6 +222,7 @@ json_value() {
 }
 json_document() (
  J_KIND=$1 J_ARCH=$2 J_LICENSE=$3
+ M_SELECTED_URL= M_FORMAT= M_EX_SHA= M_EX_SIZE= M_FILENAME=
  M_VERSION= M_SHA= M_SIZE= M_MODE= M_GLIBC= M_URLS= M_META= M_LEGAL= M_OLD= M_NEW= M_HAD=
  M_FILES='|' M_ARCHES='|' M_NAMES='|' M_HAS_ARCHES=0 M_HAS_NAMES=0
  json_next; json_value 0 root; json_space; [ "$J_BYTE" = EOF ] || json_bad
@@ -220,7 +234,10 @@ json_document() (
     if [ "$M_HAS_NAMES" = 1 ]; then J_LISTED=0; case "$M_NAMES" in *"|$J_A|"*) J_LISTED=1 ;; esac; [ "$J_PRESENT" = "$J_LISTED" ] || json_bad; fi
    done
    for J_URL in $M_URLS; do [ "$J_URL" = "/$M_VERSION/${J_URL##*/}" ] || json_bad; done
-   printf '%s %s %s %s %s\n' "$M_VERSION" "$M_SHA" "$M_SIZE" "$M_MODE" "$M_GLIBC" ;;
+   if [ "$M_FORMAT" = tar.gz ]; then
+    [ "$M_FILENAME" = "$J_ARCH.tar.gz" ] && [ "$M_SELECTED_URL" = "/$M_VERSION/$J_ARCH.tar.gz" ] && [ -n "$M_EX_SHA" ] && [ -n "$M_EX_SIZE" ] || json_bad
+    printf '%s %s %s %s %s %s %s %s\n' "$M_VERSION" "$M_SHA" "$M_SIZE" "$M_MODE" "$M_GLIBC" "$M_EX_SHA" "$M_EX_SIZE" "$M_FORMAT"
+   else printf '%s %s %s %s %s\n' "$M_VERSION" "$M_SHA" "$M_SIZE" "$M_MODE" "$M_GLIBC"; fi ;;
   receipt) printf '%s %s %s %s %s\n' "$M_SHA" "$M_META" "$M_LEGAL" "$M_VERSION" "$M_SIZE" ;;
   journal) printf '%s %s %s\n' "${M_OLD:--}" "$M_NEW" "$M_HAD" ;;
  esac
@@ -315,14 +332,22 @@ TEMP=$(mktemp -d "$HOME/.local/share/.mozhi-preflight.XXXXXXXX")
 get() { curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$3" "$BASE$1" -o "$2"; }
 get /api/releases/latest "$TEMP/metadata.json" 98304
 parsed=$(json_parse metadata "$TEMP/metadata.json" "$TEMP/LICENSE") || fail 'Invalid release metadata.'
-read -r VERSION SHA SIZE MODE GLIBC_MIN <<EOF_METADATA
+read -r VERSION SHA SIZE MODE GLIBC_MIN EX_SHA EX_SIZE FORMAT <<EOF_METADATA
 $parsed
 EOF_METADATA
 GLIBC=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
 [ -n "$GLIBC" ] && [ "$(printf '%s\n%s\n' "$GLIBC_MIN" "$GLIBC" | sort -V | head -n 1)" = "$GLIBC_MIN" ] || fail 'GNU libc 2.34 or newer is required.'
-get "/$VERSION/$ARCH.bin" "$TEMP/mz" 16777216
-[ "$(stat -c %s "$TEMP/mz")" = "$SIZE" ] || fail 'Binary size mismatch.'
-printf '%s  %s\n' "$SHA" "$TEMP/mz" | sha256sum -c - >/dev/null || fail 'SHA256 mismatch. Nothing executed or installed.'
+[ "$FORMAT" = tar.gz ] || fail 'This release has no verified NxDB tar.gz archive yet; existing installation preserved.'
+get "/$VERSION/$ARCH.tar.gz" "$TEMP/release.tar.gz" 16777216
+[ "$(stat -c %s "$TEMP/release.tar.gz")" = "$SIZE" ] || fail 'Archive size mismatch.'
+printf '%s  %s\n' "$SHA" "$TEMP/release.tar.gz" | sha256sum -c - >/dev/null || fail 'Archive SHA256 mismatch. Nothing extracted, executed or installed.'
+# Output only the one canonical member to a new private file. Never extract
+# archive paths, links, ownership, modes or scripts into the filesystem.
+if ! (unset TAR_OPTIONS GZIP; ulimit -f 32768; timeout 30 tar -xzOf "$TEMP/release.tar.gz" -- "mozhi/$ARCH/bin/mz" > "$TEMP/mz"); then fail 'Archive extraction failed.'; fi
+[ "$(stat -c %s "$TEMP/mz")" = "$EX_SIZE" ] || fail 'Executable size mismatch.'
+printf '%s  %s\n' "$EX_SHA" "$TEMP/mz" | sha256sum -c - >/dev/null || fail 'Executable SHA256 mismatch. Nothing executed or installed.'
+# Receipts continue to identify the installed executable, not compressed bytes.
+SHA=$EX_SHA; SIZE=$EX_SIZE
 ELF=$(od -An -tx1 -N20 "$TEMP/mz" | tr -d ' \n')
 case "$ELF" in 7f454c46020101????????????????????0200$MACHINE|7f454c46020101????????????????????0300$MACHINE) ;; *) # Check fields separately to avoid fragile padding assumptions.
  [ "$(printf '%s' "$ELF" | cut -c1-14)" = 7f454c46020101 ] && [ "$(printf '%s' "$ELF" | cut -c37-40)" = "$MACHINE" ] || fail 'ELF architecture mismatch.'

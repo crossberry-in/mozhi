@@ -1,6 +1,7 @@
 // Server-only distribution service. Never import this module from app/components.
 import NxDB, { SDK_VERSION } from "nxmirror-db";
 import { createHash, randomUUID } from "node:crypto";
+import { inspectArchive } from "./release-archive.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   Failure,
@@ -120,16 +121,21 @@ function external(r) {
     release_notes: r.notes,
     license_notices: r.notices,
     publication_timestamp: r.published_at ?? null,
-    architectures: Object.keys(r.files),
-    filenames: Object.values(r.files).map((f) => f.filename),
+    architectures: Object.keys({ ...r.files, ...r.archives }),
+    filenames: Object.values({ ...r.files, ...r.archives }).map(
+      (f) => f.filename,
+    ),
     files: Object.fromEntries(
-      Object.entries(r.files).map(([a, f]) => [
+      Object.entries({ ...r.files, ...r.archives }).map(([a, f]) => [
         a,
         {
           filename: f.filename,
           sha256: f.sha256,
           size: f.size,
-          url: `/${r.version}/${a}.bin`,
+          url: `/${r.version}/${a}.${f.format === "tar.gz" ? "tar.gz" : "bin"}`,
+          ...(f.format === "tar.gz"
+            ? { format: "tar.gz", executable: f.executable }
+            : {}),
         },
       ]),
     ),
@@ -139,6 +145,7 @@ function external(r) {
 const schema = `CREATE TABLE IF NOT EXISTS mozhi_distribution_catalog(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, data TEXT NOT NULL);
 INSERT OR IGNORE INTO mozhi_distribution_catalog VALUES(1,0,'{"latest":null,"releases":{},"audit":[]}');
 CREATE TABLE IF NOT EXISTS mozhi_distribution_uploads(id TEXT PRIMARY KEY, version TEXT NOT NULL, arch TEXT NOT NULL, bytes INTEGER NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mozhi_distribution_archive_uploads(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS mozhi_distribution_parts(upload_id TEXT NOT NULL, part INTEGER NOT NULL, object_id TEXT NOT NULL, digest TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(upload_id,part));
 CREATE TABLE IF NOT EXISTS mozhi_distribution_probes(id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mozhi_distribution_limits(key TEXT PRIMARY KEY,hits INTEGER NOT NULL,expires INTEGER NOT NULL);`;
@@ -320,7 +327,11 @@ export function createService({
     const u = r.rows[0];
     if (!u || Date.now() - u.created > 3600000)
       fail(404, "upload_not_found_or_expired");
-    return u;
+    const kind = await db.query(
+      "SELECT id FROM mozhi_distribution_archive_uploads WHERE id=?",
+      [id],
+    );
+    return { ...u, archive: kind.rows.length === 1 };
   }
   async function parts(db, u) {
     const r = await db.query(
@@ -337,21 +348,39 @@ export function createService({
       fail(502, "storage_integrity_failure");
     return bytes;
   }
-  async function verifyFile(db, f, arch) {
+  async function verifyFile(db, f, arch, v) {
     let size = 0;
     const hash = createHash("sha256");
+    const chunks = [];
     for (const [i, p] of f.parts.entries()) {
-      const b = await getPart(db, p);
-      if (i === 0) validateELF(b, arch);
-      hash.update(b);
-      size += b.length;
+      const bytes = await getPart(db, p);
+      if (i === 0 && f.format !== "tar.gz") validateELF(bytes, arch);
+      size += bytes.length;
+      if (size > configuration(env).max) fail(413, "request_too_large");
+      hash.update(bytes);
+      if (f.format === "tar.gz") chunks.push(bytes);
     }
     if (size !== f.size || hash.digest("hex") !== f.sha256)
       fail(422, "binary_sha256_mismatch");
+    if (f.format === "tar.gz") {
+      let inspected;
+      try {
+        inspected = inspectArchive(Buffer.concat(chunks, size), arch, v);
+      } catch {
+        fail(422, "invalid_release_archive");
+      }
+      if (
+        f.executable &&
+        JSON.stringify(f.executable) !== JSON.stringify(inspected.executable)
+      )
+        fail(422, "archive_executable_mismatch");
+      return inspected;
+    }
   }
   async function start(db, b) {
     version(b.version);
     architecture(b.architecture);
+    const archive = b.operation === "begin_archive";
     if (
       !SHA.test(b.sha256 ?? "") ||
       !Number.isSafeInteger(b.size) ||
@@ -392,7 +421,15 @@ export function createService({
       },
       (state) => {
         const r = state.releases[b.version];
-        if (r && (r.status !== "draft" || r.files[b.architecture]))
+        if (
+          r &&
+          (archive
+            ? r.archives?.[b.architecture] ||
+              (r.status !== "draft" && !r.files[b.architecture])
+            : r.status !== "draft" ||
+              r.files[b.architecture] ||
+              r.archives?.[b.architecture])
+        )
           fail(409, "immutable_or_existing_binary");
         if (
           r &&
@@ -414,6 +451,11 @@ export function createService({
       "INSERT INTO mozhi_distribution_uploads VALUES(?,?,?,?,?,?,?)",
       [id, b.version, b.architecture, b.size, b.sha256, "open", Date.now()],
     );
+    if (archive)
+      await db.query(
+        "INSERT INTO mozhi_distribution_archive_uploads VALUES(?)",
+        [id],
+      );
     return {
       upload_id: id,
       part_size: CHUNK_SIZE,
@@ -482,7 +524,8 @@ export function createService({
       for (const [i, p] of list.entries())
         if (p.part !== i) fail(409, "upload_incomplete");
       const file = {
-        filename: u.arch + ".bin",
+        filename: u.arch + (u.archive ? ".tar.gz" : ".bin"),
+        ...(u.archive ? { format: "tar.gz" } : {}),
         size: u.bytes,
         sha256: u.digest,
         parts: list.map((p) => ({
@@ -491,16 +534,34 @@ export function createService({
           bytes: p.bytes,
         })),
       };
-      await verifyFile(db, file, u.arch);
+      const inspected = await verifyFile(db, file, u.arch, u.version);
+      if (inspected) file.executable = inspected.executable;
       const result = await change(
         db,
         { action: "upload_complete", version: u.version, architecture: u.arch },
         (state) => {
           const r = state.releases[u.version];
           if (!r) fail(404, "release_not_found");
-          if (r.status !== "draft" || r.files[u.arch])
-            fail(409, "immutable_or_existing_binary");
-          r.files[u.arch] = file;
+          if (u.archive) {
+            if (r.archives?.[u.arch]) fail(409, "immutable_or_existing_binary");
+            if (inspected.notices !== r.notices)
+              fail(422, "archive_notices_mismatch");
+            const previous = r.files[u.arch];
+            if (
+              previous &&
+              (previous.sha256 !== file.executable.sha256 ||
+                previous.size !== file.executable.size)
+            )
+              fail(422, "archive_executable_mismatch");
+            if (r.status !== "draft" && !previous)
+              fail(409, "published_release_is_immutable");
+            r.archives ??= {};
+            r.archives[u.arch] = file;
+          } else {
+            if (r.status !== "draft" || r.files[u.arch] || r.archives?.[u.arch])
+              fail(409, "immutable_or_existing_binary");
+            r.files[u.arch] = file;
+          }
           return external(r);
         },
       );
@@ -524,9 +585,10 @@ export function createService({
     const release = before.state.releases[v];
     if (!release) fail(404, "release_not_found");
     if (release.status !== "draft") fail(409, "already_published");
-    if (ARCHES.some((a) => !release.files[a]))
+    if (ARCHES.some((a) => !release.archives?.[a] && !release.files[a]))
       fail(409, "both_architectures_required");
-    for (const a of ARCHES) await verifyFile(db, release.files[a], a);
+    for (const a of ARCHES)
+      await verifyFile(db, release.archives?.[a] ?? release.files[a], a, v);
     const snapshot = JSON.stringify(release);
     return change(db, { action: "publish", version: v }, (state) => {
       const r = state.releases[v];
@@ -538,20 +600,24 @@ export function createService({
       return external(r);
     });
   }
-  async function download(db, v, arch, req) {
+  async function download(db, v, arch, req, archive = false) {
     const { state } = await catalog(db);
     const requested = v;
     if (v === "latest") v = state.latest;
     const r = state.releases[v];
-    if (!r || r.status !== "published" || !r.files[arch])
+    if (
+      !r ||
+      r.status !== "published" ||
+      !(archive ? r.archives?.[arch] : r.files[arch])
+    )
       fail(404, "release_not_found");
-    const f = r.files[arch];
+    const f = archive ? r.archives[arch] : r.files[arch];
     if (f.size > configuration(env).max) fail(503, "unsupported_release_size");
     if (req.headers.has("range")) fail(416, "ranges_not_supported");
     const h = {
-      "Content-Type": "application/octet-stream",
+      "Content-Type": archive ? "application/gzip" : "application/octet-stream",
       "Content-Length": String(f.size),
-      "Content-Disposition": `attachment; filename="${arch}.bin"`,
+      "Content-Disposition": `attachment; filename="${f.filename}"`,
       "X-Content-Type-Options": "nosniff",
       ETag: `"${f.sha256}"`,
       "X-Checksum-SHA256": f.sha256,
@@ -634,18 +700,25 @@ export function createService({
         return json(external(r));
       }
       const binary =
-        /^\/(latest|\d+\.\d+\.\d+)\/(linux-aarch64|linux-x86_64)\.bin$/.exec(
+        /^\/(latest|\d+\.\d+\.\d+)\/(linux-aarch64|linux-x86_64)\.(bin|tar\.gz)$/.exec(
           url.pathname,
         );
       if (binary && ["GET", "HEAD"].includes(req.method)) {
         if (binary[1] !== "latest") version(binary[1]);
-        return await download(db, binary[1], binary[2], req);
+        return await download(
+          db,
+          binary[1],
+          binary[2],
+          req,
+          binary[3] === "tar.gz",
+        );
       }
       if (url.pathname === "/api/releases/upload" && req.method === "POST") {
         if (url.searchParams.has("part"))
           return json(await putPart(db, req, url));
         const b = await readJSON(req);
-        if (b.operation === "begin") return json(await start(db, b), 201);
+        if (["begin", "begin_archive"].includes(b.operation))
+          return json(await start(db, b), 201);
         if (b.operation === "complete") return json(await complete(db, b));
         fail(400, "invalid_upload_operation");
       }

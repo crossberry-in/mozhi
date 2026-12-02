@@ -1,4 +1,6 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { inspectArchive } from "./release-archive.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -206,16 +208,23 @@ async function fixture(t, credentials = env, options = {}) {
       }),
       { ip: "fixture-client" },
     );
-  async function upload(v, arch, bytes = elf(arch), checksum = sha(bytes)) {
+  async function upload(
+    v,
+    arch,
+    bytes = elf(arch),
+    checksum = sha(bytes),
+    options = {},
+  ) {
     let response = await request("/api/releases/upload", "POST", {
-      operation: "begin",
+      operation: options.archive ? "begin_archive" : "begin",
       version: v,
       architecture: arch,
       size: bytes.length,
       sha256: checksum,
       channel: "experimental",
       release_notes: "Test release only",
-      license_notices: "Test fixture only; never a published artifact",
+      license_notices:
+        options.notices ?? "Test fixture only; never a published artifact",
       smoke_mode: "run",
     });
     if (response.status !== 201) return response;
@@ -779,4 +788,162 @@ test("idempotent delete retries can establish verified cleanup without an unjust
     ).length,
     2,
   );
+});
+
+test("NxDB tar.gz archives remain private until publish, stream exact pinned bytes and expose executable identity", async (t) => {
+  const f = await fixture(t);
+  const pins = JSON.parse(
+    await readFile(
+      new URL("../../installer/website-release.json", import.meta.url),
+    ),
+  );
+  for (const arch of ["linux-x86_64", "linux-aarch64"]) {
+    const bytes = await readFile(
+      new URL(`../public/install/mozhi-3.12.0-${arch}.tar.gz`, import.meta.url),
+    );
+    const inspected = inspectArchive(bytes, arch, "3.12.0");
+    const response = await f.upload("3.12.0", arch, bytes, sha(bytes), {
+      archive: true,
+      notices: inspected.notices,
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal((await f.request(`/3.12.0/${arch}.tar.gz`)).status, 404);
+    const meta = await response.json();
+    assert.equal(meta.files[arch].format, "tar.gz");
+    assert.deepEqual(meta.files[arch].executable, inspected.executable);
+  }
+  assert.equal(
+    (await f.request("/api/releases/3.12.0/publish", "POST", {})).status,
+    200,
+  );
+  const latest = await (await f.request("/api/releases/latest")).json();
+  assert.deepEqual(latest.filenames.sort(), [
+    "linux-aarch64.tar.gz",
+    "linux-x86_64.tar.gz",
+  ]);
+  for (const arch of latest.architectures) {
+    const r = await f.request(`/latest/${arch}.tar.gz`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("content-type"), "application/gzip");
+    assert.equal(
+      sha(Buffer.from(await r.arrayBuffer())),
+      pins.targets[arch].sha256,
+    );
+    assert.equal(latest.files[arch].sha256, pins.targets[arch].sha256);
+    assert.equal((await f.request(`/3.12.0/${arch}.bin`)).status, 404);
+    assert.equal((await f.upload("3.12.0", arch)).status, 409);
+  }
+});
+
+test("published legacy archives can only be attached with identical executable and notices; old binary stays byte-identical", async (t) => {
+  const f = await fixture(t);
+  const arch = "linux-x86_64";
+  const bytes = await readFile(
+    new URL(`../public/install/mozhi-3.12.0-${arch}.tar.gz`, import.meta.url),
+  );
+  const inspected = inspectArchive(bytes, arch, "3.12.0");
+  // Derive the unchanged executable using the same trusted native fixture tar,
+  // never execute the supplied archive while validating a release upload.
+  const { execFileSync } = await import("node:child_process");
+  for (const target of ["linux-x86_64", "linux-aarch64"]) {
+    const path = new URL(
+      `../public/install/mozhi-3.12.0-${target}.tar.gz`,
+      import.meta.url,
+    );
+    const binary = execFileSync(
+      "tar",
+      ["-xOzf", path.pathname, `mozhi/${target}/bin/mz`],
+      { maxBuffer: 16777216 },
+    );
+    assert.equal(
+      (
+        await f.upload("3.12.0", target, binary, sha(binary), {
+          notices: inspected.notices,
+        })
+      ).status,
+      200,
+    );
+  }
+  assert.equal(
+    (await f.request("/api/releases/3.12.0/publish", "POST", {})).status,
+    200,
+  );
+  const before = await (await f.request("/api/releases/latest")).json();
+  const original = Buffer.from(
+    await (await f.request(`/3.12.0/${arch}.bin`)).arrayBuffer(),
+  );
+  assert.equal(
+    (
+      await f.upload("3.12.0", arch, bytes, sha(bytes), {
+        archive: true,
+        notices: inspected.notices,
+      })
+    ).status,
+    200,
+  );
+  const after = await (await f.request("/api/releases/latest")).json();
+  assert.equal(before.publication_timestamp, after.publication_timestamp);
+  assert.equal(after.files[arch].format, "tar.gz");
+  assert.equal(after.files[arch].executable.sha256, sha(original));
+  assert.deepEqual(
+    Buffer.from(await (await f.request(`/3.12.0/${arch}.bin`)).arrayBuffer()),
+    original,
+  );
+  assert.equal(
+    (
+      await f.upload("3.12.0", arch, bytes, sha(bytes), {
+        archive: true,
+        notices: inspected.notices,
+      })
+    ).status,
+    409,
+  );
+  // A different already-published ELF is never replaced by this archive.
+  const other = await fixture(t);
+  for (const a of ["linux-x86_64", "linux-aarch64"])
+    assert.equal(
+      (
+        await other.upload("3.12.0", a, elf(a), undefined, {
+          notices: inspected.notices,
+        })
+      ).status,
+      200,
+    );
+  assert.equal(
+    (await other.request("/api/releases/3.12.0/publish", "POST", {})).status,
+    200,
+  );
+  assert.equal(
+    (
+      await other.upload("3.12.0", arch, bytes, sha(bytes), {
+        archive: true,
+        notices: inspected.notices,
+      })
+    ).status,
+    422,
+  );
+});
+
+test("archive upload fails closed on wrong CPU, version, gzip content or complete license notice mismatch", async (t) => {
+  const bytes = await readFile(
+    new URL(
+      "../public/install/mozhi-3.12.0-linux-x86_64.tar.gz",
+      import.meta.url,
+    ),
+  );
+  const notices = inspectArchive(bytes, "linux-x86_64", "3.12.0").notices;
+  for (const [v, a, b, n] of [
+    ["3.12.0", "linux-aarch64", bytes, notices],
+    ["3.99.0", "linux-x86_64", bytes, notices],
+    ["3.12.0", "linux-x86_64", elf("linux-x86_64"), notices],
+    ["3.12.0", "linux-x86_64", bytes, "Incomplete notices"],
+  ]) {
+    const f = await fixture(t);
+    assert.equal(
+      (await f.upload(v, a, b, sha(b), { archive: true, notices: n })).status,
+      422,
+    );
+    assert.equal((await f.request(`/${v}/${a}.tar.gz`)).status, 404);
+    assert.equal((await f.request("/api/releases/latest")).status, 404);
+  }
 });

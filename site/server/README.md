@@ -104,35 +104,42 @@ action/status codes and request IDs, not provider errors, bodies or credentials.
 
 Public: `GET /api/health`, `/api/releases`, `/api/releases/latest`,
 `/api/releases/:version`, `/:version/metadata.json`, `/latest.json`,
-`/:version/:architecture.bin`, `/latest/:architecture.bin`.
+`/:version/:architecture.tar.gz`, `/latest/:architecture.tar.gz`.
+Legacy `.bin` URLs remain read-compatible for already published raw releases;
+new official client uploads and installer downloads use tar.gz exclusively.
 Only published releases appear in the default catalog. Draft metadata is also
 publicly readable using `?draft=1`. Missing versions/latest return 404.
 Published downloads use immutable caching; latest metadata/downloads use no-store.
-HEAD is supported for binary URLs; Range is explicitly rejected with 416.
+HEAD is supported for archive/legacy download URLs; Range is explicitly rejected with 416.
 
 All mutation endpoints below accept requests **without authentication**:
 
 1. `POST /api/releases/upload` JSON:
-   `{operation:"begin",version,architecture,size,sha256,release_notes,
+   `{operation:"begin_archive",version,architecture,size,sha256,release_notes,
    license_notices,channel:"stable"|"experimental",smoke_mode:"run"|"file"}`.
    Response: `upload_id`, `part_size`, `part_count`, `expires_in`.
-2. `POST /api/releases/upload?upload_id=...&part=0` raw binary,
+2. `POST /api/releases/upload?upload_id=...&part=0` archive chunk bytes,
    `Content-Type: application/octet-stream`, `X-Content-SHA256: <part SHA256>`.
-   Fixed-sized parts, exact declared total, SHA256 and final ELF machine are
-   verified server-side. Matching retries of a part are idempotent.
+   Fixed-sized parts, exact declared total, archive SHA256, bounded tar/manifest
+   contents, complete notices and final ELF machine are verified server-side. Matching retries of a part are idempotent.
 3. `POST /api/releases/upload` JSON `{operation:"complete",upload_id}` re-reads
    all private SDK objects, checks the full SHA256/size and architecture, and
-   adds a **draft** binary. It does not publish or select latest.
+   adds a **draft** archive. It does not publish or select latest. For an existing
+   legacy published version only, an archive can be attached when its executable
+   is identical to that version's immutable binary and its notices match exactly;
+   no binary, release profile, publication timestamp or latest pointer is changed.
 4. `GET /api/releases/:version?draft=1` permits draft review without auth.
 5. `POST /api/releases/:version/publish` requires both architectures, rechecks
    their bytes, freezes the release and atomically changes latest. Published
-   version files/metadata cannot be replaced or deleted through this API.
+   version bytes cannot be replaced or deleted through this API. An additive,
+   verified same-executable archive attachment is the sole legacy-format migration;
+   see ARCHIVE-DISTRIBUTION.md for metadata compatibility details.
 6. `POST /api/releases/:version/rollback` selects an existing published version;
    it does not mutate that version or delete newer releases.
 7. `DELETE /api/releases/:version` removes a draft catalog entry only. Published
    releases, including the current one, are always protected.
 
-The logical release layout is `releases/version/{architecture.bin,metadata.json}`
+The logical release layout is `releases/version/{architecture.tar.gz,metadata.json}`
 and `latest.json`; actual storage uses private chunk objects referenced by the
 catalog, not a fake filesystem. Draft deletion/expired sessions can leave private
 unreferenced objects: do not delete storage by prefix or run an unreviewed GC.
@@ -163,17 +170,17 @@ The `release:3.12` script pins `--version 3.12.0`; it needs no API key and
 never publishes automatically:
 
 ```bash
-# These are paths to verified raw ELF binaries, not .tar.gz archives.
-npm --prefix site run release:3.12 -- upload --arch linux-x86_64 --file /path/to/linux-x86_64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
-npm --prefix site run release:3.12 -- upload --arch linux-aarch64 --file /path/to/linux-aarch64.bin --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
+# These are unchanged SHA256-pinned native release archives, not raw ELF files.
+npm --prefix site run release:3.12 -- upload --arch linux-x86_64 --file /path/to/mozhi-3.12.0-linux-x86_64.tar.gz --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
+npm --prefix site run release:3.12 -- upload --arch linux-aarch64 --file /path/to/mozhi-3.12.0-linux-aarch64.tar.gz --notes /path/to/notes.txt --notices /path/to/licenses.txt --channel experimental
 npm --prefix site run release:3.12 -- inspect
-# Only after reviewing both binaries and separately approving publication:
+# Only after reviewing both archives and separately approving publication:
 # npm --prefix site run release:3.12 -- publish
 ```
 
-Commands default to production, which must have the API deployed first. For the
-currently working preview, append
-`--origin https://deploy-preview-13--cbmz.netlify.app` to each command. The client
+Commands default to production, which must have the API deployed first. For a verified deploy preview, append its explicit `--origin` to each command.
+The current PR15 preview has unresolved real-provider CAS/cleanup failures;
+do not run archive attachment or publication until its readiness gate is stable. The client
 sends no Authorization header. No environment key setup is needed. Do not send
 database credentials to the release client. `--origin` accepts an HTTPS deployment
 origin; redirects are rejected.
@@ -212,3 +219,15 @@ binaries for this purpose. Keep the existing proven downloads until that gate.
 
 No Python backend exists under site/; unrelated Python compiler/release/test
 utilities remain untouched. The backend, client and tests here are all Node.js.
+
+
+## Archive delivery migration (not yet deployed)
+
+See **ARCHIVE-DISTRIBUTION.md**. The official upload client rejects raw `.bin`;
+metadata advertises `.tar.gz` with a distinct inner `executable` identity.
+`install.sh` downloads from the Mozhi/NxDB route, verifies the archive before
+extracting only the canonical executable to stdout, then checks its SHA256,
+CPU, version and startup before atomic activation. Existing pinned archives and
+binaries were not modified or repacked. Production is still blocked on the
+separate CAS/cleanup issue recorded in CAS-VALIDATION.md. Historical successful
+raw-binary release runs below are not evidence of archive deployment.
