@@ -260,3 +260,29 @@ than stopping at health. The workflow job **Live database endpoints (no release
 writes)** uses no fixture server. Health performs bounded temporary database and
 private-storage probes, not release uploads/publications. Availability checks
 are not signature or native APT installation certification.
+
+### Local app against a real remote database
+
+Set `NXMIRROR_APP_DB_ID` and `NXMIRROR_APP_DB_PASSWORD` privately in the process
+shell environment (never paste credentials into source, browser code, command
+examples or Git), then run from the repository root:
+
+```sh
+npm run test:database:local --prefix site
+```
+
+This uses the installed official SDK, explicitly verifies `connectInfo()` and
+`SELECT 1 AS connected`, starts a temporary local HTTP app on an OS-selected port,
+and checks the actual application handlers. No fixture server or simulated SQL
+is used. The HTTP server is stopped afterwards. It logs only fixed-shape status
+fields, never credentials, provider messages or query rows. Health may initialize
+application tables and run temporary capability probes; no user table is queried
+and no release upload, publication or rollback is requested. `ready` describes
+database connection/SQL and core app health/catalog; `distribution_ready` also
+requires a published release and configured/active APT distribution. An empty
+catalog or missing signing configuration is not proof of a failed SQL connection.
+
+The local test requires outbound HTTPS access to the SDK's actual service host.
+A workspace outbound allowlist can cause `network_error` before authentication;
+that does not prove the supplied credentials are invalid. There is no fallback
+that replaces the real database with a test fixture or disables TLS checks.

@@ -14,6 +14,7 @@
     "test:distribution": "node --test server/*.test.mjs",
     "release:3.12": "node agent/releases.mjs --version 3.12.0",
     "test:apt:native": "node agent/apt-native-test.mjs",
+    "test:database:local": "node agent/database-local.mjs",
     "apt": "node agent/apt.mjs"
   },
   "engines": {
