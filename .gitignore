@@ -47,3 +47,9 @@ nx_modules/
 # Deployment credentials (never commit)
 .env
 .env.*
+
+# APT package staging and private signing material (operator-only, never deploy)
+/.apt-private/
+/apt-staging/
+*.deb
+*.private.asc

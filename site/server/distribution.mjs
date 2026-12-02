@@ -1,4 +1,5 @@
 // Server-only distribution service. Never import this module from app/components.
+import { createAptService, APT_SCHEMA } from "./apt-service.mjs";
 import NxDB, { SDK_VERSION } from "nxmirror-db";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectArchive } from "./release-archive.mjs";
@@ -200,6 +201,13 @@ export function createService({
   };
   const guard = createGuard({ log, ...safetyOptions });
   const probes = createProbes({ guard, log, ...probeOptions });
+  const apt = createAptService({
+    env,
+    dbReady,
+    guard,
+    log,
+    getRelease: async (db, v) => (await catalog(db)).state.releases[v],
+  });
   let connection;
   let readiness;
   let readyUntil = 0;
@@ -254,7 +262,7 @@ export function createService({
           )
             fail(503, "nxdb_database_identity_mismatch");
           await db.query("SELECT 1 AS connected");
-          await db.exec(schema + "\n" + PROBE_SCHEMA);
+          await db.exec(schema + "\n" + PROBE_SCHEMA + "\n" + APT_SCHEMA);
           return db;
         },
       );
@@ -696,6 +704,11 @@ export function createService({
       const url = new URL(req.url);
       if (url.pathname.length > 200 || /%2f|%5c|%00|%2e/i.test(url.pathname))
         fail(400, "invalid_path");
+      if (
+        url.pathname.startsWith("/apt/") ||
+        url.pathname.startsWith("/api/apt/")
+      )
+        return await apt.handle(req);
       configuration(env);
       const write = !["GET", "HEAD"].includes(req.method);
       const privateRead = url.searchParams.has("draft");

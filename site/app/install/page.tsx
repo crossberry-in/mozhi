@@ -1,3 +1,4 @@
+import { AptDistribution } from "@/components/apt-distribution";
 import { ReleaseDistribution } from "@/components/release-distribution";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -41,11 +42,13 @@ export default function Install() {
           </div>
         </div>
         <nav aria-label="Installation sections" className="install-sections">
+          <a href="#apt">APT · Ubuntu / Debian</a>
           <a href="#linux">Install</a>
           <a href="#downloads">Binary downloads</a>
           <a href="#manage">Update &amp; uninstall</a>
           <a href="#platforms">Platforms &amp; testing</a>
         </nav>
+        <AptDistribution />
         <ReleaseDistribution />
         <section className="doc-section" id="linux">
           <h2>01 · Install the native toolchain</h2>

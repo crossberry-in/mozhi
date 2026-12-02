@@ -12,7 +12,9 @@
     "test:browser": "playwright test",
     "format:check": "prettier --check app components lib tests scripts styles-content.css next.config.ts playwright.config.ts",
     "test:distribution": "node --test server/*.test.mjs",
-    "release:3.12": "node agent/releases.mjs --version 3.12.0"
+    "release:3.12": "node agent/releases.mjs --version 3.12.0",
+    "test:apt:native": "node agent/apt-native-test.mjs",
+    "apt": "node agent/apt.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -25,6 +27,7 @@
     "lucide-react": "1.84.0",
     "next": "16.4.6",
     "nxmirror-db": "1.1.1",
+    "openpgp": "6.3.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
