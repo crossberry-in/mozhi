@@ -43,19 +43,33 @@ async function body(req, max) {
     "apt_request_too_large",
   );
   const result = [];
+  const deadline = Date.now() + 8000;
   let size = 0;
   const reader = req.body?.getReader();
   if (!reader) return Buffer.alloc(0);
   try {
     while (true) {
-      const r = await reader.read();
+      let timer, r;
+      try {
+        r = await Promise.race([
+          reader.read(),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Failure(408, "apt_request_body_timeout")),
+              Math.max(1, deadline - Date.now()),
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
       if (r.done) break;
       size += r.value.length;
       must(size <= max, 413, "apt_request_too_large");
       result.push(Buffer.from(r.value));
     }
   } finally {
-    await reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
   return Buffer.concat(result, size);
@@ -551,7 +565,7 @@ export function createAptService({ env, dbReady, guard, getRelease, log }) {
           must(
             b.files && typeof b.files === "object" && !Array.isArray(b.files),
           );
-          const files = {};
+          const files = Object.create(null);
           for (const [name, value] of Object.entries(b.files)) {
             must(
               typeof value === "string" &&
@@ -578,8 +592,28 @@ export function createAptService({ env, dbReady, guard, getRelease, log }) {
             "SELECT data FROM mozhi_apt_snapshots WHERE id=?",
             [verified.id],
           );
-          if (existing.rows.length) snap = JSON.parse(existing.rows[0].data);
-          else {
+          if (existing.rows.length) {
+            snap = JSON.parse(existing.rows[0].data);
+            must(
+              snap.fingerprint === trusted.fingerprint,
+              409,
+              "apt_snapshot_trust_identity_changed",
+            );
+            const retained = {};
+            for (const [name, d] of Object.entries(snap.files))
+              retained[name] = await object(db, d);
+            try {
+              await verifySnapshot({
+                files: retained,
+                packages: snap.packages,
+                architectures: snap.architectures,
+                publicKey: trusted.armored,
+                fingerprint: trusted.fingerprint,
+              });
+            } catch {
+              fail(409, "apt_retained_snapshot_invalid");
+            }
+          } else {
             await db.query(
               "INSERT OR IGNORE INTO mozhi_apt_snapshot_intents VALUES(?,?)",
               [verified.id, Date.now()],
