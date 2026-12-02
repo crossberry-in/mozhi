@@ -1,0 +1,171 @@
+name: Signed Mozhi APT repository
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'installer/website-release.json'
+      - '.github/workflows/apt.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Explicitly approve signed APT publication (stable release and configured protected environment required)'
+        type: boolean
+        default: false
+      origin:
+        type: choice
+        options:
+          - https://deploy-preview-15--cbmz.netlify.app
+          - https://cbmz.netlify.app
+        default: https://deploy-preview-15--cbmz.netlify.app
+      version:
+        description: 'Already-published, approved STABLE release version'
+        type: string
+      metadata_sha256:
+        description: 'Independently reviewed exact release metadata response SHA256'
+        type: string
+      preview_run_id:
+        description: 'Production only: successful preview APT workflow run on this exact commit'
+        type: string
+      environment:
+        description: 'Configure required reviewers and matching isolated credentials before use'
+        type: choice
+        options: [mozhi-apt-preview, mozhi-apt-production]
+        default: mozhi-apt-preview
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: site
+      - name: Actual SDK, Debian package and signature regressions (no official release claims)
+        run: npm run test:distribution
+        working-directory: site
+        env:
+          MOZHI_SHELL_TEST_ARCHIVE: public/install/mozhi-3.12.0-${{ runner.arch == 'ARM64' && 'linux-aarch64' || 'linux-x86_64' }}.tar.gz
+      - name: Real Ubuntu native APT install, commands, no-op upgrade, remove and tamper rejection in disposable state
+        run: npm run test:apt:native
+        working-directory: site
+      - name: Pull Debian test environment
+        run: docker pull node:22-bookworm
+      - name: Real Debian Bookworm native APT operations without network
+        run: docker run --rm --network=none -v "$PWD:/repo:ro" -w /repo/site node:22-bookworm node agent/apt-native-test.mjs
+  preview-surface:
+    name: Preview APT surface and auth guards (not activation)
+    if: github.event_name == 'pull_request'
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: site
+      - name: Verify actual preview routes fail closed when unconfigured and preserve the complete installer
+        run: node site/agent/apt-preview.mjs https://deploy-preview-${{ github.event.number }}--cbmz.netlify.app
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: mozhi-apt-official-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: site
+      - name: Production requires successful signed preview installations on this exact commit
+        if: inputs.environment == 'mozhi-apt-production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_RUN_ID: ${{ inputs.preview_run_id }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {execFileSync} from 'node:child_process';
+          assert.match(process.env.PREVIEW_RUN_ID,/^\d+$/);
+          const run=JSON.parse(execFileSync('gh',['run','view',process.env.PREVIEW_RUN_ID,'--json','conclusion,headSha,jobs'],{encoding:'utf8'}));
+          assert.equal(run.conclusion,'success');assert.equal(run.headSha,process.env.GITHUB_SHA);
+          for(const runner of ['ubuntu-24.04','ubuntu-24.04-arm'])assert.ok(run.jobs.some((j)=>j.name===`mozhi-apt-preview live APT (${runner})`&&j.conclusion==='success'));
+          JS
+      - name: Verify explicit target, approved metadata digest, complete stable release, and prepare both real packages
+        env:
+          APT_ORIGIN: ${{ inputs.origin }}
+          APT_VERSION: ${{ inputs.version }}
+          APT_METADATA_SHA256: ${{ inputs.metadata_sha256 }}
+          APT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {writeFile} from 'node:fs/promises';
+          import {createHash} from 'node:crypto';
+          const {APT_ORIGIN:origin,APT_VERSION:version,APT_METADATA_SHA256:pin,APT_ENVIRONMENT:environment}=process.env;
+          assert.match(version,/^\d+\.\d+\.\d+$/);assert.match(pin,/^[a-f0-9]{64}$/);
+          assert.equal(environment,origin==='https://cbmz.netlify.app'?'mozhi-apt-production':'mozhi-apt-preview');
+          const r=await fetch(new URL(`/api/releases/${version}`,origin),{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(55000)});
+          assert.equal(r.status,200);const bytes=Buffer.from(await r.arrayBuffer());assert.equal(createHash('sha256').update(bytes).digest('hex'),pin);
+          assert.equal(JSON.parse(bytes).channel,'stable');await writeFile('reviewed-apt-release.json',bytes);
+          JS
+          node site/agent/apt.mjs prepare --origin "$APT_ORIGIN" --release reviewed-apt-release.json --directory apt-staging
+      - name: Sign only in the protected signing environment
+        env:
+          MOZHI_APT_PRIVATE_KEY_B64: ${{ secrets.MOZHI_APT_PRIVATE_KEY_B64 }}
+          MOZHI_APT_KEY_PASSPHRASE: ${{ secrets.MOZHI_APT_KEY_PASSPHRASE }}
+          MOZHI_APT_PUBLIC_KEY_B64: ${{ vars.MOZHI_APT_PUBLIC_KEY_B64 }}
+          MOZHI_APT_FINGERPRINT: ${{ vars.MOZHI_APT_FINGERPRINT }}
+        run: node site/agent/apt.mjs sign --directory apt-staging
+      - name: Authenticated upload and atomic signed publication (no mutation retries)
+        env:
+          APT_ORIGIN: ${{ inputs.origin }}
+          MOZHI_APT_ADMIN_TOKEN: ${{ secrets.MOZHI_APT_ADMIN_TOKEN }}
+          MOZHI_APT_PUBLIC_KEY_B64: ${{ vars.MOZHI_APT_PUBLIC_KEY_B64 }}
+          MOZHI_APT_FINGERPRINT: ${{ vars.MOZHI_APT_FINGERPRINT }}
+        run: node site/agent/apt.mjs publish --origin "$APT_ORIGIN" --directory apt-staging
+      - name: Remove staging data from the ephemeral runner
+        if: always()
+        run: rm -rf apt-staging reviewed-apt-release.json
+  live-native:
+    name: ${{ inputs.environment }} live APT (${{ matrix.runner }})
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: publish
+    environment: ${{ inputs.environment }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      MOZHI_APT_TEST_ORIGIN: ${{ inputs.origin }}
+      MOZHI_APT_FINGERPRINT: ${{ vars.MOZHI_APT_FINGERPRINT }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: site
+      - name: Real deployed Ubuntu APT signature/package/native install verification in disposable state
+        run: npm run test:apt:native
+        working-directory: site
+      - run: docker pull node:22-bookworm
+      - name: Real deployed Debian APT verification in disposable container
+        run: docker run --rm -e MOZHI_APT_TEST_ORIGIN -e MOZHI_APT_FINGERPRINT -v "$PWD:/repo:ro" -w /repo/site node:22-bookworm node agent/apt-native-test.mjs

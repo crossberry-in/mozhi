@@ -274,3 +274,60 @@ test("receipt and journal JSON are fully parsed and reject duplicate keys and in
   ])
     assert.notEqual((await parse(input, kind)).status, 0, kind + input);
 });
+
+test("tar.gz metadata binds canonical archive URL, executable path, independent hashes and sizes", async (t) => {
+  const parse = await parser(t);
+  for (const arch of ["linux-x86_64", "linux-aarch64"]) {
+    const valid = metadata(arch);
+    valid.filenames = [arch + ".tar.gz"];
+    Object.assign(valid.files[arch], {
+      filename: arch + ".tar.gz",
+      url: `/3.12.0/${arch}.tar.gz`,
+      format: "tar.gz",
+      executable: {
+        path: `mozhi/${arch}/bin/mz`,
+        sha256: "b".repeat(64),
+        size: 900000,
+      },
+    });
+    const good = await parse(JSON.stringify(valid), "metadata", arch);
+    assert.equal(good.status, 0, good.stderr);
+    assert.equal(
+      good.stdout,
+      `3.12.0 ${digest} 890464 run 2.34 ${"b".repeat(64)} 900000 tar.gz\n`,
+    );
+    for (const mutate of [
+      (m) => {
+        delete m.files[arch].executable;
+      },
+      (m) => {
+        delete m.files[arch].executable.path;
+      },
+      (m) => {
+        m.files[arch].executable.path = "../mz";
+      },
+      (m) => {
+        m.files[arch].executable.sha256 = "X".repeat(64);
+      },
+      (m) => {
+        m.files[arch].executable.size = 16777217;
+      },
+      (m) => {
+        m.files[arch].url = `/3.12.0/${arch}.bin`;
+      },
+      (m) => {
+        m.files[arch].url = "https://evil.example/file.tar.gz";
+      },
+      (m) => {
+        m.files[arch].format = "zip";
+      },
+    ]) {
+      const bad = structuredClone(valid);
+      mutate(bad);
+      assert.notEqual(
+        (await parse(JSON.stringify(bad), "metadata", arch)).status,
+        0,
+      );
+    }
+  }
+});

@@ -14,7 +14,7 @@
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
-  external_node_modules = ["nxmirror-db"]
+  external_node_modules = ["nxmirror-db", "openpgp"]
 
 # Database/upload credentials belong in Netlify Functions-scoped environment settings.
 # Netlify's Git integration supplies URL / DEPLOY_PRIME_URL at build time.

@@ -239,3 +239,106 @@ exit 1
   await page.getByRole("link", { name: "Install Mozhi", exact: true }).click();
   await expect(page).toHaveURL(/\/install\/?$/);
 });
+
+test("APT hides setup commands while loading, unavailable or failing", async ({
+  page,
+}) => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/apt/status", async (route) => {
+    await pending;
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({
+        available: false,
+        error: "apt_signing_not_configured",
+      }),
+    });
+  });
+  await page.goto("/install/");
+  const apt = page.locator("#apt");
+  await expect(
+    apt.getByText("Checking signed repository availability…"),
+  ).toBeVisible();
+  await expect(apt.locator("pre").filter({ hasText: "sudo tee" })).toHaveCount(
+    0,
+  );
+  finish();
+  await expect(apt.locator('p[role="status"]')).toContainText(
+    "not currently verified as available",
+  );
+  await expect(
+    apt.getByText("APT setup commands are unavailable", { exact: true }),
+  ).toBeVisible();
+  await expect(apt.locator("pre").filter({ hasText: "sudo tee" })).toHaveCount(
+    0,
+  );
+  await expect(
+    apt.getByRole("link", { name: "Linux quick start" }),
+  ).toHaveAttribute("href", "#published-install");
+  await expect(
+    apt
+      .locator("pre")
+      .filter({ hasText: "sudo rm -f /etc/apt/sources.list.d/mozhi.list" }),
+  ).toHaveCount(1);
+  await page.unroute("**/api/apt/status");
+  await page.route("**/api/apt/status", (route) => route.abort());
+  await page.reload();
+  await expect(apt.locator('p[role="status"]')).toContainText(
+    "not currently verified as available",
+  );
+  await expect(apt.locator("pre").filter({ hasText: "sudo tee" })).toHaveCount(
+    0,
+  );
+});
+
+test("available APT setup stops before privileged writes when key download fails", async ({
+  page,
+}) => {
+  // UI fixture only, not a real release or official signing identity.
+  await page.route("**/api/apt/status", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        available: true,
+        version: "1.0.0",
+        fingerprint: "A".repeat(40),
+        valid_until: new Date(Date.now() + 86400000).toISOString(),
+        architectures: ["amd64", "arm64"],
+        packages: [],
+      }),
+    }),
+  );
+  await page.goto("/install/");
+  const block = page.locator("#apt pre").filter({ hasText: "sudo tee" });
+  await expect(block).toHaveCount(1);
+  const command = (await block.textContent())!;
+  expect(command).toContain("APT::Update::Error-Mode=any");
+  const { mkdtempSync, writeFileSync, existsSync, rmSync } =
+    await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { spawnSync } = await import("node:child_process");
+  const temp = mkdtempSync(join(tmpdir(), "mozhi-apt-key-failure-"));
+  try {
+    writeFileSync(join(temp, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+    writeFileSync(
+      join(temp, "sudo"),
+      '#!/bin/sh\ntouch "$HOME/privileged-write-attempted"\nexit 1\n',
+      { mode: 0o755 },
+    );
+    const result = spawnSync("sh", ["-c", command], {
+      env: { ...process.env, HOME: temp, PATH: temp + ":" + process.env.PATH },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(result.status).toBe(22);
+    expect(existsSync(join(temp, "privileged-write-attempted"))).toBe(false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

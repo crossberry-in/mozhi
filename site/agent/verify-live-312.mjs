@@ -7,12 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 const [origin, arch] = process.argv.slice(2);
-assert.ok(
-  [
-    "https://cbmz.netlify.app",
-    "https://deploy-preview-13--cbmz.netlify.app",
-  ].includes(origin),
-);
+const trusted = new URL(origin);
+assert.equal(trusted.protocol, "https:");
+assert.match(trusted.hostname, /^(?:deploy-preview-\d+--)?cbmz\.netlify\.app$/);
+assert.equal(trusted.href, trusted.origin + "/");
 assert.equal(arch, process.arch === "arm64" ? "linux-aarch64" : "linux-x86_64");
 assert.equal(process.platform, "linux");
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -32,12 +30,21 @@ assert.ok(entry);
 const dir = await mkdtemp(join(tmpdir(), "mozhi-live-312-"));
 try {
   for (const prefix of ["3.12.0", "latest"]) {
-    const response = await fetch(new URL(`/${prefix}/${arch}.bin`, origin), {
+    const response = await fetch(new URL(`/${prefix}/${arch}.tar.gz`, origin), {
       redirect: "error",
       signal: AbortSignal.timeout(55000),
     });
     assert.equal(response.status, 200);
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const downloaded = Buffer.from(await response.arrayBuffer());
+    assert.equal(downloaded.length, pin.size);
+    assert.equal(sha(downloaded), pin.sha256);
+    const archiveFile = join(dir, "release.tar.gz");
+    await writeFile(archiveFile, downloaded);
+    const bytes = execFileSync(
+      "tar",
+      ["-xOzf", archiveFile, `mozhi/${arch}/bin/mz`],
+      { maxBuffer: 16777216 },
+    );
     assert.equal(bytes.length, entry.size);
     assert.equal(sha(bytes), entry.sha256);
     assert.equal(bytes.readUInt16LE(18), arch === "linux-aarch64" ? 183 : 62);

@@ -1,4 +1,4 @@
-name: Node NxDB distribution platform
+name: Node database distribution platform
 on:
   pull_request:
     paths:
@@ -7,6 +7,18 @@ on:
       - '.github/workflows/distribution.yml'
   workflow_dispatch:
     inputs:
+      verify_database:
+        description: 'Inspect all live database/public endpoints independently; no release writes'
+        type: boolean
+        default: false
+      verify_readiness:
+        description: 'Three sequential live readiness checks, no release writes'
+        type: boolean
+        default: false
+      verify_backend:
+        description: 'Read-only live CAS/health/latest/installer/binary verification'
+        type: boolean
+        default: false
       verify_installer:
         description: 'Read-only check that /install.sh matches this checkout exactly'
         type: boolean
@@ -19,6 +31,7 @@ on:
         description: 'Official API origin (production must already serve the API)'
         type: choice
         options:
+          - https://deploy-preview-15--cbmz.netlify.app
           - https://deploy-preview-13--cbmz.netlify.app
           - https://cbmz.netlify.app
         default: https://deploy-preview-13--cbmz.netlify.app
@@ -58,7 +71,7 @@ jobs:
           npm run typecheck
           npm test
   live-readiness:
-    name: Live NxDB preview readiness (no release writes)
+    name: Live database preview readiness (no release writes)
     if: github.event_name == 'pull_request'
     needs: native
     runs-on: ubuntu-24.04
@@ -70,6 +83,21 @@ jobs:
           node-version: '22'
       - name: Require actual deployed SDK authentication instead of assuming success
         run: node site/agent/probe.mjs https://deploy-preview-${{ github.event.number }}--cbmz.netlify.app
+  live-database:
+    name: Live database endpoints (no release writes)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.verify_database)
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check actual deployed database, catalog, installer and APT endpoints independently
+        env:
+          RELEASE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://deploy-preview-{0}--cbmz.netlify.app', github.event.number) || inputs.release_origin }}
+        run: node site/agent/database-live.mjs "$RELEASE_ORIGIN"
   release-312:
     name: Explicitly approved experimental 3.12.0 publication
     if: github.event_name == 'workflow_dispatch' && inputs.release_312
@@ -84,7 +112,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Verify pinned archives, upload both drafts, review, publish and verify downloads
+      - name: Verify pinned tar.gz, attach identical legacy archives or publish drafts, verify downloads
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
         run: node site/agent/release-312.mjs "$RELEASE_ORIGIN" --publish
@@ -107,7 +135,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: SHA256 before execution, exact version and native smoke for versioned/latest URLs
+      - name: Archive SHA256 before extraction, executable SHA256 before native smoke
         env:
           RELEASE_ORIGIN: ${{ inputs.release_origin }}
           RELEASE_ARCH: ${{ matrix.target }}
@@ -132,7 +160,7 @@ jobs:
           import {readFile} from 'node:fs/promises';
           import {createHash} from 'node:crypto';
           const origin = process.env.RELEASE_ORIGIN;
-          assert.ok(['https://cbmz.netlify.app','https://deploy-preview-13--cbmz.netlify.app'].includes(origin));
+          assert.ok(['https://cbmz.netlify.app','https://deploy-preview-13--cbmz.netlify.app','https://deploy-preview-15--cbmz.netlify.app'].includes(origin));
           const response = await fetch(new URL('/install.sh?verify=jq-free', origin), {redirect:'error',signal:AbortSignal.timeout(30000)});
           assert.equal(response.status, 200);
           const served = Buffer.from(await response.arrayBuffer());
@@ -140,3 +168,36 @@ jobs:
           assert.deepEqual(served, expected);
           console.log(JSON.stringify({origin,path:'/install.sh',bytes:served.length,sha256:createHash('sha256').update(served).digest('hex'),result:'exact_tested_source_delivered'}));
           JS
+  verify-backend:
+    name: Live atomic backend and unchanged release verification
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.verify_backend && needs.native.result == 'success' && (needs.release-312.result == 'success' || needs.release-312.result == 'skipped')
+    needs: [native, release-312]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify concurrent health, exact probe proof, existing latest, installer and archive hashes
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: node site/agent/verify-backend.mjs "$RELEASE_ORIGIN"
+  verify-readiness:
+    name: Repeated live readiness without release writes
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_readiness
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Require three sequential complete proofs before deployment
+        env:
+          RELEASE_ORIGIN: ${{ inputs.release_origin }}
+        run: |
+          for check in 1 2 3; do
+            node site/agent/probe.mjs "$RELEASE_ORIGIN" || exit "$?"
+          done
