@@ -712,20 +712,26 @@ export function createService({
       configuration(env);
       const write = !["GET", "HEAD"].includes(req.method);
       const privateRead = url.searchParams.has("draft");
-      const isHealth = url.pathname === "/api/health" && req.method === "GET";
+      const isHealth =
+        ["/api/health", "/api/database/health"].includes(url.pathname) &&
+        req.method === "GET";
       const db = await dbReady(write || privateRead || isHealth, isHealth);
       if (write) await rate(db, ip);
-      if (url.pathname === "/api/health" && req.method === "GET") {
+      if (isHealth) {
         const info = await db.connectInfo();
         if (info.connected !== true) fail(503, "nxdb_unavailable");
         return json(
           {
             status: "ok",
             backend: "node",
-            nxdb: "connected",
+            ...(url.pathname === "/api/database/health"
+              ? { database: "connected" }
+              : {
+                  nxdb: "connected",
+                  sdk: { package: "nxmirror-db", version: SDK_VERSION },
+                }),
             binary_storage: "private_startup_round_trip_verified",
             atomic_catalog_cas: "startup_concurrent_probe_passed",
-            sdk: { package: "nxmirror-db", version: SDK_VERSION },
           },
           200,
           { "X-Mozhi-CAS-Proof": "returning-owner-v2" },
@@ -817,7 +823,10 @@ export function createService({
       });
       return json(
         {
-          error: code,
+          error:
+            new URL(req.url).pathname === "/api/database/health"
+              ? code.replace(/^nxdb_/, "database_")
+              : code,
           request_id: requestId,
           ...(code === "backend_not_configured"
             ? { missing_configuration: missingConfiguration(env) }
@@ -847,9 +856,14 @@ export function createService({
       )
         response.headers.set(
           "X-Mozhi-Preview-Probe-Trace",
-          Buffer.from(JSON.stringify(context.getStore().probeTrace)).toString(
-            "base64url",
-          ),
+          Buffer.from(
+            JSON.stringify(context.getStore().probeTrace).replaceAll(
+              "nxdb_",
+              new URL(req.url).pathname === "/api/database/health"
+                ? "database_"
+                : "nxdb_",
+            ),
+          ).toString("base64url"),
         );
       return response;
     });

@@ -7,6 +7,10 @@ on:
       - '.github/workflows/distribution.yml'
   workflow_dispatch:
     inputs:
+      verify_database:
+        description: 'Inspect all live database/public endpoints independently; no release writes'
+        type: boolean
+        default: false
       verify_readiness:
         description: 'Three sequential live readiness checks, no release writes'
         type: boolean
@@ -79,6 +83,21 @@ jobs:
           node-version: '22'
       - name: Require actual deployed SDK authentication instead of assuming success
         run: node site/agent/probe.mjs https://deploy-preview-${{ github.event.number }}--cbmz.netlify.app
+  live-database:
+    name: Live database endpoints (no release writes)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.verify_database)
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Check actual deployed database, catalog, installer and APT endpoints independently
+        env:
+          RELEASE_ORIGIN: ${{ github.event_name == 'pull_request' && format('https://deploy-preview-{0}--cbmz.netlify.app', github.event.number) || inputs.release_origin }}
+        run: node site/agent/database-live.mjs "$RELEASE_ORIGIN"
   release-312:
     name: Explicitly approved experimental 3.12.0 publication
     if: github.event_name == 'workflow_dispatch' && inputs.release_312

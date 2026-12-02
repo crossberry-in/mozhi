@@ -7,6 +7,7 @@ export const config = {
     "/api/releases",
     "/api/releases/*",
     "/api/health",
+    "/api/database/health",
     "/apt/*",
     "/api/apt/*",
     "/latest.json",

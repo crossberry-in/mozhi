@@ -739,3 +739,18 @@ test("only preview failures expose bounded capability counters, never probe IDs/
     }
   }
 });
+
+test("neutral database health alias preserves critical checks and the legacy contract", async (t) => {
+  const f = await fixture(t);
+  const response = await f.request("/api/database/health");
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.database, "connected");
+  assert.equal(body.atomic_catalog_cas, "startup_concurrent_probe_passed");
+  assert.equal(response.headers.get("x-mozhi-cas-proof"), "returning-owner-v2");
+  assert.equal(body.nxdb, undefined);
+  assert.equal(body.sdk, undefined);
+  const legacy = await (await f.request("/api/health")).json();
+  assert.equal(legacy.nxdb, "connected");
+  assert.equal(legacy.sdk.package, "nxmirror-db");
+});

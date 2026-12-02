@@ -244,3 +244,19 @@ key custody, preview checks and remaining activation prerequisites. Public
 `/apt/*` is read-only; missing signing configuration/stable publication fails
 closed. No official stable repository or trust root has been fabricated. The
 existing shell installer, direct artifacts and legacy API contracts are unchanged.
+
+## Provider-neutral live database status
+
+`GET /api/database/health` uses the same forced connection, authentication,
+private-storage and concurrent atomic-update capability gates as `/api/health`.
+Its public payload uses `database: "connected"` and `database_*` errors; SDK
+branding is omitted. The legacy health endpoint/contract and internal SDK,
+configuration names and diagnostics remain compatible. This is not a shortcut
+around the atomicity gate: any failed critical capability still returns 503.
+
+`node site/agent/database-live.mjs https://deploy-preview-15--cbmz.netlify.app`
+checks real deployed endpoints independently and reports every failure rather
+than stopping at health. The workflow job **Live database endpoints (no release
+writes)** uses no fixture server. Health performs bounded temporary database and
+private-storage probes, not release uploads/publications. Availability checks
+are not signature or native APT installation certification.
