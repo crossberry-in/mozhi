@@ -3,10 +3,7 @@ import { fixture } from "./fixtures/sdk-http.mjs";
 import { readFile } from "node:fs/promises";
 import { inspectArchive } from "./release-archive.mjs";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
 import { randomUUID, createHash } from "node:crypto";
-import NxDB from "nxmirror-db";
 import {
   createService,
   CHUNK_SIZE,

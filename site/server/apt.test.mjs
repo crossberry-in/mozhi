@@ -467,3 +467,37 @@ test("APT advertises only explicitly complete signed architectures; old pool and
     ["amd64", "arm64"],
   );
 });
+
+test("two independent authenticated publications against the same revision have exactly one durable winner", async (t) => {
+  const f = await setup(t);
+  for (const a of ["amd64", "arm64"]) await upload(f, a);
+  const candidates = [];
+  for (const arch of ["amd64", "arm64"]) {
+    const subset = packages.filter((p) => p.architecture === arch);
+    const files = await signSnapshot({
+      packages: subset,
+      architectures: [arch],
+      privateKey: keypair.privateKey,
+      passphrase,
+      publicKey: keypair.publicKey,
+      fingerprint,
+    });
+    candidates.push({
+      architectures: [arch],
+      packages: subset,
+      files: Object.fromEntries(
+        Object.entries(files).map(([p, b]) => [p, b.toString("base64")]),
+      ),
+      expected_revision: 0,
+    });
+  }
+  const responses = await Promise.all(
+    candidates.map((p) => f.request("/api/apt/publish", "POST", p, headers)),
+  );
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+  const state = f.sql
+    .prepare("SELECT revision,history FROM mozhi_apt_state")
+    .get();
+  assert.equal(state.revision, 1);
+  assert.equal(JSON.parse(state.history).length, 1);
+});
