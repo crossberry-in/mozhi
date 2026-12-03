@@ -93,6 +93,34 @@ export const docEntries = [
     category: "Project",
   },
   {
+    title: "Language futures",
+    description:
+      "Proposed and planned language work, documented before it ships.",
+    href: "/futures/",
+    category: "Project",
+  },
+  {
+    title: "Multi-language integration",
+    description:
+      "The proposed foreign module ABI, adapters and value ownership contracts.",
+    href: "/futures/#languages",
+    category: "Futures",
+  },
+  {
+    title: "Virtual animation",
+    description:
+      "Deterministic frame expressions evaluated by the runtime, rendered by a host adapter.",
+    href: "/futures/#animation",
+    category: "Futures",
+  },
+  {
+    title: "3D animation expressions",
+    description:
+      "Scalar components for positions, rotations and keyframe interpolation.",
+    href: "/futures/#expressions",
+    category: "Futures",
+  },
+  {
     title: "Software terms",
     description: "Proprietary closed-source software and distribution terms.",
     href: "/legal/",

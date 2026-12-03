@@ -4,6 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 const routes = [
   "/",
   "/docs/",
+  "/futures/",
   "/playground/",
   "/roadmap/",
   "/releases/",

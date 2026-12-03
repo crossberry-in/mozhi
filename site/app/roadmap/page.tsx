@@ -61,6 +61,8 @@ const phases = [
       "Embedded Python worker",
       "Dependency and license compatibility checks",
     ],
+    link: "/futures/#languages",
+    linkLabel: "Read the integration future",
   },
   {
     number: "04",

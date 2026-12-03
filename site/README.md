@@ -34,8 +34,8 @@ account IDs, tokens, runtime builds or language publication are part of a websit
 build. Fonts remain local. `SITE_URL`, `DEPLOY_PRIME_URL` and `URL` control general
 metadata; the installation page declares the official canonical URL explicitly.
 Existing security headers, immutable framework asset caching, search, mobile menu,
-clipboard controls, documentation, examples, roadmap, legal page and 404 remain.
-The language release exclusions still omit the website.
+clipboard controls, documentation, examples, futures, roadmap, legal page and 404
+remain. The language release exclusions still omit the website.
 
 ## Binary installation delivery
 
@@ -88,7 +88,7 @@ npm run test:browser
 Static tests check all pages/links/assets, ownership notices, third-party metadata,
 release isolation, canonical installation entry, both compiled ELF downloads,
 SHA256 pins, and absence of legacy script delivery or exposed installer source.
-Browser tests check seven pages at four viewport widths, keyboard search/mobile
+Browser tests check eight pages at four viewport widths, keyboard search/mobile
 navigation, examples, clipboard, binary downloads, bootstrap tamper rejection,
 FAQ/404 and automated WCAG AA scans (not full accessibility certification).
 

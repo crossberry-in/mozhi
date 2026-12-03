@@ -42,6 +42,7 @@ export function Header() {
     { title: "Install", href: "/install" },
     { title: "Docs", href: "/docs/" },
     { title: "Playground", href: "/playground/" },
+    { title: "Futures", href: "/futures/" },
     { title: "Roadmap", href: "/roadmap/" },
   ];
   useEffect(() => {
@@ -226,6 +227,7 @@ export function Footer() {
           <Link href="/docs/">Documentation</Link>
           <Link href="/playground/">Example explorer</Link>
           <Link href="/docs/#language">Language basics</Link>
+          <Link href="/futures/">Language futures</Link>
         </div>
         <div className="footer-column">
           <h3>Project</h3>

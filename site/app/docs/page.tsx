@@ -8,6 +8,7 @@ import {
   Code2,
   Info,
   Package,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 import { CodeBlock } from "@/components/ui";
@@ -17,7 +18,10 @@ export const metadata: Metadata = {
   description:
     "Get started with Mozhi. Choose your CLI, learn scalar syntax, and build and verify MZX packages.",
 };
-const sections = [
+const sections: {
+  label: string;
+  links: { id: string; name: string; page?: string }[];
+}[] = [
   {
     label: "GETTING STARTED",
     links: [
@@ -41,6 +45,18 @@ const sections = [
       { id: "next", name: "Where to go next" },
     ],
   },
+  {
+    label: "FUTURES",
+    links: [
+      {
+        id: "languages",
+        name: "Multi-language integration",
+        page: "futures",
+      },
+      { id: "animation", name: "Virtual animation", page: "futures" },
+      { id: "expressions", name: "3D animation expressions", page: "futures" },
+    ],
+  },
 ];
 
 export default function Docs() {
@@ -54,11 +70,17 @@ export default function Docs() {
         {sections.map((section) => (
           <div className="sidebar-group" key={section.label}>
             <span>{section.label}</span>
-            {section.links.map((link) => (
-              <a href={`#${link.id}`} key={link.id}>
-                {link.name}
-              </a>
-            ))}
+            {section.links.map((link) =>
+              link.page ? (
+                <Link href={`/${link.page}/#${link.id}`} key={link.id}>
+                  {link.name}
+                </Link>
+              ) : (
+                <a href={`#${link.id}`} key={link.id}>
+                  {link.name}
+                </a>
+              ),
+            )}
           </div>
         ))}
         <Link className="sidebar-reference" href="/releases/">
@@ -339,6 +361,17 @@ export default function Docs() {
               <div>
                 <strong>The universal roadmap</strong>
                 <p>What’s real, and what comes next.</p>
+              </div>
+              <ArrowRight size={17} />
+            </Link>
+            <Link href="/futures/">
+              <Sparkles size={20} />
+              <div>
+                <strong>Language futures</strong>
+                <p>
+                  Multi-language integration and animation expressions, before
+                  they exist.
+                </p>
               </div>
               <ArrowRight size={17} />
             </Link>

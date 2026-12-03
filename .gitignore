@@ -47,3 +47,6 @@ nx_modules/
 # Deployment credentials (never commit)
 .env
 .env.*
+
+# Netlify CLI local state
+.netlify/
