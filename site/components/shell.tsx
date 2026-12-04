@@ -225,8 +225,10 @@ export function Footer() {
         <div className="footer-column">
           <h3>Learn</h3>
           <Link href="/docs/">Documentation</Link>
-          <Link href="/playground/">Example explorer</Link>
-          <Link href="/docs/#language">Language basics</Link>
+          <Link href="/docs/language/">Language guide</Link>
+          <Link href="/docs/cli/">The mz guide</Link>
+          <Link href="/docs/import/">Import guide</Link>
+          <Link href="/playground/">Playground</Link>
           <Link href="/futures/">Language futures</Link>
         </div>
         <div className="footer-column">

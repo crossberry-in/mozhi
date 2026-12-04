@@ -54,7 +54,7 @@ export default function Home() {
               </Link>
               <Link className="button button-light" href="/playground/">
                 <Code2 size={17} />
-                Explore the examples
+                Try the playground
                 <ArrowUpRight size={14} />
               </Link>
             </div>
@@ -321,22 +321,24 @@ export default function Home() {
               More possibilities.
             </h2>
             <p>
-              The Universal Build System is our next chapter: a path toward
-              connecting languages and building for more platforms, without
-              replacing Mozhi’s native foundation.
+              The Universal Build System is underway. The first milestone is
+              real: Python modules import, convert and run inside verified MZX
+              packages — with no Python on the receiving computer. More
+              languages and platforms follow the same path, without replacing
+              Mozhi’s native foundation.
             </p>
             <div className="future-badge">
               <span className="status-dot" />
-              Phase 1 implemented<span>·</span>More ahead
+              Python import shipped<span>·</span>More languages ahead
             </div>
-            <Link className="button button-dark" href="/roadmap/">
-              See what we’re building
+            <Link className="button button-dark" href="/docs/import/">
+              Read the import guide
               <ArrowUpRight size={16} />
             </Link>
           </div>
           <div
             className="future-diagram"
-            aria-label="Universal build roadmap: current MZX core, planned foreign adapters and platforms"
+            aria-label="Universal build progress: Python import live, other language frontends and platforms planned"
           >
             <div className="diagram-orbit" />
             <span className="diagram-node node-one">
@@ -346,10 +348,10 @@ export default function Home() {
               Rust / Go<span>planned</span>
             </span>
             <span className="diagram-node node-three">
-              Python / Zig<span>planned</span>
+              Python<span>importing now</span>
             </span>
             <span className="diagram-node node-four">
-              WASM<span>planned</span>
+              JS / TS<span>planned</span>
             </span>
             <div className="diagram-center">
               <img src="/brand/mozhi-logo.png" alt="" width="65" height="65" />
@@ -357,7 +359,8 @@ export default function Home() {
               <span>MZX package core</span>
             </div>
             <span className="diagram-caption">
-              <Waypoints size={13} />A roadmap, not a portability claim.
+              <Waypoints size={13} />
+              One milestone shipped. A roadmap, not a portability claim.
             </span>
           </div>
         </div>
@@ -408,10 +411,14 @@ export default function Home() {
                 "Does “universal” mean every language and platform works now?",
               answer: (
                 <p>
-                  No. Phase 1 implements a bounded, verified scalar MIR package.
-                  Foreign adapters, embedded Python, WASM execution and new OS
-                  backends are planned, not currently available.{" "}
-                  <Link href="/roadmap/">See the roadmap.</Link>
+                  No — but the first step is real. Python source import ships in
+                  the interpreter CLI as frontend v0.1: a tested subset,
+                  converted to reviewable Mozhi source and packageable through
+                  MZX 2.0, with no Python needed on the receiving computer.
+                  JavaScript, TypeScript, C/C++, Rust and Go frontends, the
+                  foreign-module ABI and WASM are planned or proposed, and the
+                  docs say exactly which is which.{" "}
+                  <Link href="/docs/import/">Read the import guide.</Link>
                 </p>
               ),
             },
@@ -419,9 +426,13 @@ export default function Home() {
               question: "Can I run Mozhi in this browser?",
               answer: (
                 <p>
-                  Not yet. The <Link href="/playground/">example explorer</Link>{" "}
-                  shows source and reference output, not browser execution. Copy
-                  an example and run it with the real CLI.
+                  Yes — for the documented language subset. The{" "}
+                  <Link href="/playground/">playground</Link> executes your code
+                  in real time, entirely in your browser, with nothing sent to a
+                  server, and its output matches the real CLI for every example
+                  it ships. Foreign-language imports, files, sockets and web
+                  APIs stay honest: they need the real CLI and the playground
+                  says so instead of pretending.
                 </p>
               ),
             },

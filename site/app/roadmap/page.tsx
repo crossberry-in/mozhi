@@ -115,7 +115,11 @@ export default function Roadmap() {
         <p>
           These are engineering phases, not promised release dates. The complete
           seven-language, five-platform system is{" "}
-          <strong>not implemented</strong>.
+          <strong>not implemented</strong>. The first import milestone is,
+          though: the interpreter CLI now converts and runs Python modules
+          (frontend v0.1) —{" "}
+          <Link href="/docs/import/">read the import guide</Link>. The phases
+          below are the road from here.
         </p>
       </div>
       <div className="roadmap-timeline">

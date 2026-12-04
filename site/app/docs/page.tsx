@@ -38,6 +38,22 @@ const sections: {
     ],
   },
   {
+    label: "GUIDES",
+    links: [
+      {
+        id: "language-guide",
+        name: "Language guide (by example)",
+        href: "/docs/language/",
+      },
+      { id: "cli-guide", name: "The mz developer guide", href: "/docs/cli/" },
+      {
+        id: "import-guide",
+        name: "Import features guide",
+        href: "/docs/import/",
+      },
+    ],
+  },
+  {
     label: "BUILD & DISTRIBUTE",
     links: [
       { id: "packages", name: "MZX packages" },
@@ -275,8 +291,12 @@ export default function Docs() {
             the native CLI. For the broader interpreter language, follow the
             profile-specific installation and CLI guidance on this site.
           </p>
+          <Link className="text-link" href="/docs/language/">
+            Read the categorized language guide
+            <ArrowRight size={15} />
+          </Link>
           <Link className="text-link" href="/playground/">
-            Explore more examples
+            Run examples in the playground
             <ArrowRight size={15} />
           </Link>
         </section>
@@ -389,6 +409,35 @@ export default function Docs() {
         <section id="next" className="doc-section">
           <h2>Keep exploring.</h2>
           <div className="doc-next-links">
+            <Link href="/docs/language/">
+              <Code2 size={20} />
+              <div>
+                <strong>The language guide</strong>
+                <p>
+                  Categorized examples: variables, printing, functions, loops,
+                  strings, arrays, maps, math and imports.
+                </p>
+              </div>
+              <ArrowRight size={17} />
+            </Link>
+            <Link href="/docs/cli/">
+              <Terminal size={20} />
+              <div>
+                <strong>The mz developer guide</strong>
+                <p>Every CLI command, per profile, with real output.</p>
+              </div>
+              <ArrowRight size={17} />
+            </Link>
+            <Link href="/docs/import/">
+              <Package size={20} />
+              <div>
+                <strong>Import features guide</strong>
+                <p>
+                  import python — grammar, subset, diagnostics and security.
+                </p>
+              </div>
+              <ArrowRight size={17} />
+            </Link>
             <Link href="/roadmap/">
               <Package size={20} />
               <div>

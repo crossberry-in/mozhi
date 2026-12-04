@@ -54,20 +54,82 @@ export function CopyButton({
   );
 }
 
+const HIGHLIGHT_KEYWORDS = new Set([
+  "let",
+  "const",
+  "fn",
+  "return",
+  "while",
+  "for",
+  "in",
+  "break",
+  "continue",
+  "import",
+  "as",
+  "if",
+  "else",
+  "true",
+  "false",
+  "null",
+  "and",
+  "or",
+  "not",
+]);
+const HIGHLIGHT_BUILTINS = new Set([
+  "echo",
+  "print",
+  "len",
+  "push",
+  "pop",
+  "typeof",
+  "int",
+  "float",
+  "string",
+  "char",
+  "ord",
+  "join",
+  "slice",
+  "index",
+  "sqrt",
+  "abs",
+  "floor",
+  "ceil",
+  "round",
+  "min",
+  "max",
+  "clamp",
+  "sin",
+  "cos",
+  "tan",
+  "asin",
+  "acos",
+  "atan",
+  "pow",
+  "exp",
+  "log",
+  "ln",
+  "assert",
+  "assert_eq",
+  "fail",
+  "math",
+  "python",
+]);
+
+const HIGHLIGHT_RE =
+  /("(?:[^"\\]|\\.)*"|#[^\n]*|\/\/[^\n]*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+
 export function Highlight({ code }: { code: string }) {
-  const tokens = code.split(
-    /("(?:[^"\\]|\\.)*"|#[^\n]*|\b(?:let|const|fn|return|while|if|else|true|false)\b|\b\d+\b|\b(?:echo|add)\b)/g,
-  );
+  const tokens = code.split(HIGHLIGHT_RE);
   return (
     <>
       {tokens.map((part, index) => {
         let cls = "";
         if (part.startsWith('"')) cls = "syn-string";
-        else if (part.startsWith("#")) cls = "syn-comment";
-        else if (/^(let|const|fn|return|while|if|else|true|false)$/.test(part))
-          cls = "syn-keyword";
-        else if (/^\d+$/.test(part)) cls = "syn-number";
-        else if (/^(echo|add)$/.test(part)) cls = "syn-function";
+        else if (part.startsWith("#") || part.startsWith("//"))
+          cls = "syn-comment";
+        else if (HIGHLIGHT_KEYWORDS.has(part)) cls = "syn-keyword";
+        else if (/^\d/.test(part)) cls = "syn-number";
+        else if (HIGHLIGHT_BUILTINS.has(part)) cls = "syn-function";
         return (
           <span className={cls || undefined} key={index}>
             {part}
