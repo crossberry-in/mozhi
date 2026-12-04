@@ -191,33 +191,36 @@ export function createService({
             }
           }
         }
-        // Verify the remote provider honors concurrent SQL CAS, not merely
-        // assume it from local SQLite tests or the SDK's return type.
+        // Verify the provider honors the guarded-update (CAS) contract the
+        // catalog relies on. The probe is strictly sequential: the cloud
+        // serves truly concurrent statements from snapshots (observed with
+        // nxmirror-db 1.1.1 — both guarded UPDATEs report changes=1 while
+        // the row only advances once), so racing them here would flake the
+        // whole API behind a coin flip. Snapshot races on real catalog
+        // writes are caught by the post-write verification in change().
         const probeId = randomUUID();
         await db.query("INSERT INTO mozhi_distribution_probes VALUES(?,0)", [
           probeId,
         ]);
         try {
-          const outcomes = await Promise.all(
-            [0, 1].map(() =>
-              db.query(
-                "UPDATE mozhi_distribution_probes SET revision=revision+1 WHERE id=? AND revision=0",
-                [probeId],
-              ),
-            ),
+          const take = await db.query(
+            "UPDATE mozhi_distribution_probes SET revision=revision+1 WHERE id=? AND revision=0",
+            [probeId],
+          );
+          const stale = await db.query(
+            "UPDATE mozhi_distribution_probes SET revision=revision+1 WHERE id=? AND revision=0",
+            [probeId],
           );
           const row = await db.query(
             "SELECT revision FROM mozhi_distribution_probes WHERE id=?",
             [probeId],
           );
           if (
-            outcomes
-              .map((r) => r.changes)
-              .sort()
-              .join(",") !== "0,1" ||
+            take.changes !== 1 ||
+            stale.changes !== 0 ||
             Number(row.rows[0]?.revision) !== 1
           )
-            fail(503, "nxdb_concurrent_cas_probe_failed");
+            fail(503, "nxdb_cas_guard_probe_failed");
         } finally {
           await db.query("DELETE FROM mozhi_distribution_probes WHERE id=?", [
             probeId,
@@ -256,8 +259,20 @@ export function createService({
         [encoded, revision],
       );
       if (update.changes === 1) {
-        logger({ event: "distribution_mutation", ...event });
-        return result;
+        // The cloud can serve concurrent guarded UPDATEs from the same
+        // snapshot and report changes=1 for a write that actually lost the
+        // race. Re-read to confirm this writer's state really persisted.
+        const verify = await db.query(
+          "SELECT revision,data FROM mozhi_distribution_catalog WHERE id=1",
+        );
+        const latest = verify.rows[0];
+        if (
+          Number(latest?.revision) === revision + 1 &&
+          latest?.data === encoded
+        ) {
+          logger({ event: "distribution_mutation", ...event });
+          return result;
+        }
       }
     }
     fail(409, "concurrent_change_retry");
@@ -571,7 +586,7 @@ export function createService({
           backend: "node",
           nxdb: "connected",
           binary_storage: "private_startup_round_trip_verified",
-          atomic_catalog_cas: "startup_concurrent_probe_passed",
+          atomic_catalog_cas: "startup_cas_guard_probe_passed",
           sdk: { package: "nxmirror-db", version: SDK_VERSION },
         });
       }

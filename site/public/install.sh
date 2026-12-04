@@ -64,7 +64,7 @@ spin_start() {
  ( i=0
    while :; do
     i=$(( (i + 1) % 4 )); case $i in 0) F='|' ;; 1) F='/' ;; 2) F='-' ;; 3) F='\'; esac
-    printf '\r%s%s %s%s' "${C_CYAN}${F}${C_RESET}" "${C_DIM}" "$SPIN_MSG" "${C_RESET}" >&2
+    printf '\r\033[2K%s%s %s%s' "${C_CYAN}${F}${C_RESET}" "${C_DIM}" "$SPIN_MSG" "${C_RESET}" >&2
     sleep "$SPIN_STEP" 2>/dev/null || sleep 1
    done ) &
  SPIN_PID=$!
@@ -84,7 +84,7 @@ bar_draw() { # bar_draw <cur> <total>
  B_BAR=; B_I=0
  while [ "$B_I" -lt "$B_F" ]; do B_BAR="$B_BAR#"; B_I=$(( B_I + 1 )); done
  while [ "$B_I" -lt "$B_W" ]; do B_BAR="$B_BAR-"; B_I=$(( B_I + 1 )); done
- printf '\r  %s[%s] %s%%  %sKiB%s' "${C_GREEN}" "$B_BAR" "$PCT" "$(( $1 / 1024 ))" "${C_RESET}" >&2
+ printf '\r\033[2K  %s[%s] %s%%  %sKiB%s' "${C_GREEN}" "$B_BAR" "$PCT" "$(( $1 / 1024 ))" "${C_RESET}" >&2
 }
 # fetch <path-or-url> <dest> <max-bytes> [expected-size] — retries, animated.
 fetch() {

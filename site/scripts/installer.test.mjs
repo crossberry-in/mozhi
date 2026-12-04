@@ -31,7 +31,7 @@ test("website retains pinned compiled recovery tools for both supported CPUs", (
   ]) {
     const item = release.installers[target];
     assert.equal(item.path, `/install/${target}.bin`);
-    assert.equal(item.url, `https://cbmz.netlify.app/install/${target}.bin`);
+    assert.equal(item.url, `https://cbmozhi.netlify.app/install/${target}.bin`);
     for (const directory of ["public", "out"]) {
       const bytes = readFileSync(join(root, directory, item.path));
       assert.equal(bytes.length, item.size);
@@ -79,7 +79,7 @@ test("website retains pinned compiled recovery tools for both supported CPUs", (
   }
   for (const [target, item] of Object.entries(release.targets)) {
     const name = `mozhi-3.12.0-${target}.tar.gz`;
-    assert.equal(item.url, `https://cbmz.netlify.app/install/${name}`);
+    assert.equal(item.url, `https://cbmozhi.netlify.app/install/${name}`);
     const bytes = readFileSync(join(root, "out/install", name));
     assert.equal(bytes.length, item.size);
     assert.equal(hash(bytes), item.sha256);
@@ -92,7 +92,7 @@ test("installation entry is HTML, never shell or source, with verified binary co
   assert.match(html, /uname -s/);
   assert.match(html, /sha256sum -c -/);
   assert.match(html, /chmod 700/);
-  assert.ok(html.includes("https://cbmz.netlify.app/install"));
+  assert.ok(html.includes("https://cbmozhi.netlify.app/install"));
   for (const directory of ["public", "out"]) {
     assert.deepEqual(
       readdirSync(join(root, directory)).filter((name) => name.endsWith(".sh")),
@@ -104,7 +104,7 @@ test("installation entry is HTML, never shell or source, with verified binary co
     );
   }
   assert.ok(
-    html.includes("curl -fsSL https://cbmz.netlify.app/install.sh | sh"),
+    html.includes("curl -fsSL https://cbmozhi.netlify.app/install.sh | sh"),
   );
   assert.match(
     readFileSync(join(root, "public/_redirects"), "utf8"),

@@ -99,7 +99,7 @@ test("actual immutable native archive: new shell installation and verification f
   // or insecure TLS switch; no downloaded code is involved in this fixture.
   await writeFile(
     join(tools, "curl"),
-    `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const url=args.find(s=>s.startsWith('https://'));if(!url?.startsWith('https://cbmz.netlify.app/'))process.exit(7);fs.copyFileSync(process.env.MOZHI_FIXTURES+(url.endsWith('/latest')?'/metadata.json':'/mz'),out);\n`,
+    `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const url=args.find(s=>s.startsWith('https://'));if(!url?.startsWith('https://cbmozhi.netlify.app/'))process.exit(7);fs.copyFileSync(process.env.MOZHI_FIXTURES+(url.endsWith('/latest')?'/metadata.json':'/mz'),out);\n`,
   );
   await chmod(join(tools, "curl"), 0o700);
   const home = join(root, "home");
@@ -347,7 +347,7 @@ test("pinned CDN fallback recovers when the distribution API is unavailable", as
     "mozhi",
   ]);
   assert.equal(tgz.status, 0);
-  const url = `https://cbmz.netlify.app/`;
+  const url = `https://cbmozhi.netlify.app/`;
   await writeFile(
     join(tools, "curl"),
     `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const u=args.find(s=>s.startsWith('https://'));if(!u?.startsWith('${url}'))process.exit(7);if(u.endsWith('/api/releases/latest'))process.exit(7);if(u.endsWith('.bin'))process.exit(7);if(u.endsWith('/metadata.json')){fs.copyFileSync(process.env.MOZHI_FIXTURES+'/metadata.json',out);process.exit(0);}if(u.endsWith('.tar.gz')){fs.copyFileSync(process.env.MOZHI_FIXTURES+'/runtime.tar.gz',out);process.exit(0);}process.exit(7);\n`,

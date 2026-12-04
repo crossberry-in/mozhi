@@ -163,7 +163,7 @@ npm --prefix site run release:3.12 -- inspect
 
 Commands default to production, which must have the API deployed first. For the
 currently working preview, append
-`--origin https://deploy-preview-13--cbmz.netlify.app` to each command. The client
+`--origin https://deploy-preview-13--cbmozhi.netlify.app` to each command. The client
 sends no Authorization header. No environment key setup is needed. Do not send
 database credentials to the release client. `--origin` accepts an HTTPS deployment
 origin; redirects are rejected.
