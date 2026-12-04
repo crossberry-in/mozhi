@@ -1,0 +1,7 @@
+# The First Implementation Milestone: a Python module imported into Mozhi,
+# packaged, verified and executed without Python on the receiving computer.
+import python "modules/math.py" as math
+
+echo(math.add(20, 22))       # 42
+echo(math.square(7))         # 49
+echo(math.fib(10))           # 55

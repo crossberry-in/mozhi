@@ -269,6 +269,9 @@ void ast_node_free(ASTNode* node) {
         case NODE_IMPORT: {
             ImportStatement* imp = (ImportStatement*)node;
             free(imp->module_name);
+            free(imp->import_lang);
+            free(imp->import_path);
+            free(imp->import_alias);
             free_list(imp->sub_modules);
             break;
         }

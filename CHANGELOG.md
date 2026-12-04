@@ -4,6 +4,53 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.11.0] — 2026-12-05 — Universal language import: python frontend v0.1
+
+### Universal import grammar (IMPORT003/004, MZFR001)
+
+- `import python "module.py" as alias` — foreign-language imports are now
+  part of the interpreter grammar. The language name is a reserved token
+  list (python, javascript, typescript, c, cpp, rust, go, java, kotlin,
+  swift, zig, lua, ruby, php, csharp); unknown names are a parse error
+  (`IMPORT003`) and `as <alias>` is mandatory. Import paths must be
+  relative to the script, with no `..`, no backslashes and no absolute
+  segments (`IMPORT004`). Frontends other than python are grammar-reserved
+  only and report `MZFR001` at run time — nothing is advertised as working
+  before it works (tests enforce this).
+- Imported source is converted **in-process** and never executed as the
+  original language: no Python interpreter, no subprocess, no network.
+
+### Python frontend v0.1 (PYFR001–005)
+
+- Real parser (indentation-aware tokenizer + recursive descent) emitting
+  Mozhi source text: defs with default parameters, if/elif/else, while,
+  for-in over iterables and `range()` (literal steps), lists/dicts,
+  indexing, augmented assignment, `**`, and a documented builtin mapping
+  (`print`→`echo`, `len(x)`→`(x).len()`, `sum`→`math.sum`, ...).
+- Fail-fast positioned diagnostics for everything outside the subset
+  (classes, try/except, lambda, f-strings, slices, tuples, keyword args,
+  chained comparisons, and more — see docs/UNIVERSAL_IMPORT.md), plus a
+  documented divergence table (int `/`, floored `%`, `//` via
+  `math.floor(float()/float())`).
+- Resource limits: 512 KiB source, 200k tokens, nesting depth 100.
+
+### New command
+
+- `mozhi import <file> --to mz [-o out]` converts a foreign source file to
+  reviewable Mozhi source (implemented for python `.py`).
+
+### Milestone verified end-to-end
+
+`import python "modules/math.py" as math` → `math.add(20, 22)` prints
+**42**; the program runs under `env -i PATH=/nonexistent` (no Python on
+the receiving computer). Packaging uses the existing MZX 2.0 toolchain in
+the experimental native compiler CLI (`mz build --format mzx --mode
+portable` — pre-existing, unchanged); the wiring test runs when that
+binary exists and prints an explicit skip note otherwise.
+Examples: `examples/py-import/`. Spec: docs/UNIVERSAL_IMPORT.md.
+Tests: tests/py_import.test.mz, tests/py_frontend_test.sh (44 checks),
+tests/import_mzx_test.sh.
+
 ## [3.10.0] — 2026-11-27 — One Mozhi CLI
 
 ### Changed

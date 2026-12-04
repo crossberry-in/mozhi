@@ -911,6 +911,56 @@ static ASTNode* parser_parse_import(Parser* parser) {
     char alias[128] = {0};
     strncpy(alias, parser->cur_token->literal, sizeof(alias) - 1);
 
+    /* Foreign-language import: import python "modules/math.py" as math
+     * The language name is reserved grammar; conversion happens at load
+     * time through the matching frontend (docs/UNIVERSAL_IMPORT.md). */
+    if (parser_peek_token_is(parser, TOKEN_STRING)) {
+        static const char* const known_langs[] = {
+            "python", "javascript", "typescript", "c", "cpp", "rust",
+            "go", "java", "kotlin", "swift", "zig", "lua", "ruby",
+            "php", "csharp", NULL
+        };
+        int known = 0;
+        for (int i = 0; known_langs[i]; i++) {
+            if (strcmp(alias, known_langs[i]) == 0) { known = 1; break; }
+        }
+        if (!known) {
+            if (parser->diag) {
+                mz_diag_emit_code(parser->diag, "IMPORT003", parser->cur_token->line,
+                                  parser->cur_token->column,
+                                  parser->cur_token->line, token_end_column(parser->cur_token),
+                                  "unknown import language '%s'", alias);
+                mz_diag_set_help(parser->diag,
+                                 "language imports look like: import python \"mod.py\" as mod\n"
+                                 "  reserved languages: python, javascript, typescript, c, cpp, rust, go, java");
+            }
+            parser_add_error(parser, "Unknown language in 'import <lang> \"file\" as alias'");
+            return NULL;
+        }
+
+        parser_next_token(parser); /* skip lang, cur = path string */
+        node->import_lang = strdup(alias);
+        node->import_path = strdup(parser->cur_token->literal);
+        node->module_name = NULL;
+        node->sub_modules = NULL;
+
+        if (!parser_peek_token_is(parser, TOKEN_IDENT) ||
+            strcmp(parser->peek_token->literal, "as") != 0) {
+            parser_add_error(parser,
+                             "Expected 'as <alias>' after the file path in a language import "
+                             "(e.g. import python \"mod.py\" as mod)");
+            return NULL;
+        }
+        parser_next_token(parser); /* cur = as */
+        parser_next_token(parser); /* cur = alias ident */
+        if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+            parser_add_error(parser, "Expected alias name after 'as'");
+            return NULL;
+        }
+        node->import_alias = strdup(parser->cur_token->literal);
+        return (ASTNode*)node;
+    }
+
     /* Check for the new "from" syntax: import alias from "package-name" */
     if (parser_peek_token_is(parser, TOKEN_IDENT) &&
         strcmp(parser->peek_token->literal, "from") == 0) {

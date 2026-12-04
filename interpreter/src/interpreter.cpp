@@ -3,6 +3,7 @@
 #include "parser.h"
 #include "object.h"
 #include "mz_pkg.h"
+#include "py_frontend.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -22,6 +23,7 @@
 static Object* eval_program(Interpreter* interp, Program* program);
 static Object* eval_statement(Interpreter* interp, ASTNode* node);
 static Object* eval_expression(Interpreter* interp, ASTNode* node);
+static Object* eval_foreign_import(Interpreter* interp, ImportStatement* imp, ASTNode* node);
 
 /* Currently-running interpreter (for native modules to invoke Mozhi callbacks).
  * The interpreter is not thread-safe: native worker threads must hold the
@@ -55,6 +57,16 @@ Interpreter* interpreter_new(void) {
 
 void interpreter_set_diagnostics(Interpreter* interp, MZDiagnostics* diag) {
     if (interp) interp->diag = diag;
+}
+
+/* Evaluate a parsed node inside an existing interpreter. Returns a newly
+ * owned Object. */
+Object* interpreter_eval(Interpreter* interp, ASTNode* node) {
+    Interpreter* saved = g_current_interp;
+    g_current_interp = interp;
+    Object* result = eval_statement(interp, node);
+    g_current_interp = saved;
+    return result;
 }
 
 /* Create a runtime error object AND record a structured diagnostic.
@@ -156,6 +168,175 @@ static Object* eval_block(Interpreter* interp, BlockStatement* block) {
     return result;
 }
 
+
+/* Foreign-language import: `import python "mod.py" as alias`.
+ *
+ * The imported source is converted IN-PROCESS by the matching language
+ * frontend (a real parser — no subprocess, no network, no execution of the
+ * original source). The converted Mozhi text is parsed and evaluated in a
+ * child environment bound as an OBJ_MODULE under the alias, so
+ * `alias.function(...)` access works like any other namespace import.
+ *
+ * Path safety: the path must be relative, contain no '..' component, no
+ * backslashes, and resolve to a readable file within the size limit.
+ * Conversion failures surface as positioned PYFR### diagnostics pointing
+ * into the ORIGINAL source. */
+static Object* eval_foreign_import(Interpreter* interp, ImportStatement* imp,
+                                   ASTNode* node) {
+    const char* lang = imp->import_lang;
+    const char* path = imp->import_path;
+    const char* alias = imp->import_alias;
+    int line = node->token ? node->token->line : 0;
+    int col = node->token ? node->token->column : 0;
+
+    if (!mz_frontend_available(lang)) {
+        const char* v = mz_frontend_version(lang);
+        char err[512];
+        snprintf(err, sizeof(err),
+                 "language frontend '%s' is not implemented in this build "
+                 "(implemented: python v%s)", lang, v ? v : "none");
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "MZFR001", line, col, line, col + 1,
+                              "language frontend '%s' is not implemented", lang);
+            mz_diag_set_help(interp->diag,
+                             "see docs/UNIVERSAL_IMPORT.md for the supported "
+                             "languages and the import roadmap");
+        }
+        return object_error_new(err);
+    }
+
+    /* path validation */
+    if (!path || !path[0]) {
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "IMPORT004", line, col, line, col + 1,
+                              "empty import path");
+        }
+        return object_error_new("language import has an empty path");
+    }
+    if (path[0] == '/' || strchr(path, '\\') || strstr(path, "..")) {
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "IMPORT004", line, col, line, col + 1,
+                              "import path '%s' must be relative to the script "
+                              "and must not contain '..', backslashes or absolute segments",
+                              path);
+            mz_diag_set_help(interp->diag,
+                             "keep imported sources inside the project directory "
+                             "(path traversal is rejected for safety)");
+        }
+        char err[600];
+        snprintf(err, sizeof(err),
+                 "unsafe import path '%s' (relative project paths only)", path);
+        return object_error_new(err);
+    }
+
+    /* resolve against the script directory (published by run_file), then CWD */
+    char filepath[1024] = {0};
+    const char* ctx_dir = mz_pkg_current_dir();
+    FILE* f = NULL;
+    if (ctx_dir && ctx_dir[0]) {
+        snprintf(filepath, sizeof(filepath), "%s/%s", ctx_dir, path);
+        f = fopen(filepath, "rb");
+    }
+    if (!f) {
+        snprintf(filepath, sizeof(filepath), "%s", path);
+        f = fopen(filepath, "rb");
+    }
+    if (!f) {
+        char err[700];
+        snprintf(err, sizeof(err), "Cannot import '%s': file '%s' not found",
+                 alias, path);
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "IMPORT001", line, col, line, col + 1,
+                              "file '%s' not found", path);
+            mz_diag_set_help(interp->diag,
+                             "put '%s' next to your script (language imports "
+                             "resolve relative to the script directory)", path);
+        }
+        return object_error_new(err);
+    }
+    fseek(f, 0, SEEK_END);
+    long fsize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsize < 0 || fsize > (long)PY_MAX_SOURCE_BYTES) {
+        fclose(f);
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "PYFR003", line, col, line, col + 1,
+                              "imported source exceeds the size limit (%d bytes)",
+                              PY_MAX_SOURCE_BYTES);
+        }
+        char err[512];
+        snprintf(err, sizeof(err), "import '%s' exceeds the size limit", path);
+        return object_error_new(err);
+    }
+    char* src = static_cast<char*>(malloc((size_t)fsize + 1));
+    if (!src) { fclose(f); return object_error_new("out of memory"); }
+    size_t rd = fread(src, 1, (size_t)fsize, f);
+    fclose(f);
+    src[rd] = 0;
+
+    /* convert (never execute) */
+    PyDiagList diags;
+    char* converted = mz_frontend_convert(lang, src, rd, &diags);
+    free(src);
+    if (!converted) {
+        if (interp->diag) {
+            for (int i = 0; i < diags.count; i++) {
+                mz_diag_emit_code(interp->diag, diags.items[i].code,
+                                  diags.items[i].line, diags.items[i].col,
+                                  diags.items[i].line, diags.items[i].col + 1,
+                                  "%s", diags.items[i].message);
+            }
+            mz_diag_set_help(interp->diag,
+                             "conversion failed in '%s' — positions refer to the "
+                             "python source; see docs/UNIVERSAL_IMPORT.md for the "
+                             "supported subset", path);
+        }
+        char err[600];
+        snprintf(err, sizeof(err),
+                 "import '%s': %s conversion failed with %d diagnostic(s)",
+                 path, lang, diags.total);
+        return object_error_new(err);
+    }
+
+    /* the converted text must parse cleanly — it is validated here before
+     * anything executes */
+    Lexer* lex = lexer_new(converted);
+    Parser* parser = parser_new(lex);
+    Program* prog = parser_parse_program(parser);
+    free(converted);
+    Object* result = NULL;
+    if (parser->error_count != 0) {
+        result = object_error_new("internal error: converted module text failed "
+                                  "to parse (please report this)");
+    } else {
+        /* evaluate in a child environment, bind as OBJ_MODULE */
+        Environment* module_env = env_new(interp->env);
+        Environment* saved_env = interp->env;
+        interp->env = module_env;
+        ASTNode* stmt = prog->statements;
+        while (stmt) {
+            Object* r = eval_statement(interp, stmt);
+            if (r && r->type == OBJ_ERROR) {
+                result = r;
+                break;
+            }
+            if (r) object_free(r);
+            stmt = stmt->next;
+        }
+        interp->env = saved_env;
+        if (!result) {
+            Object* mod_obj = object_module_new(alias, module_env);
+            env_set(interp->env, alias, mod_obj);
+        } else {
+            env_free(module_env);
+        }
+    }
+    parser_free(parser);
+    lexer_free(lex);
+    return result ? result : object_null_new();
+}
+
+
 static Object* eval_statement(Interpreter* interp, ASTNode* node) {
     switch (node->type) {
         case NODE_EXPRESSION:
@@ -200,6 +381,13 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
         case NODE_IMPORT: {
             /* Load and evaluate the imported module */
             ImportStatement* imp = (ImportStatement*)node;
+
+            /* Foreign-language import: convert in-process, never execute
+             * the original source (docs/UNIVERSAL_IMPORT.md). */
+            if (imp->import_lang) {
+                return eval_foreign_import(interp, imp, node);
+            }
+
             const char* mod_name = imp->module_name;
 
             /* Check for the "alias|package-name" syntax (from "import alias from 'pkg'") */

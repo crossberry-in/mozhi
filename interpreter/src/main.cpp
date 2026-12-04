@@ -31,6 +31,7 @@
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
 #include "mz_pkg.h"
+#include "py_frontend.h"
 #include "mz_version.h"
 #include "mz_modules.h"
 #include <stdio.h>
@@ -1165,6 +1166,129 @@ static int cmd_dev_serve(int serve_only, int argc, char** argv) {
 
 /* ================= main dispatch ================= */
 
+/* ================= universal language import =================
+ * `mz import <file> --to mz [-o out]` converts a foreign-language source
+ * file (implemented: python .py, frontend v0.1) into Mozhi source text —
+ * the textual IR consumed by the normal pipeline. Conversion is in-process
+ * and never executes the original source.
+ * Specification: docs/UNIVERSAL_IMPORT.md. */
+
+/* Language name for a source-file extension (NULL = unknown). */
+static const char* lang_for_extension(const char* path) {
+    const char* dot = strrchr(path, '.');
+    if (!dot) return NULL;
+    if (strcmp(dot, ".py") == 0) return "python";
+    if (strcmp(dot, ".js") == 0 || strcmp(dot, ".mjs") == 0) return "javascript";
+    if (strcmp(dot, ".ts") == 0) return "typescript";
+    if (strcmp(dot, ".c") == 0) return "c";
+    if (strcmp(dot, ".cpp") == 0 || strcmp(dot, ".cc") == 0) return "cpp";
+    if (strcmp(dot, ".rs") == 0) return "rust";
+    if (strcmp(dot, ".go") == 0) return "go";
+    if (strcmp(dot, ".java") == 0) return "java";
+    return NULL;
+}
+
+static void print_frontend_diags(PyDiagList* diags) {
+    for (int i = 0; i < diags->count; i++) {
+        fprintf(stderr, "%s[%d:%d]: %s\n",
+                diags->items[i].code, diags->items[i].line,
+                diags->items[i].col, diags->items[i].message);
+    }
+}
+
+/* Read a source file with the frontend size cap. Returns malloc'd buffer
+ * or NULL (message printed). */
+static char* read_source_capped(const char* path, size_t* out_len) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "cannot open '%s'\n", path); return NULL; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); fprintf(stderr, "cannot size '%s'\n", path); return NULL; }
+    if (sz > (long)PY_MAX_SOURCE_BYTES) {
+        fclose(f);
+        fprintf(stderr, "'%s' exceeds the source size limit (%d bytes)\n",
+                path, PY_MAX_SOURCE_BYTES);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_SET);
+    char* buf = static_cast<char*>(malloc((size_t)sz + 1));
+    if (!buf) { fclose(f); return NULL; }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = 0;
+    if (out_len) *out_len = rd;
+    return buf;
+}
+
+/* mz import <file> --to mz [-o out] */
+static int cmd_import(int argc, char** argv) {
+    const char* file = NULL;
+    const char* to = NULL;
+    const char* out = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--to") == 0 && i + 1 < argc) {
+            to = argv[++i];
+        } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) &&
+                   i + 1 < argc) {
+            out = argv[++i];
+        } else if (!file) {
+            file = argv[i];
+        }
+    }
+    if (!file || !to) {
+        fprintf(stderr, "usage: mozhi import <file> --to mz [-o <out>]\n");
+        return 1;
+    }
+    if (strcmp(to, "mz") != 0) {
+        fprintf(stderr,
+                "unsupported conversion target '%s' (implemented: mz)\n", to);
+        return 1;
+    }
+    const char* lang = lang_for_extension(file);
+    if (!lang) {
+        fprintf(stderr,
+                "no language frontend is registered for this file type "
+                "(implemented: python [.py])\n");
+        return 1;
+    }
+    if (!mz_frontend_available(lang)) {
+        const char* v = mz_frontend_version(lang);
+        fprintf(stderr,
+                "language frontend '%s' is not implemented in this build "
+                "(implemented: python v%s) — see docs/UNIVERSAL_IMPORT.md\n",
+                lang, v ? v : "none");
+        return 1;
+    }
+    size_t len = 0;
+    char* src = read_source_capped(file, &len);
+    if (!src) return 1;
+    PyDiagList diags;
+    char* converted = mz_frontend_convert(lang, src, len, &diags);
+    free(src);
+    if (!converted) {
+        print_frontend_diags(&diags);
+        fprintf(stderr, "conversion of '%s' failed with %d diagnostic(s)\n",
+                file, diags.total);
+        return 1;
+    }
+    FILE* dst = stdout;
+    if (out) {
+        dst = fopen(out, "wb");
+        if (!dst) {
+            fprintf(stderr, "cannot write '%s'\n", out);
+            free(converted);
+            return 1;
+        }
+    }
+    fwrite(converted, 1, strlen(converted), dst);
+    if (out) fclose(dst);
+    fprintf(stderr, "converted %s -> %s (python frontend v%s, %zu bytes)\n",
+            file, out ? out : "<stdout>", mz_frontend_version(lang),
+            strlen(converted));
+    free(converted);
+    return 0;
+}
+
 static void print_usage(void) {
     printf("Mozhi v" MOZHI_VERSION " — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
@@ -1180,6 +1304,8 @@ static void print_usage(void) {
     printf("  mozhi fmt [path]            re-indent .mz files\n");
     printf("  mozhi lint [path]           parse checks + basic warnings\n");
     printf("  mozhi build [--mode interpreter|native] [-o path] [--release|--debug] [--profile name]\n");
+    printf("  mozhi import <file> --to mz [-o out]\n");
+    printf("                              convert a foreign source (python .py) to .mz\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
@@ -1257,6 +1383,9 @@ int main(int argc, char* argv[]) {
     }
     if (strcmp(cmd, "lint") == 0) {
         return cmd_lint(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "import") == 0) {
+        return cmd_import(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "build") == 0) {
         return cmd_build(argc - 2, argv + 2);

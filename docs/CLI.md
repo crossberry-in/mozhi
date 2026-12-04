@@ -133,6 +133,25 @@ Native mode currently supports a numeric subset and rejects imports and
 dynamic features. See **[Project builds and native releases](BUILD.md)** for
 configuration, supported features, limits and package binary publishing.
 
+### mozhi import <file> --to mz [-o out.mz]
+Converts a foreign-language source file to Mozhi source (the textual IR)
+using the matching frontend. Implemented: **python `.py`** (frontend v0.1
+subset — see docs/UNIVERSAL_IMPORT.md for the supported constructs, the
+explicitly rejected ones, and the documented semantic divergences).
+Diagnostics are positioned in the original source. The output is plain
+Mozhi and can be reviewed or executed directly. At run time, Mozhi
+programs can also import foreign modules directly:
+`import python "module.py" as alias` (same subset, converted in-process;
+other languages are reserved grammar and report `MZFR001` until their
+frontends ship).
+
+### MZX 2.0 packages (`mz build --format mzx`, `mz inspect`, `mz verify`)
+Owned by the experimental native compiler CLI (see "Mozhi 3.11.0
+experimental native CLI" above and docs/UNIVERSAL_312_FORMAT.md), not by
+the full-language interpreter commands documented in this section. A
+converted `.mz` file can be packaged with that toolchain when it has been
+built locally.
+
 ### mz app ... (app platform, launcher-side)
 
 Handled natively by the npm launcher (no interpreter start). The full

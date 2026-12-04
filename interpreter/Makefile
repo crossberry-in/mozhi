@@ -32,7 +32,7 @@ BUILD_DIR   := build
 SHA_VENDOR  := vendor/sha-rfc6234
 
 SRCS := $(wildcard $(SRC_DIR)/*.cpp) $(wildcard $(MOD_DIR)/*.cpp)
-C_SRCS := $(wildcard $(SHA_VENDOR)/*.c)
+C_SRCS := $(wildcard $(SHA_VENDOR)/*.c) $(wildcard $(SRC_DIR)/*.c)
 OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS)) $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 DEPS := $(OBJS:.o=.d)
 
@@ -96,7 +96,7 @@ test: $(BIN) test-native-integers
 	python3 ../tests/unified_build_test.py
 	python3 ../tests/pkg_resolve_test.py
 	python3 ../tests/native_build_test.py
-	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && $(BIN) ../tests/hash.test.mz && $(BIN) ../tests/closure.test.mz && $(BIN) ../tests/shortcircuit.test.mz && $(BIN) ../tests/retref.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/lang_features_test.sh && bash ../tests/http_client_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && bash ../tests/app_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
+	$(BIN) ../tests/math.test.mz && $(BIN) ../tests/json.test.mz && $(BIN) ../tests/map.test.mz && $(BIN) ../tests/fs_sandbox.test.mz && $(BIN) ../tests/shadow.test.mz && $(BIN) ../tests/hash.test.mz && $(BIN) ../tests/closure.test.mz && $(BIN) ../tests/shortcircuit.test.mz && $(BIN) ../tests/retref.test.mz && bash ../tests/integration_test.sh && bash ../tests/hardening_test.sh && bash ../tests/lang_features_test.sh && bash ../tests/http_client_test.sh && bash ../tests/diagnostics_test.sh && bash ../tests/ai_test.sh && bash ../tests/mz_alias_test.sh && bash ../tests/pkg_test.sh && bash ../tests/app_test.sh && bash ../tests/py_frontend_test.sh && $(BIN) ../tests/py_import.test.mz && bash ../tests/import_mzx_test.sh && (test -d ../../mozhi-doc && python3 ../../mozhi-doc/scripts/gen_error_docs.py --check || echo "note: mozhi-doc not found, docs consistency check skipped")
 
 clean:
 	rm -rf $(BUILD_DIR)

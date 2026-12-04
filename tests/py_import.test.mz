@@ -1,0 +1,27 @@
+# Universal-import regression: python frontend via runtime import
+# (frontend v0.1 subset — see docs/UNIVERSAL_IMPORT.md)
+import python "modules/math.py" as math
+
+# First Implementation Milestone (spec section 20): 20 + 22 = 42
+assert_eq(math.add(20, 22), 42, "milestone add 20+22")
+assert_eq(math.square(7), 49, "square")
+assert_eq(math.add(-3, 3), 0, "add negatives")
+assert_eq(math.classify(3), "small", "classify small")
+assert_eq(math.classify(7), "mid", "classify mid")
+assert_eq(math.classify(20), "big", "classify big")
+assert_eq(math.total([1, 2, 3, 4]), 10, "total with for-in")
+assert_eq(math.total([]), 0, "total empty")
+# range with negative step: descending values
+cd = math.countdown(4)
+assert_eq(len(cd), 4, "countdown length")
+assert_eq(cd[0], 4, "countdown 0")
+assert_eq(cd[1], 3, "countdown 1")
+assert_eq(cd[2], 2, "countdown 2")
+assert_eq(cd[3], 1, "countdown 3")
+
+# second python module in the same program
+import python "modules/strings.py" as strmod
+assert_eq(strmod.shout("hi"), "HI!", "string concat mapping")
+assert_eq(strmod.plain("mozhi"), "mozhi", "string passthrough")
+
+echo("py_import.test OK")

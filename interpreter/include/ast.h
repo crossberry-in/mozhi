@@ -229,6 +229,14 @@ typedef struct {
     ASTNode base;
     char* module_name;
     ASTNode* sub_modules;  /* for import std.io (list of sub-module names) */
+    /* Foreign-language import: `import python "mod.py" as alias`.
+     * import_lang is NULL for classic Mozhi imports; when set it names a
+     * language frontend (see docs/UNIVERSAL_IMPORT.md) and import_path is
+     * the source file converted at load time. import_alias is the binding
+     * name (always set for language imports). */
+    char* import_lang;
+    char* import_path;
+    char* import_alias;
 } ImportStatement;
 
 typedef struct {

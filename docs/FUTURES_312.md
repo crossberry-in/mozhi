@@ -41,6 +41,12 @@ Roadmap alignment: phases 02 ("Connect the first foreign language") and 03
 ("More languages. Honest boundaries.") of the Universal Build System
 roadmap.
 
+Status note (3.11.0): the *source-level* variant of this future — importing
+a Python-subset module into a Mozhi program and running it on the
+interpreter runtime — is now implemented (see docs/UNIVERSAL_IMPORT.md).
+The foreign module ABI described below remains PROPOSED and is a different
+mechanism.
+
 The first integration future is the **foreign module ABI**, internally
 `mz-abi-v1`. It defines:
 
