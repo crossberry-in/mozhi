@@ -146,6 +146,28 @@ upload/publish verification is complete. No old runtime archives are rewritten
 and no releases are fabricated or auto-published. Existing legacy/native bin
 links are refused by the new shell installer rather than overwritten.
 
+## Shell installer resilience and platform reach (0.3.2 shell flow)
+
+The shell installer downloads with retries and a pinned CDN fallback:
+metadata comes from `/api/releases/latest` first and
+`/install/metadata.json` (generated from the pinned archives at build time
+by `scripts/prepare-installer.mjs`, which parses the archives in pure Node
+without executing tar) second; the runtime binary comes from the
+distribution API first and the SHA256-pinned CDN runtime archive second,
+extracted and verified against the same metadata hash before anything
+executes. Terminal output is colored and animated (spinner plus byte
+progress) with `NO_COLOR` and non-TTY fallbacks. Platform detection routes
+macOS and Windows users to the supported npm 3.10 CLI path (`--npm`
+automates it on macOS) instead of pretending native support exists; musl
+systems such as Alpine proceed with an explicit warning and the existing
+execution smoke test as the gate. `--deb` builds a system package from the
+verified runtime archive for Debian/Ubuntu (root installs, otherwise the
+exact `sudo dpkg -i` command is printed), and `--help` documents the flags.
+All original security guarantees are unchanged: strict bounded JSON
+decoding, SHA256/ELF/size verification, execution smoke tests before
+activation, receipt/transaction/atomic-link installation, and legacy link
+preservation.
+
 Run `npm run test:distribution` for real-SDK/local-SQLite HTTP contract tests
 (not a live NxDB claim). Native jobs also exercise the actual shell installer
 against the SHA256-pinned unchanged runtime archives on each real architecture.

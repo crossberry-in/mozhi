@@ -50,9 +50,24 @@ test("website retains pinned compiled recovery tools for both supported CPUs", (
     "SHA256SUMS",
     "linux-aarch64.bin",
     "linux-x86_64.bin",
+    "metadata.json",
     "mozhi-3.12.0-linux-aarch64.tar.gz",
     "mozhi-3.12.0-linux-x86_64.tar.gz",
   ]);
+  const fallbackMeta = JSON.parse(
+    readFileSync(join(root, "public/install/metadata.json"), "utf8"),
+  );
+  assert.equal(fallbackMeta.version, release.version);
+  assert.equal(fallbackMeta.status, "published");
+  assert.equal(fallbackMeta.runtime.glibc_min, "2.34");
+  for (const [target, pin] of Object.entries(release.runtimeBinaries)) {
+    assert.equal(fallbackMeta.files[target].sha256, pin.sha256);
+    assert.equal(fallbackMeta.files[target].size, pin.size);
+    assert.equal(
+      fallbackMeta.files[target].url,
+      `/${release.version}/${target}.bin`,
+    );
+  }
   const expectedSums = Object.entries(release.installers)
     .map(([target, item]) => `${item.sha256}  ${target}.bin\n`)
     .join("");

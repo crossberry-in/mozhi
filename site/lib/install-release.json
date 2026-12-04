@@ -35,5 +35,15 @@
       "sha256": "11aba8557cc96e51ec452bb8962255d56bd9c23da79431b57ee3936af121081f"
     }
   },
-  "installerSource": "installer/ (reproducible Go 1.24.3, buildvcs=false)"
+  "installerSource": "installer/ (reproducible Go 1.24.3, buildvcs=false)",
+  "runtimeBinaries": {
+    "linux-x86_64": {
+      "sha256": "85bc29f57ef16c909cb52a8be1ba4129a583ef8c97e378bed3f18c41b0ec55cc",
+      "size": 890464
+    },
+    "linux-aarch64": {
+      "sha256": "247e27ddeb2f390e09590498b4a5461911c4da1d67261d029d84b5110f3b3a3c",
+      "size": 925832
+    }
+  }
 }

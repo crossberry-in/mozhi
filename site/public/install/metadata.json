@@ -1,0 +1,34 @@
+{
+ "version": "3.12.0",
+ "release_date": "2026-12-01",
+ "status": "published",
+ "channel": "experimental",
+ "release_notes": "Mozhi 3.12.0 (experimental native scalar/package-core). Requires Linux glibc >= 2.34 or a musl system able to run the static runtime. This is not a stable release or the full interpreter. Unmodified binaries from the SHA256-pinned official 3.12.0 archives, natively tested on x86_64 and ARM64. See bundled runtime documentation for supported semantics and limitations.",
+ "license_notices": "MIT License\n\nCopyright (c) 2026 crossberry-in\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+ "architectures": [
+  "linux-aarch64",
+  "linux-x86_64"
+ ],
+ "filenames": [
+  "linux-aarch64.bin",
+  "linux-x86_64.bin"
+ ],
+ "files": {
+  "linux-x86_64": {
+   "filename": "linux-x86_64.bin",
+   "url": "/3.12.0/linux-x86_64.bin",
+   "sha256": "85bc29f57ef16c909cb52a8be1ba4129a583ef8c97e378bed3f18c41b0ec55cc",
+   "size": 890464
+  },
+  "linux-aarch64": {
+   "filename": "linux-aarch64.bin",
+   "url": "/3.12.0/linux-aarch64.bin",
+   "sha256": "247e27ddeb2f390e09590498b4a5461911c4da1d67261d029d84b5110f3b3a3c",
+   "size": 925832
+  }
+ },
+ "runtime": {
+  "smoke_mode": "run",
+  "glibc_min": "2.34"
+ }
+}

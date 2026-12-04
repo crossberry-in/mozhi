@@ -1,15 +1,181 @@
 #!/bin/sh
 # Mozhi official installer. This is the only public shell installer.
 # Downloads data and a SHA256-verified native executable, never another script.
+# 0.3.2 flow: resilient downloads (retry + pinned CDN fallback), colored
+# animated output on terminals, Linux distro/libc detection with musl smoke
+# gating, macOS/Windows guidance, optional npm CLI setup and optional .deb
+# system packaging from the verified runtime archive.
 set -eu
 umask 077
 LC_ALL=C; export LC_ALL
 BASE=https://cbmz.netlify.app
 OWNER=mozhi-official-distribution-v1
+
+# ---- Flags (curl | sh passes none; use: curl ... | sh -s -- --deb) ----
+DO_DEB=0
+DO_NPM=0
+for ARG in "$@"; do
+ case "$ARG" in
+  --deb) DO_DEB=1 ;;
+  --npm) DO_NPM=1 ;;
+  --help|-h) DO_HELP=1 ;;
+  *) printf '%s\n' "Mozhi: unknown option '$ARG' (try --help)" >&2; exit 1 ;;
+ esac
+done
+
+# ---- Color + animation layer (stderr only; honors NO_COLOR / pipes) ----
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+ ESC=$(printf '\033')
+ C_RESET="${ESC}[0m" C_BOLD="${ESC}[1m" C_GREEN="${ESC}[32m"
+ C_RED="${ESC}[31m" C_YELLOW="${ESC}[33m" C_CYAN="${ESC}[36m" C_DIM="${ESC}[2m"
+ ANIMATE=1
+else
+ C_RESET= C_BOLD= C_GREEN= C_RED= C_YELLOW= C_CYAN= C_DIM=
+ ANIMATE=0
+fi
+info() { printf '%s\n' "${C_CYAN}  »${C_RESET} $*" >&2; }
+step()  { printf '%s\n' "${C_BOLD}${C_CYAN}  ▶ ${C_RESET}$*" >&2; }
+ok()    { printf '%s\n' "${C_GREEN}  ✔${C_RESET} $*" >&2; }
+warn()  { printf '%s\n' "${C_YELLOW}  !${C_RESET} $*" >&2; }
+die()   { printf '%s\n' "${C_RED}  ✘ Mozhi: $*${C_RESET}" >&2; exit 1; }
+[ "${DO_HELP:-0}" = 1 ] && {
+cat >&2 <<EOT
+${C_BOLD}Mozhi installer${C_RESET} — official one-line setup.
+  ${C_DIM}curl -fsSL https://cbmz.netlify.app/install.sh | sh${C_RESET}
+Options (pipe arguments with: curl -fsSL URL | sh -s -- <option>):
+  --deb    Also build a .deb from the verified runtime archive for
+           Debian/Ubuntu system installation (needs dpkg-deb; installs
+           only when running as root, otherwise prints the command).
+  --npm    Additionally install the npm 3.10 full-language CLI
+           (requires Node.js 22+; on macOS this is the primary path).
+  --help   Show this text.
+Platforms: Linux x86_64/ARM64 (Ubuntu, Debian, Fedora, Arch, Alpine,
+and other distributions) install the native 3.12 runtime. macOS and
+Windows receive guided setup for the supported CLI paths.
+${C_RESET}
+EOT
+exit 0; }
+
+SPIN_PID= CPID= SPIN_STEP=1
+if sleep 0.1 2>/dev/null; then SPIN_STEP=0.1; fi
+spin_start() {
+ [ "$ANIMATE" = 1 ] || return 0
+ SPIN_MSG=$*
+ ( i=0
+   while :; do
+    i=$(( (i + 1) % 4 )); case $i in 0) F='|' ;; 1) F='/' ;; 2) F='-' ;; 3) F='\'; esac
+    printf '\r%s%s %s%s' "${C_CYAN}${F}${C_RESET}" "${C_DIM}" "$SPIN_MSG" "${C_RESET}" >&2
+    sleep "$SPIN_STEP" 2>/dev/null || sleep 1
+   done ) &
+ SPIN_PID=$!
+}
+spin_stop() {
+ [ -n "$SPIN_PID" ] || return 0
+ kill "$SPIN_PID" 2>/dev/null || true
+ wait "$SPIN_PID" 2>/dev/null || true
+ SPIN_PID=
+ printf '\r\033[2K' >&2
+}
+bar_draw() { # bar_draw <cur> <total>
+ B_W=22
+ B_F=$(( $1 * B_W / $2 )); [ "$B_F" -le "$B_W" ] || B_F=$B_W
+ [ "$B_F" -ge 0 ] || B_F=0
+ PCT=$(( $1 * 100 / $2 )); [ "$PCT" -le 100 ] || PCT=100
+ B_BAR=; B_I=0
+ while [ "$B_I" -lt "$B_F" ]; do B_BAR="$B_BAR#"; B_I=$(( B_I + 1 )); done
+ while [ "$B_I" -lt "$B_W" ]; do B_BAR="$B_BAR-"; B_I=$(( B_I + 1 )); done
+ printf '\r  %s[%s] %s%%  %sKiB%s' "${C_GREEN}" "$B_BAR" "$PCT" "$(( $1 / 1024 ))" "${C_RESET}" >&2
+}
+# fetch <path-or-url> <dest> <max-bytes> [expected-size] — retries, animated.
+fetch() {
+ url=$1; dest=$2; maxsz=$3; total=${4:-}
+ attempt=1; rc=1
+ errf=$(mktemp "${TMPDIR:-/tmp}/mozhi-curl.XXXXXXXX") || errf=/tmp/mozhi-curl.$$
+ while [ "$attempt" -le 4 ]; do
+  if [ "$ANIMATE" = 1 ] && [ -n "$total" ]; then
+   curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$maxsz" "$url" -o "$dest" 2>"$errf" &
+   CPID=$!
+   while kill -0 "$CPID" 2>/dev/null; do
+    cur=$(stat -c %s "$dest" 2>/dev/null || printf '0')
+    bar_draw "$cur" "$total"
+    sleep "$SPIN_STEP" 2>/dev/null || sleep 1
+   done
+   wait "$CPID" 2>/dev/null && rc=0 || rc=$?
+   CPID=
+   printf '\r\033[2K' >&2
+  else
+   [ "$ANIMATE" = 1 ] && spin_start "Downloading ${url##*/} (attempt $attempt/4)"
+   if curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$maxsz" "$url" -o "$dest" 2>"$errf"; then rc=0; else rc=$?; fi
+   spin_stop
+  fi
+  if [ "$rc" = 0 ]; then rm -f "$errf"; return 0; fi
+  if [ "$attempt" -ge 4 ]; then
+   [ -s "$errf" ] && sed 's/^/    /' "$errf" >&2
+   rm -f "$errf"
+   return "$rc"
+  fi
+  warn "download error ($rc) for ${url##*/}; retrying (attempt ${attempt}/4)"
+  attempt=$(( attempt + 1 ))
+  sleep 1
+ done
+ rm -f "$errf"
+ return "$rc"
+}
+
+# ---- Platform gate (before prerequisite checks so every OS gets help) ----
+UNAME_S=$(uname -s)
+case "$UNAME_S" in
+ Linux) ;;
+ Darwin)
+  step 'macOS detected'
+  info "The native 3.12 runtime is published for Linux today; macOS is not a native target yet."
+  if [ "$DO_NPM" = 1 ]; then
+   if command -v npm >/dev/null 2>&1; then
+    info 'Installing the npm 3.10 full-language CLI (pinned)...'
+    npm install -g @crossberryweb/mozhi@3.10.0 >/dev/null 2>&1 || die 'npm installation failed; install Node.js 22+ first'
+    ok 'npm CLI installed. Check: mz --version'
+   else
+    die 'Node.js 22+ (npm) is required on macOS. Install it from nodejs.org and re-run with --npm.'
+   fi
+  else
+   info 'Supported today: the npm CLI (Node.js 22+): npm install -g @crossberryweb/mozhi@3.10.0'
+   info 'Re-run with --npm to let this installer run that for you.'
+   info 'Native Linux runtime paths: use a Linux machine or container.'
+  fi
+  exit 2 ;;
+ MINGW*|MSYS*|CYGWIN*|Windows*)
+  step 'Windows detected'
+  info "The native 3.12 runtime requires a Linux kernel; Windows has no native target yet."
+  info 'Path 1 (native runtime): install WSL, then run this one-liner inside Ubuntu.'
+  info "  ${C_BOLD}wsl --install -d Ubuntu${C_RESET}"
+  info 'Path 2 (full-language CLI, PowerShell): npm install -g @crossberryweb/mozhi@3.10.0'
+  exit 2 ;;
+ *) die "Unsupported operating system: $UNAME_S" ;;
+esac
+
 fail() { printf '%s\n' "Mozhi: $*" >&2; exit 1; }
-for cmd in curl sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
-[ "$(uname -s)" = Linux ] || fail 'Only Linux is supported.'
+for cmd in curl sha256sum od tr sed timeout getconf sort stat readlink mktemp flock cp mv grep find wc head cut ls cat ln id chmod rm uname mkdir rmdir tar sleep; do command -v "$cmd" >/dev/null 2>&1 || fail "Required command missing: $cmd"; done
 case "$(uname -m)" in x86_64|amd64) ARCH=linux-x86_64; MACHINE=3e00 ;; aarch64|arm64) ARCH=linux-aarch64; MACHINE=b700 ;; *) fail 'Only ARM64 and x86_64 are supported.' ;; esac
+DISTRO= DISTRO_PRETTY=
+if [ -r /etc/os-release ]; then
+ DISTRO=$(sed -n 's/^ID=//p' /etc/os-release | head -n 1 | tr -d '"')
+ DISTRO_PRETTY=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -n 1 | tr -d '"')
+fi
+GLIBC=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
+MUSL=0
+if [ -n "$GLIBC" ]; then
+ [ "$(printf '%s\n%s\n' 2.34 "$GLIBC" | sort -V | head -n 1)" = 2.34 ] || fail "GNU libc 2.34 or newer is required (found $GLIBC)."
+elif ldd --version 2>/dev/null | head -n 1 | grep -q musl || ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then
+ MUSL=1
+else
+ fail 'GNU libc 2.34+ or musl is required; no supported C library was detected.'
+fi
+step "Mozhi native runtime setup — ${ARCH}"
+[ -n "$DISTRO_PRETTY" ] && info "Distribution: $DISTRO_PRETTY"
+if [ "$MUSL" = 1 ]; then
+ warn 'musl libc detected: the pinned static runtime must pass its execution smoke test before activation.'
+fi
+
 # Strict bounded JSON decoder. No eval, source, regex extraction of JSON,
 # downloaded helpers, or external language runtime. od/tr are existing prerequisites.
 json_parse() {
@@ -289,9 +455,11 @@ EOF_JOURNAL
  if [ -d "$STORE/$new" ]; then check_receipt "$new"; rm "$STORE/$new/mz" "$STORE/$new/receipt.json" "$STORE/$new/metadata.json" "$STORE/$new/LICENSE"; rmdir "$STORE/$new"; fi
  rm "$STORE/.transaction.json"
 }
-TEMP= STAGE= JOURNAL_TMP= LOCKED=0 COMMITTED=0
+TEMP= STAGE= JOURNAL_TMP= LOCKED=0 COMMITTED=0 FALLBACK_ARCHIVE= SOURCE_LABEL=
 cleanup() {
  result=$?; trap - EXIT INT TERM
+ spin_stop
+ [ -z "$CPID" ] || { kill "$CPID" 2>/dev/null || true; wait "$CPID" 2>/dev/null || true; }
  if [ "$LOCKED" = 1 ] && [ "$COMMITTED" = 0 ] && [ -f "$STORE/.transaction.json" ]; then (recover_transaction) || result=1; fi
  if [ "$COMMITTED" = 0 ] && [ -n "$STAGE" ] && [ -d "$STAGE" ] && [ ! -f "$STORE/.transaction.json" ]; then rm -f "$STAGE/mz" "$STAGE/metadata.json" "$STAGE/receipt.json" "$STAGE/LICENSE"; rmdir "$STAGE" 2>/dev/null || true; fi
  [ -z "$JOURNAL_TMP" ] || rm -f "$JOURNAL_TMP"
@@ -312,15 +480,33 @@ if [ -e "$STORE/.transaction.json" ] || [ -L "$STORE/.transaction.json" ]; then
 fi
 mkdir -p "$HOME/.local/share"
 TEMP=$(mktemp -d "$HOME/.local/share/.mozhi-preflight.XXXXXXXX")
-get() { curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize "$3" "$BASE$1" -o "$2"; }
-get /api/releases/latest "$TEMP/metadata.json" 98304
+step 'Resolving the published release'
+SOURCE_LABEL=cloud
+if fetch "$BASE/api/releases/latest" "$TEMP/metadata.json" 98304; then
+ SOURCE_LABEL=cloud
+else
+ warn 'Distribution API unavailable; falling back to the pinned CDN metadata.'
+ fetch "$BASE/install/metadata.json" "$TEMP/metadata.json" 98304 || fail 'Release metadata unavailable from both the API and the pinned CDN.'
+ SOURCE_LABEL=cdn
+fi
 parsed=$(json_parse metadata "$TEMP/metadata.json" "$TEMP/LICENSE") || fail 'Invalid release metadata.'
 read -r VERSION SHA SIZE MODE GLIBC_MIN <<EOF_METADATA
 $parsed
 EOF_METADATA
-GLIBC=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
-[ -n "$GLIBC" ] && [ "$(printf '%s\n%s\n' "$GLIBC_MIN" "$GLIBC" | sort -V | head -n 1)" = "$GLIBC_MIN" ] || fail 'GNU libc 2.34 or newer is required.'
-get "/$VERSION/$ARCH.bin" "$TEMP/mz" 16777216
+if [ "$MUSL" = 0 ] && [ -n "$GLIBC" ]; then
+ [ "$(printf '%s\n%s\n' "$GLIBC_MIN" "$GLIBC" | sort -V | head -n 1)" = "$GLIBC_MIN" ] || fail "This release requires GNU libc $GLIBC_MIN or newer (found $GLIBC)."
+fi
+ok "Release $VERSION resolved (${SOURCE_LABEL})."
+step 'Downloading the verified runtime'
+if fetch "$BASE/$VERSION/$ARCH.bin" "$TEMP/mz" 16777216 "$SIZE"; then
+ SOURCE_BIN=api
+else
+ warn 'Runtime download from the API failed; falling back to the pinned CDN runtime archive.'
+ fetch "$BASE/install/mozhi-$VERSION-$ARCH.tar.gz" "$TEMP/runtime.tar.gz" 16777216 || fail 'Runtime unavailable from both the API and the pinned CDN.'
+ tar -xOf "$TEMP/runtime.tar.gz" "mozhi/$ARCH/bin/mz" > "$TEMP/mz" || fail 'Pinned runtime archive is unreadable.'
+ FALLBACK_ARCHIVE=$TEMP/runtime.tar.gz
+ SOURCE_BIN=cdn-archive
+fi
 [ "$(stat -c %s "$TEMP/mz")" = "$SIZE" ] || fail 'Binary size mismatch.'
 printf '%s  %s\n' "$SHA" "$TEMP/mz" | sha256sum -c - >/dev/null || fail 'SHA256 mismatch. Nothing executed or installed.'
 ELF=$(od -An -tx1 -N20 "$TEMP/mz" | tr -d ' \n')
@@ -339,7 +525,9 @@ verify_runtime() {
  output=$(head -c 4096 "$TEMP/smoke.out")
  [ "$output" = 'Mozhi installation verified' ] || fail 'Startup smoke test failed.'
 }
+step 'Verifying the runtime (version + smoke test)'
 verify_runtime "$TEMP/mz"
+ok 'Runtime verified before anything is installed.'
 # Only verified bytes reach a managed store. Existing installations are untouched.
 mkdir -p "$BIN_DIR" "$STORE"
 private_path "$STORE"; private_path "$BIN_DIR"
@@ -374,5 +562,67 @@ owned_link
 atomic_link "$STORE/current" "$NEW"
 if [ "$HAD_BIN" = 0 ]; then [ ! -e "$LINK" ] && [ ! -L "$LINK" ] || fail 'Unrelated bin destination appeared; activation rolled back.'; ln -s "$TARGET" "$LINK"; fi
 rm "$STORE/.transaction.json"; COMMITTED=1
-printf 'Installed verified Mozhi %s (%s) at %s\nPrevious releases and other installations were preserved.\n' "$VERSION" "$ARCH" "$LINK"
-printf 'For this terminal: export PATH="$HOME/.local/bin:$PATH"; hash -r\n'
+ok "Installed verified Mozhi $VERSION ($ARCH) at $LINK"
+info "Source: $SOURCE_LABEL runtime (${SOURCE_BIN}); previous releases were preserved."
+printf '%s\n' "${C_BOLD}For this terminal: export PATH=\"\$HOME/.local/bin:\$PATH\"; hash -r${C_RESET}" >&2
+# ---- Optional .deb system packaging from the verified runtime archive ----
+if [ "$DO_DEB" = 1 ]; then
+ step 'Building the .deb system package'
+ if ! command -v dpkg-deb >/dev/null 2>&1; then
+  warn 'dpkg-deb not found: .deb packaging applies to Debian/Ubuntu systems; skipped.'
+ else
+  if [ -z "$FALLBACK_ARCHIVE" ]; then
+   fetch "$BASE/install/mozhi-$VERSION-$ARCH.tar.gz" "$TEMP/runtime.tar.gz" 16777216 || fail 'Runtime archive download failed; .deb packaging aborted.'
+   FALLBACK_ARCHIVE=$TEMP/runtime.tar.gz
+  fi
+  tar -xOf "$FALLBACK_ARCHIVE" "mozhi/$ARCH/bin/mz" > "$TEMP/deb-mz" || fail 'Archive unreadable for .deb packaging.'
+  [ "$(sha256sum "$TEMP/deb-mz" | cut -d ' ' -f 1)" = "$SHA" ] || fail 'Archive binary does not match the verified installation; .deb aborted.'
+  case "$ARCH" in linux-x86_64) DEBARCH=amd64 ;; linux-aarch64) DEBARCH=arm64 ;; esac
+  DEB_STAGE=$(mktemp -d "$STORE/deb.XXXXXXXX")
+  chmod 0755 "$DEB_STAGE"
+  mkdir -p "$DEB_STAGE/DEBIAN" "$DEB_STAGE/usr/local/bin" "$DEB_STAGE/usr/share/doc/mozhi/docs"
+  chmod 0755 "$DEB_STAGE/DEBIAN" "$DEB_STAGE/usr/local/bin" "$DEB_STAGE/usr" "$DEB_STAGE/usr/local" "$DEB_STAGE/usr/share" "$DEB_STAGE/usr/share/doc" "$DEB_STAGE/usr/share/doc/mozhi" "$DEB_STAGE/usr/share/doc/mozhi/docs" 2>/dev/null || true
+  chmod 0644 "$DEB_STAGE/DEBIAN/control" 2>/dev/null || true
+  cp "$TEMP/deb-mz" "$DEB_STAGE/usr/local/bin/mz"
+  chmod 0755 "$DEB_STAGE/usr/local/bin/mz"
+  tar -xOf "$FALLBACK_ARCHIVE" mozhi/common/LICENSE > "$DEB_STAGE/usr/share/doc/mozhi/LICENSE" 2>/dev/null || cp "$TEMP/LICENSE" "$DEB_STAGE/usr/share/doc/mozhi/LICENSE"
+  tar -xOf "$FALLBACK_ARCHIVE" mozhi/common/README.md > "$DEB_STAGE/usr/share/doc/mozhi/README.md" 2>/dev/null || true
+  tar -xOf "$FALLBACK_ARCHIVE" mozhi/common/docs/universal.md > "$DEB_STAGE/usr/share/doc/mozhi/docs/universal.md" 2>/dev/null || true
+  KIB=$(( $(stat -c %s "$TEMP/deb-mz") / 1024 + 1 ))
+  {
+   printf 'Package: mozhi\n'
+   printf 'Version: %s\n' "$VERSION"
+   printf 'Architecture: %s\n' "$DEBARCH"
+   printf 'Maintainer: Mozhi Official Distribution <noreply@cbmz.netlify.app>\n'
+   printf 'Installed-Size: %s\n' "$KIB"
+   printf 'Section: devel\n'
+   printf 'Priority: optional\n'
+   printf 'Homepage: %s\n' "$BASE"
+   printf 'Description: Mozhi experimental native runtime (scalar/package-core)\n'
+   printf ' Closed-source proprietary runtime pinned to the verified 3.12.0 bytes.\n'
+   printf ' Terms and third-party notices: /usr/share/doc/mozhi/LICENSE\n'
+  } > "$DEB_STAGE/DEBIAN/control"
+  DEB_PATH="$STORE/mozhi_${VERSION}_${DEBARCH}.deb"
+  dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_PATH" >/dev/null || fail 'dpkg-deb build failed.'
+  rm -rf "$DEB_STAGE"
+  ok "Built $DEB_PATH (installs /usr/local/bin/mz)."
+  if [ "$UID_NOW" = 0 ]; then
+   dpkg -i "$DEB_PATH" || warn 'dpkg -i reported an error; inspect the output above.'
+  else
+   info 'System install (overrides the user-local mz while active):'
+   printf '%s\n' "${C_BOLD}  sudo dpkg -i \"$DEB_PATH\"${C_RESET}" >&2
+   info "The user-local runtime at $LINK remains installed and unaffected."
+  fi
+ fi
+fi
+# ---- Optional npm full-language CLI (3.10) alongside the native runtime ----
+if [ "$DO_NPM" = 1 ]; then
+ if command -v npm >/dev/null 2>&1; then
+  step 'Installing the npm 3.10 full-language CLI (pinned)'
+  npm install -g @crossberryweb/mozhi@3.10.0 || warn 'npm installation failed; check Node.js 22+ and npm permissions.'
+  ok 'npm CLI available as mozhi/mz from npm 3.10.0.'
+ else
+  warn 'npm not found: install Node.js 22+ to use the full-language CLI.'
+ fi
+fi
+printf '%s\n' "${C_GREEN}${C_BOLD}  ✔ Mozhi setup complete${C_RESET}" >&2

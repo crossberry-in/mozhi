@@ -295,3 +295,97 @@ test("actual immutable native archive: new shell installation and verification f
     sha(binary),
   );
 });
+
+test("pinned CDN fallback recovers when the distribution API is unavailable", async (t) => {
+  if (!process.env.MOZHI_SHELL_TEST_ARCHIVE) {
+    t.skip("native hardware job supplies a SHA256-pinned actual archive");
+    return;
+  }
+  const root = await mkdtemp(join(tmpdir(), "mozhi-shell-fallback-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = process.arch === "arm64" ? "linux-aarch64" : "linux-x86_64";
+  const archive = resolve(process.env.MOZHI_SHELL_TEST_ARCHIVE);
+  const extracted = spawnSync("tar", [
+    "-xOf",
+    archive,
+    `mozhi/${target}/bin/mz`,
+  ]);
+  assert.equal(extracted.status, 0);
+  const binary = extracted.stdout;
+  const license = spawnSync("tar", ["-xOf", archive, "mozhi/common/LICENSE"]);
+  assert.equal(license.status, 0);
+  const fixtures = join(root, "fixtures");
+  const tools = join(root, "tools");
+  await mkdir(fixtures);
+  await mkdir(tools);
+  const metadata = {
+    version: "3.12.0",
+    status: "published",
+    license_notices: license.stdout.toString("utf8"),
+    files: {
+      [target]: {
+        filename: `${target}.bin`,
+        url: `/3.12.0/${target}.bin`,
+        sha256: sha(binary),
+        size: binary.length,
+      },
+    },
+    runtime: { smoke_mode: "run", glibc_min: "2.34" },
+  };
+  await writeFile(join(fixtures, "metadata.json"), JSON.stringify(metadata));
+  // Rebuild a pinned runtime archive containing the same verified binary.
+  const stage = join(root, "stage");
+  await mkdir(join(stage, `mozhi/${target}/bin`), { recursive: true });
+  await writeFile(join(stage, `mozhi/${target}/bin/mz`), binary);
+  await mkdir(join(stage, "mozhi/common"));
+  await writeFile(join(stage, "mozhi/common/LICENSE"), license.stdout);
+  const tgz = spawnSync("tar", [
+    "-czf",
+    join(fixtures, "runtime.tar.gz"),
+    "-C",
+    stage,
+    "mozhi",
+  ]);
+  assert.equal(tgz.status, 0);
+  const url = `https://cbmz.netlify.app/`;
+  await writeFile(
+    join(tools, "curl"),
+    `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2);const out=args[args.indexOf('-o')+1];const u=args.find(s=>s.startsWith('https://'));if(!u?.startsWith('${url}'))process.exit(7);if(u.endsWith('/api/releases/latest'))process.exit(7);if(u.endsWith('.bin'))process.exit(7);if(u.endsWith('/metadata.json')){fs.copyFileSync(process.env.MOZHI_FIXTURES+'/metadata.json',out);process.exit(0);}if(u.endsWith('.tar.gz')){fs.copyFileSync(process.env.MOZHI_FIXTURES+'/runtime.tar.gz',out);process.exit(0);}process.exit(7);\n`,
+  );
+  await chmod(join(tools, "curl"), 0o700);
+  const source = await readFile(script, "utf8");
+  const commands = /for cmd in ([^;]+); do/.exec(source)[1].split(" ");
+  for (const cmd of [...commands, "sh"]) {
+    if (cmd === "curl") continue;
+    const resolved = spawnSync(
+      "/bin/sh",
+      ["-c", 'command -v "$1"', "resolve", cmd],
+      { encoding: "utf8" },
+    );
+    assert.equal(resolved.status, 0, cmd);
+    await symlink(resolved.stdout.trim(), join(tools, cmd));
+  }
+  const home = join(root, "home");
+  await mkdir(home);
+  const env = {
+    ...process.env,
+    HOME: home,
+    PATH: tools,
+    MOZHI_FIXTURES: fixtures,
+  };
+  const run = () =>
+    spawnSync("sh", [script], { env, encoding: "utf8", timeout: 120000 });
+  let r = run();
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.ok(r.stderr.includes("falling back to the pinned CDN metadata"));
+  assert.ok(r.stderr.includes("pinned CDN runtime archive"));
+  const storePath = join(home, ".local/share/mozhi-distribution");
+  const active = await readlink(join(storePath, "current"));
+  const receipt = JSON.parse(
+    await readFile(join(storePath, active, "receipt.json"), "utf8"),
+  );
+  assert.equal(receipt.version, "3.12.0");
+  assert.equal(receipt.sha256, sha(binary));
+  assert.equal(receipt.architecture, target);
+  assert.equal(sha(await readFile(join(storePath, active, "mz"))), sha(binary));
+});
