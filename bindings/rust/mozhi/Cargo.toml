@@ -1,0 +1,17 @@
+[package]
+name = "mozhi"
+version = "3.12.0"
+edition = "2021"
+license = "MIT"
+description = "Safe Rust bindings for the Mozhi native runtime C ABI (engine ABI 1)"
+links = "mozhi_engine"
+
+[dependencies]
+
+[build-dependencies]
+
+[lib]
+name = "mozhi"
+
+# Standalone crate: not a member of the language workspace.
+[workspace]

@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 };
 const sections: {
   label: string;
-  links: { id: string; name: string; page?: string }[];
+  links: { id: string; name: string; page?: string; href?: string }[];
 }[] = [
   {
     label: "GETTING STARTED",
@@ -57,6 +57,35 @@ const sections: {
       { id: "expressions", name: "3D animation expressions", page: "futures" },
     ],
   },
+  {
+    label: "INTEGRATION",
+    links: [
+      {
+        id: "overview",
+        name: "Cross-language overview",
+        href: "/docs/integration/#overview",
+      },
+      {
+        id: "architecture",
+        name: "Architecture layers",
+        href: "/docs/integration/#architecture",
+      },
+      { id: "c-cpp", name: "C and C++", href: "/docs/integration/#c-cpp" },
+      { id: "python", name: "Python", href: "/docs/integration/#python" },
+      { id: "rust", name: "Rust", href: "/docs/integration/#rust" },
+      { id: "nodejs", name: "Node.js", href: "/docs/integration/#nodejs" },
+      {
+        id: "mzx",
+        name: "MZX interoperability",
+        href: "/docs/integration/#mzx",
+      },
+      {
+        id: "testing",
+        name: "Tests and compatibility",
+        href: "/docs/integration/#testing",
+      },
+    ],
+  },
 ];
 
 export default function Docs() {
@@ -71,7 +100,11 @@ export default function Docs() {
           <div className="sidebar-group" key={section.label}>
             <span>{section.label}</span>
             {section.links.map((link) =>
-              link.page ? (
+              link.href ? (
+                <Link href={link.href} key={link.id}>
+                  {link.name}
+                </Link>
+              ) : link.page ? (
                 <Link href={`/${link.page}/#${link.id}`} key={link.id}>
                   {link.name}
                 </Link>

@@ -1,0 +1,16 @@
+[package]
+name = "mozhi-rust-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Example C — a Rust application that loads and executes a Mozhi MZX package"
+
+[dependencies]
+mozhi = { path = "../../rust/mozhi" }
+
+[[bin]]
+name = "rust-app"
+path = "rust-app.rs"
+
+# Standalone crate.
+[workspace]

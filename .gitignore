@@ -50,3 +50,10 @@ nx_modules/
 
 # Netlify CLI local state
 .netlify/
+
+# Integration bindings artifacts
+bindings/**/node_modules/
+bindings/**/target/
+bindings/tests/fixtures/*.mzx
+bindings/examples/mzx-portable/*.mzx
+bindings/examples/mzx-portable/*.sha256

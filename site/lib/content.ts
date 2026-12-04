@@ -126,4 +126,32 @@ export const docEntries = [
     href: "/legal/",
     category: "Project",
   },
+  {
+    title: "Cross-language integration",
+    description:
+      "Run Mozhi packages from C, C++, Python, Rust and Node.js through the tested engine C ABI.",
+    href: "/docs/integration/#overview",
+    category: "Docs",
+  },
+  {
+    title: "C and C++ integration",
+    description:
+      "Embed the Mozhi runtime with mozhi.h and the mozhi.hpp RAII wrapper.",
+    href: "/docs/integration/#c-cpp",
+    category: "Docs",
+  },
+  {
+    title: "Python, Rust and Node.js bindings",
+    description:
+      "ctypes, safe Rust crate and koffi bindings over the same stable C ABI.",
+    href: "/docs/integration/#python",
+    category: "Docs",
+  },
+  {
+    title: "MZX interoperability",
+    description:
+      "Compile, verify and execute portable packages from any host language.",
+    href: "/docs/integration/#mzx",
+    category: "Docs",
+  },
 ];

@@ -1,0 +1,5 @@
+// accel.mz — a small local module loaded by the interpreter's file import
+// resolver. Imported as `import accel from "./accel.mz"`.
+fn gain(sum, sample) {
+    return sum + sample * 2.0
+}

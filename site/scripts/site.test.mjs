@@ -19,6 +19,7 @@ const out = join(root, "out");
 const routes = [
   "/",
   "/docs/",
+  "/docs/integration/",
   "/futures/",
   "/playground/",
   "/roadmap/",

@@ -46,7 +46,11 @@ pub unsafe extern "C" fn mz_runtime_new(
         }
         // SAFETY: host's documented contract, bounded above before slice construction.
         let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-        Engine::new(mozhi_mzx::decode(bytes)?).map(|e| Box::into_raw(Box::new(RuntimeHandle(e))))
+        // decode_program accepts both the bare MIR 1.0 artifact and the
+        // package 2.0 envelope the CLI ships, keeping the C host API
+        // compatible with `mz build --format mzx` output.
+        Engine::new(mozhi_mzx::decode_program(bytes)?)
+            .map(|e| Box::into_raw(Box::new(RuntimeHandle(e))))
     }));
     match result {
         Ok(Ok(p)) => p,

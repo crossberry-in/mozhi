@@ -1,0 +1,19 @@
+// Example F — a portable Mozhi program compiled once, then executed by an
+// external application on any machine with a compatible runtime.
+//
+// The MZX package carries a SHA256 integrity seal and a minimum-runtime
+// marker; `mz verify` checks both, and the C host re-validates the ABI at
+// load time (see examples/c-package-runner).
+//
+// Top-level statements (no wrapper function) match the experimental scalar
+// profile; every function that IS declared needs explicit Number returns
+// (SRC002 otherwise).
+
+// A tiny deterministic computation so every host prints the same bytes.
+total = 0
+i = 1
+while i <= 10 {
+    total = total + i * i
+    i = i + 1
+}
+echo(total)

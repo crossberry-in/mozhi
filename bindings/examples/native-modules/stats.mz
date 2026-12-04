@@ -1,0 +1,35 @@
+// Example E — Mozhi calls native (C++) functions through the interpreter's
+// built-in module registry.
+//
+// The full Mozhi interpreter (3.10.x line, sources in interpreter/) compiles
+// its module registry into the binary: `import math`, `import json`,
+// `import fs`, `import db`, `import web`, `import http`, `import hash`,
+// `import template` are C++ functions registered natively — this is the
+// shipped mechanism for Mozhi programs to call compiled code.
+//
+// The experimental 3.12.0 native toolchain does NOT support imports yet
+// (`mz run` on a file with `import` fails with SRC001). Build the
+// interpreter from source to run this example:
+//
+//   make -C interpreter MOZHI_NATIVE=0
+//   interpreter/build/mozhi run examples/native-modules/stats.mz
+//
+// Host-side registration of NEW native functions (registering your own C
+// function into a running runtime) is not implemented in either toolchain.
+
+// math module: C++ numerics registered as native functions.
+import math
+
+// json module: strict RFC 8259 parser implemented in C++.
+import json
+
+// A local module, loaded from disk by the interpreter's import resolver
+// (see bindings/examples/native-modules/accel.mz).
+import accel from "./accel.mz"
+
+let reading = json.parse("{\"samples\": [1.5, 2.0, 2.5]}")
+let total = 0.0
+for i = 0; i < 3; i += 1 {
+    total = accel.gain(total, reading.samples[i])
+}
+echo(math.floor(total * 100.0))
