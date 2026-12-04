@@ -8,7 +8,7 @@
 set -eu
 umask 077
 LC_ALL=C; export LC_ALL
-BASE=https://cbmz.netlify.app
+BASE=https://cbmozhi.netlify.app
 OWNER=mozhi-official-distribution-v1
 
 # ---- Flags (curl | sh passes none; use: curl ... | sh -s -- --deb) ----
@@ -41,7 +41,7 @@ die()   { printf '%s\n' "${C_RED}  ✘ Mozhi: $*${C_RESET}" >&2; exit 1; }
 [ "${DO_HELP:-0}" = 1 ] && {
 cat >&2 <<EOT
 ${C_BOLD}Mozhi installer${C_RESET} — official one-line setup.
-  ${C_DIM}curl -fsSL https://cbmz.netlify.app/install.sh | sh${C_RESET}
+  ${C_DIM}curl -fsSL https://cbmozhi.netlify.app/install.sh | sh${C_RESET}
 Options (pipe arguments with: curl -fsSL URL | sh -s -- <option>):
   --deb    Also build a .deb from the verified runtime archive for
            Debian/Ubuntu system installation (needs dpkg-deb; installs
@@ -593,7 +593,7 @@ if [ "$DO_DEB" = 1 ]; then
    printf 'Package: mozhi\n'
    printf 'Version: %s\n' "$VERSION"
    printf 'Architecture: %s\n' "$DEBARCH"
-   printf 'Maintainer: Mozhi Official Distribution <noreply@cbmz.netlify.app>\n'
+   printf 'Maintainer: Mozhi Official Distribution <noreply@cbmozhi.netlify.app>\n'
    printf 'Installed-Size: %s\n' "$KIB"
    printf 'Section: devel\n'
    printf 'Priority: optional\n'

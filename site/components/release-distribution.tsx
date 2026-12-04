@@ -63,7 +63,7 @@ export function ReleaseDistribution() {
       </p>
       <CodeBlock
         title="Install a manually published release"
-        code="curl -fsSL https://cbmz.netlify.app/install.sh | sh"
+        code="curl -fsSL https://cbmozhi.netlify.app/install.sh | sh"
       />
       <p>
         This downloads the one official shell installer. Review it before piping

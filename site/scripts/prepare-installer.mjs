@@ -58,7 +58,7 @@ for (const [target, machine] of [
   const path = `/install/${target}.bin`;
   if (
     item.path !== path ||
-    item.url !== `https://cbmz.netlify.app${path}` ||
+    item.url !== `https://cbmozhi.netlify.app${path}` ||
     !/^[a-f0-9]{64}$/.test(item.sha256) ||
     item.size < 64 ||
     item.size > 16777216
@@ -74,7 +74,7 @@ for (const [target, machine] of [
     throw new Error("Compiled installer SHA256/ELF verification failed");
   const name = `mozhi-3.12.0-${target}.tar.gz`;
   if (
-    runtime.url !== `https://cbmz.netlify.app/install/${name}` ||
+    runtime.url !== `https://cbmozhi.netlify.app/install/${name}` ||
     runtime.version !== release.version ||
     !/^[a-f0-9]{64}$/.test(runtime.sha256) ||
     runtime.size <= 0 ||

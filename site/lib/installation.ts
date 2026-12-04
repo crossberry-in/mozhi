@@ -1,7 +1,7 @@
 import release from "./install-release.json";
 
 export { release };
-export const installationUrl = "https://cbmz.netlify.app/install";
+export const installationUrl = "https://cbmozhi.netlify.app/install";
 
 export function verifiedInstallerCommand(
   action: "install" | "update" | "uninstall" | "status" | "migrate",
@@ -17,7 +17,7 @@ export function verifiedInstallerCommand(
   esac
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT HUP INT TERM
-  curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize 16777216 "https://cbmz.netlify.app$file" -o "$work/mz-installer"
+  curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --connect-timeout 15 --max-time 120 --max-filesize 16777216 "https://cbmozhi.netlify.app$file" -o "$work/mz-installer"
   printf '%s  %s\\n' "$sha" "$work/mz-installer" | sha256sum -c -
   chmod 700 "$work/mz-installer"
   "$work/mz-installer" ${action}

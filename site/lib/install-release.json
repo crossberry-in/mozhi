@@ -3,13 +3,13 @@
   "targets": {
     "linux-x86_64": {
       "version": "3.12.0",
-      "url": "https://cbmz.netlify.app/install/mozhi-3.12.0-linux-x86_64.tar.gz",
+      "url": "https://cbmozhi.netlify.app/install/mozhi-3.12.0-linux-x86_64.tar.gz",
       "size": 387810,
       "sha256": "e97771d8dff8532e7afc1c56cf128945a1381f5c2a52c2e27b583878ab1d6455"
     },
     "linux-aarch64": {
       "version": "3.12.0",
-      "url": "https://cbmz.netlify.app/install/mozhi-3.12.0-linux-aarch64.tar.gz",
+      "url": "https://cbmozhi.netlify.app/install/mozhi-3.12.0-linux-aarch64.tar.gz",
       "size": 382737,
       "sha256": "332faa181331d452f9eefbf7f94ab0b0e7d8f0354733512cc2eb0244189e59aa"
     }
@@ -24,13 +24,13 @@
   "installers": {
     "linux-x86_64": {
       "path": "/install/linux-x86_64.bin",
-      "url": "https://cbmz.netlify.app/install/linux-x86_64.bin",
+      "url": "https://cbmozhi.netlify.app/install/linux-x86_64.bin",
       "size": 6447252,
       "sha256": "6cb44427e866b90b46d978378f95e78151d7e2756f90d9a5acc93be79677abbf"
     },
     "linux-aarch64": {
       "path": "/install/linux-aarch64.bin",
-      "url": "https://cbmz.netlify.app/install/linux-aarch64.bin",
+      "url": "https://cbmozhi.netlify.app/install/linux-aarch64.bin",
       "size": 6029460,
       "sha256": "11aba8557cc96e51ec452bb8962255d56bd9c23da79431b57ee3936af121081f"
     }
