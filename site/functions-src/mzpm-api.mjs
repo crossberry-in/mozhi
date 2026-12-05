@@ -834,7 +834,29 @@ const servicePromise = createRegistryService({
 });
 
 export default async (req, ctx) => {
-  const service = await servicePromise;
+  let service;
+  try {
+    service = await servicePromise;
+  } catch (err) {
+    // Startup failure (backend unreachable/quota/config) — degrade with a
+    // clean machine-readable error instead of an opaque platform 502.
+    return Response.json(
+      {
+        error: "backend_unavailable",
+        message:
+          "The registry backend is temporarily unavailable — try again in a moment.",
+      },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
   const ip = req.headers.get("x-nf-client-connection-ip") || (ctx && ctx.ip) || "0.0.0.0";
-  return service.handle(req, { ip });
+  try {
+    return await service.handle(req, { ip });
+  } catch (err) {
+    console.error(JSON.stringify({ event: "mzpm_api_error", message: String(err && err.message || err) }));
+    return Response.json(
+      { error: "internal", message: "Registry request failed." },
+      { status: 500, headers: { "cache-control": "no-store" } },
+    );
+  }
 };
