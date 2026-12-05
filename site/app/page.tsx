@@ -321,20 +321,28 @@ export default function Home() {
               More possibilities.
             </h2>
             <p>
-              The Universal Build System is underway. The first milestone is
-              real: Python modules import, convert and run inside verified MZX
-              packages — with no Python on the receiving computer. More
+              The Universal Build System is underway. Two milestones are real
+              today: Python modules import, convert and run inside verified MZX
+              packages — with no Python on the receiving computer — and mzpm
+              Cloud, the official package registry, is live for publishing,
+              installing and verifying Mozhi packages end to end. More
               languages and platforms follow the same path, without replacing
               Mozhi’s native foundation.
             </p>
             <div className="future-badge">
               <span className="status-dot" />
-              Python import shipped<span>·</span>More languages ahead
+              Phase 1 implemented<span>·</span>More ahead
             </div>
-            <Link className="button button-dark" href="/docs/import/">
-              Read the import guide
-              <ArrowUpRight size={16} />
-            </Link>
+            <div className="future-actions">
+              <Link className="button button-dark" href="/mzpm/">
+                See what we&apos;re building
+                <ArrowUpRight size={16} />
+              </Link>
+              <Link className="button button-light" href="/docs/import/">
+                Read the import guide
+                <ArrowUpRight size={16} />
+              </Link>
+            </div>
           </div>
           <div
             className="future-diagram"

@@ -169,7 +169,7 @@ export function InstallCommand() {
   const [mode, setMode] = useState<"npm" | "native">("npm");
   const code =
     mode === "npm"
-      ? "npm install -g @crossberryweb/mozhi@3.10.0"
+      ? "npm install -g @crossberryweb/mozhi"
       : "mz --version";
   return (
     <div className="install-widget">

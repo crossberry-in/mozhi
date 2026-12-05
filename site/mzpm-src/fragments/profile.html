@@ -1,0 +1,25 @@
+<div id="profile-loading" style="max-width:900px;margin-inline:auto">
+  <div class="skeleton" style="height:110px;border-radius:14px"></div>
+  <div class="pkg-grid" style="margin-top:26px">
+    <div class="skeleton skel-card"></div><div class="skeleton skel-card"></div><div class="skeleton skel-card"></div>
+  </div>
+</div>
+
+<div id="profile-root" class="mzpm-page" hidden></div>
+
+<div id="profile-idle" class="mzpm-page" style="max-width:560px;margin-inline:auto" hidden>
+  <div class="nf-panel">
+    <span class="nf-code">MZPM · PROFILE</span>
+    <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    <h1>View a publisher</h1>
+    <p>Enter a publisher username to see their public packages, download totals and join date.</p>
+    <form class="mzpm-searchbar" id="profile-jump" style="max-width:none;margin-top:8px">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <input type="text" id="profile-jump-input" aria-label="Publisher username" spellcheck="false" autocapitalize="none"/>
+      <button class="button button-green button-small" type="submit">View</button>
+    </form>
+    <div class="row" style="margin-top:16px">
+      <a class="button button-ghost button-small" href="/mzpm/search">Search packages instead</a>
+    </div>
+  </div>
+</div>

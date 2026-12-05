@@ -1,0 +1,57 @@
+<div class="auth-wrap">
+  <div class="auth-card">
+    <h1>Create account</h1>
+    <p class="auth-sub">One account publishes unlimited public and private Mozhi packages.</p>
+    <div class="form-error" id="register-error" role="alert"></div>
+    <form id="register-form" novalidate>
+      <div class="field">
+        <label for="reg-username">Username</label>
+        <input class="input input-mono" id="reg-username" name="username" type="text" autocomplete="username" required autofocus spellcheck="false"/>
+        <span class="hint" id="reg-username-hint">Lowercase letters, digits, <code>-</code> and <code>_</code> · 2–39 characters · used as <code>@you</code> on package pages.</span>
+        <span class="hint field-error" style="display:none;color:#a13530"></span>
+      </div>
+      <div class="field">
+        <label for="reg-email">Email</label>
+        <input class="input" id="reg-email" name="email" type="email" autocomplete="email" required/>
+        <span class="hint field-error" style="display:none;color:#a13530"></span>
+      </div>
+      <div class="field">
+        <label for="reg-password">Password</label>
+        <input class="input" id="reg-password" name="password" type="password" autocomplete="new-password" required/>
+        <ul class="checklist" id="pw-checklist">
+          <li id="pw-len"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> At least 8 characters</li>
+          <li id="pw-letter"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Contains a letter</li>
+          <li id="pw-digit"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Contains a digit</li>
+        </ul>
+      </div>
+      <button class="button button-green" id="register-submit" type="submit" style="width:100%">Create account</button>
+    </form>
+    <div class="auth-foot">
+      <span>Already registered? <a href="/mzpm/login">Sign in</a></span>
+      <span><a href="/mzpm/docs#accounts">Account docs</a></span>
+    </div>
+  </div>
+
+  <div class="mzpm-card" id="verify-panel" style="margin-top:18px;display:none">
+    <h2 style="font-family:var(--display);font-size:16px;letter-spacing:-.4px;margin:0 0 8px;display:flex;align-items:center;gap:8px">
+      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--green)"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg>
+      Verify your email
+    </h2>
+    <p style="font-size:12.5px;color:var(--muted);line-height:1.65;margin:0 0 14px">Account <strong id="verify-username" style="font-family:var(--mono)"></strong> created. Verify your email address to unlock every publisher feature.</p>
+    <div id="verify-token-row" style="display:none;margin-bottom:12px">
+      <div class="sha-row" data-copy-scope>
+        <span class="label">Token</span>
+        <code id="verify-token-value"></code>
+        <button type="button" class="copy-button" data-copy-target="code" aria-label="Copy verification token"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+      </div>
+    </div>
+    <div class="input-row">
+      <input class="input input-mono" id="verify-token-input" style="font-size:11px" aria-label="Verification token"/>
+      <button class="button button-green button-small" id="verify-now-btn" type="button">Verify now</button>
+    </div>
+    <p class="hint" style="font-size:11px;color:var(--muted);margin-top:12px">
+      You can also verify later from your <a href="/mzpm/dashboard" style="color:var(--green)">dashboard</a>.
+      <span id="verify-skip-wrap"> Or <a href="#" id="verify-skip" style="color:var(--green)">continue to the dashboard</a>.</span>
+    </p>
+  </div>
+</div>

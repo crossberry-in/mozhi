@@ -1,0 +1,110 @@
+<div id="dash-loading" style="max-width:1100px;margin-inline:auto">
+  <div class="skeleton skel-title"></div>
+  <div class="skeleton skel-line w60"></div>
+  <div class="skeleton skel-row" style="margin-top:26px"></div>
+  <div class="skeleton skel-row"></div>
+  <div class="skeleton skel-row"></div>
+  <div class="skeleton skel-stat" style="margin-top:20px"></div>
+</div>
+
+<div id="dash-content" class="mzpm-page" hidden>
+  <div class="dash-hello">
+    <div>
+      <h1>Dashboard</h1>
+      <p class="sub">Signed in as <a href="/mzpm/profile" id="dash-user-link" style="font-family:var(--mono)"></a> · <span id="dash-email" class="mono" style="font-size:11.5px"></span> <span id="dash-verified-badge"></span></p>
+    </div>
+    <div class="input-row">
+      <a class="button button-ghost button-small" href="/mzpm/settings">Account settings</a>
+      <a class="button button-dark button-small" href="/mzpm/publish">Publish a package</a>
+    </div>
+  </div>
+
+  <div class="dash-layout">
+    <div class="dash-col">
+      <section class="panel" aria-labelledby="dash-pkgs-title">
+        <div class="panel-head">
+          <h2 id="dash-pkgs-title"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg> Your packages</h2>
+          <span class="sub" id="dash-pkg-count"></span>
+        </div>
+        <div class="mz-table-wrap" id="dash-pkgs-wrap">
+          <table class="mz-table" id="dash-pkgs-table">
+            <thead><tr><th>Package</th><th>Latest</th><th>Access</th><th class="num">Downloads</th><th>Updated</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody id="dash-pkgs-body"></tbody>
+          </table>
+        </div>
+        <div class="inline-yank" id="yank-drawer">
+          <div class="row">
+            <label for="yank-version">Yank a version of <strong id="yank-pkg" class="mono"></strong></label>
+            <select class="input input-mono" id="yank-version" style="min-height:34px;font-size:11.5px"></select>
+            <button class="button button-danger button-small" id="yank-confirm" type="button">Yank version</button>
+            <button class="button button-ghost button-small" id="yank-cancel" type="button">Cancel</button>
+          </div>
+          <p class="note">Yanking hides a version from new installs and fresh resolves. Existing locks keep working. This cannot be undone from the web UI.</p>
+        </div>
+        <div id="dash-pkgs-empty"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="dash-tokens-title">
+        <div class="panel-head">
+          <h2 id="dash-tokens-title"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg> API tokens</h2>
+          <span class="sub">For <code class="mono" style="font-size:10.5px;background:#f3f6ec;padding:1px 5px;border-radius:4px">mzpm login --token</code></span>
+        </div>
+        <form id="token-form" class="input-row" style="margin-bottom:6px">
+          <input class="input" id="token-name" type="text" maxlength="64" aria-label="Token name" required/>
+          <button class="button button-green button-small" type="submit" id="token-create-btn">Create token</button>
+        </form>
+        <div class="token-reveal" id="token-reveal">
+          <div class="tk-head"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> Shown only once</div>
+          <div class="tk-row" data-copy-scope>
+            <code id="token-reveal-value"></code>
+            <button type="button" class="copy-button" data-copy-target="code" aria-label="Copy token"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+          </div>
+          <p>Copy this token now — it is never displayed again. Store it in <code style="font-family:var(--mono)">MZPM_TOKEN</code> or your CI secret store.</p>
+        </div>
+        <div class="mz-table-wrap" id="dash-tokens-wrap" style="margin-top:10px">
+          <table class="mz-table" id="dash-tokens-table">
+            <thead><tr><th>Token</th><th>Kind</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody id="dash-tokens-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="dash-col">
+      <section class="panel" aria-labelledby="dash-publish-title">
+        <div class="panel-head"><h2 id="dash-publish-title"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg> Publishing</h2></div>
+        <p style="font-size:12.5px;color:#5c665a;line-height:1.7;margin:0 0 12px">Ship a new version with the CLI. If you don't have a token yet, create one above and run:</p>
+        <div class="cmd-box" data-copy-scope style="margin-bottom:12px">
+          <span class="prompt">$</span><code>mzpm publish</code>
+          <button type="button" class="copy-button" data-copy-target="code" aria-label="Copy mzpm publish"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+        </div>
+        <a class="button button-ghost button-small" href="/mzpm/publish" style="width:100%">Open publishing guide</a>
+      </section>
+
+      <section class="panel" aria-labelledby="dash-account-title">
+        <div class="panel-head"><h2 id="dash-account-title"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> Account</h2></div>
+        <div class="aside-list" style="margin-bottom:14px">
+          <div class="row"><span class="k">Email</span><span class="v" id="dash-account-email"></span></div>
+          <div class="row"><span class="k">Joined</span><span class="v" id="dash-account-joined"></span></div>
+          <div class="row"><span class="k">Role</span><span class="v" id="dash-account-role"></span></div>
+        </div>
+        <div id="dash-verify-panel">
+          <p style="font-size:12px;color:#5c665a;line-height:1.65;margin:0 0 10px" id="dash-verify-text"></p>
+          <div class="input-row" id="dash-verify-row">
+            <input class="input input-mono" id="dash-verify-token" style="font-size:11px" aria-label="Verification token"/>
+            <button class="button button-green button-small" id="dash-verify-btn" type="button">Verify</button>
+          </div>
+          <div class="input-row" style="margin-top:8px">
+            <button class="button button-ghost button-small" id="dash-verify-send" type="button">Send verification email</button>
+          </div>
+        </div>
+        <a class="button button-ghost button-small" href="/mzpm/settings" style="width:100%;margin-top:6px">Email &amp; password settings</a>
+      </section>
+
+      <section class="panel" aria-labelledby="dash-audit-title">
+        <div class="panel-head"><h2 id="dash-audit-title"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> Security activity</h2></div>
+        <div class="audit-list" id="dash-audit-list"></div>
+      </section>
+    </div>
+  </div>
+</div>

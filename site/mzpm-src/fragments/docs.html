@@ -1,0 +1,394 @@
+<div class="mzpm-head">
+  <div>
+    <span class="mzpm-kicker">Documentation</span>
+    <h1>mzpm Cloud docs</h1>
+    <p class="mzpm-lede">Everything about the mzpm CLI and the registry: installing, the manifest, publishing, tokens, security and troubleshooting. Use the sidebar filter or browser search (Ctrl+F) to jump around.</p>
+  </div>
+</div>
+
+<div class="docs-shell">
+  <aside class="docs-side" aria-label="Documentation sections">
+    <div class="docs-filter">
+      <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>
+      <input type="search" id="docs-filter" aria-label="Filter documentation sections" autocomplete="off"/>
+    </div>
+    <p class="hint" style="font-size:10px;color:var(--muted);margin:6px 0 0">Filters the section list below.</p>
+    <nav class="docs-nav">
+      <a href="#install" data-keywords="install cli shell curl setup">Install</a>
+      <a href="#getting-started" data-keywords="init project first package start hello">Getting started</a>
+      <a href="#accounts" data-keywords="register login account password email verify">Register &amp; login</a>
+      <a href="#installing" data-keywords="install add dependency version uninstall update list global">Installing packages</a>
+      <a href="#scoped" data-keywords="scoped scope namespace org @">Scoped packages</a>
+      <a href="#manifest" data-keywords="mz.toml manifest metadata dependencies build registry keys reference">Manifest reference</a>
+      <a href="#lockfile" data-keywords="mz.lock lockfile reproducible checksum resolve">Lockfile</a>
+      <a href="#publishing" data-keywords="publish upload dry-run init flow steps">Publishing</a>
+      <a href="#tags" data-keywords="tags version management latest stable beta alpha nightly yank unpublish deprecate immutable">Version management &amp; tags</a>
+      <a href="#api" data-keywords="rest api endpoints http json registry">Registry API summary</a>
+      <a href="#auth-tokens" data-keywords="token authentication mzpm_token scopes revoke ci">Authentication &amp; tokens</a>
+      <a href="#security" data-keywords="security sha256 ed25519 signing scripts secret scanning traversal">Package security</a>
+      <a href="#private" data-keywords="private access owners organization visibility">Private packages</a>
+      <a href="#configuration" data-keywords="config.toml environment variables registry url home token modules dir">Configuration</a>
+      <a href="#cache" data-keywords="cache clean verify offline storage">Cache</a>
+      <a href="#troubleshooting" data-keywords="errors e404 eversion_exists eauth eintegrity offline proxy corporate debug">Troubleshooting</a>
+    </nav>
+  </aside>
+
+  <div class="docs-body">
+
+    <section class="doc-section" id="install" style="padding-top:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg> Install</h2>
+      <p class="doc-lede">One command installs the <code>mzpm</code> CLI (and its <code>mpm</code> short alias) into <code>~/.mz/bin</code> and adds it to your <code>PATH</code>.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>curl -fsSL https://cbmozhi.netlify.app/mzpm/install.sh | sh</code></pre>
+      </div>
+      <p>Verify the installation and inspect where mzpm stores its data:</p>
+      <div class="cmd-grid">
+        <div class="cmd-line"><code>mzpm --version</code><span>Print the CLI version</span></div>
+        <div class="cmd-line"><code>mzpm root</code><span>Print the mzpm home directory (~/.mz by default)</span></div>
+        <div class="cmd-line"><code>mpm --version</code><span>Short alias — mpm and mzpm are the same binary</span></div>
+      </div>
+      <p>The installer never requires root. To uninstall, delete <code>~/.mz/bin</code> and remove the PATH line the installer appended to your shell profile.</p>
+    </section>
+
+    <section class="doc-section" id="getting-started">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg> Getting started</h2>
+      <p class="doc-lede">From zero to a running Mozhi project with a dependency, in four commands.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm init                 # scaffold mz.toml + src/ in the current directory
+mzpm install json         # add a dependency, generate mz.lock
+mzpm list                 # show the resolved dependency tree
+mz run main               # run your program (Mozhi toolchain)</code></pre>
+      </div>
+      <p><code>mzpm init</code> writes a commented <code>mz.toml</code> you can edit directly — see the <a href="#manifest">manifest reference</a>. Dependencies are extracted into <code>mz_modules/</code> inside your project and never execute code during install.</p>
+    </section>
+
+    <section class="doc-section" id="accounts">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> Register &amp; login</h2>
+      <p class="doc-lede">Publishing requires an account. Registration asks for a username, email and password; email verification unlocks publishing.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm register             # interactive username / email / password
+mzpm login                # browser sign-in flow
+mzpm login --token mzp_…  # non-interactive (CI): token from the dashboard
+mzpm logout               # drop local credentials</code></pre>
+      </div>
+      <ul>
+        <li>Usernames: lowercase letters, digits, <code>-</code> and <code>_</code>, 2–39 characters. Some names are reserved.</li>
+        <li>Passwords: at least 8 characters with a letter and a digit.</li>
+        <li>The web register page shows a verification token when email delivery is pending — paste it back or verify later from the <a href="/mzpm/dashboard">dashboard</a>.</li>
+      </ul>
+      <p>You can also <a href="/mzpm/register" style="color:var(--green)">register in the browser</a> or <a href="/mzpm/login" style="color:var(--green)">sign in here</a>.</p>
+    </section>
+
+    <section class="doc-section" id="installing">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="3" y2="15"/></svg> Installing packages</h2>
+      <p class="doc-lede"><code>mzpm install</code> resolves, downloads, checksum-verifies and extracts packages. Versions and tags select exactly what lands in your project.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm install json              # latest version of json
+mzpm install @noxs/nxdb        # scoped package
+mzpm install json@1.2.0        # exact version
+mzpm install json@beta         # channel tag
+mzpm install -g json           # global install into ~/.mz/bin (CLI tools)
+mzpm uninstall json            # remove from the project (or: -g)
+mzpm update                    # bump deps within manifest ranges, re-resolve lock</code></pre>
+      </div>
+      <p>Inspect what is installed without downloading anything:</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm list                 # installed packages in this project
+mzpm info json            # metadata: description, license, owners, latest
+mzpm versions json        # all published versions + yanked state
+mzpm search http          # search the registry from the terminal</code></pre>
+      </div>
+      <p>On every install the CLI verifies the artifact's SHA-256 checksum against the registry manifest and the Ed25519 registry signature before extracting — see <a href="#security">Package security</a>.</p>
+    </section>
+
+    <section class="doc-section" id="scoped">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg> Scoped packages</h2>
+      <p class="doc-lede">Scopes give every publisher a guaranteed namespace: <code>@you/anything</code> can only ever be published by you.</p>
+      <ul>
+        <li>Scope = your username. Installing <code>@noxs/nxdb</code> fetches the <code>nxdb</code> package owned by publisher <code>noxs</code>.</li>
+        <li>Scopes are implicit in URLs: this package's page is <code>/mzpm/packages/@noxs/nxdb</code>.</li>
+        <li>In <code>mz.toml</code>, quote scoped dependency keys: <code>"@noxs/nxdb" = "^0.3.0"</code>.</li>
+        <li>Unscoped names (<code>json</code>) remain first-come, first-served; scoped names never collide with them.</li>
+      </ul>
+    </section>
+
+    <section class="doc-section" id="manifest">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg> Manifest reference</h2>
+      <p class="doc-lede">The complete <code>mz.toml</code> format. Four tables: <code>[package]</code>, <code>[dependencies]</code>, <code>[build]</code> and <code>[registry]</code>.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>mz.toml — annotated example</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy manifest"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>[package]
+name = "json"                # required — unscoped or @scope/pkg
+version = "1.0.0"            # required — semver, immutable once published
+description = "JSON parsing and serialization for Mozhi"   # shown in search
+license = "MIT"              # SPDX identifier, shown on the package page
+repository = "https://github.com/you/json-mozhi"           # source link
+readme = "README.md"         # file shipped as the package README
+entry = "src/json.mz"        # module entry point for importers
+
+[dependencies]
+http = ">=2.1.0"             # range: >=, ^, ~, or exact
+"@noxs/nxdb" = "^0.3.0"      # scoped deps are quoted
+
+[build]
+format = "mzx"               # artifact format: mzx (bytecode bundle)
+portable = true              # platform-independent artifact
+
+[registry]
+publish = true               # allow `mzpm publish` for this project</code></pre>
+      </div>
+      <div class="mz-table-wrap">
+        <table class="doc-table">
+          <thead><tr><th>Key</th><th>Table</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>name</code></td><td><code>[package]</code></td><td>string</td><td>yes</td><td>Unscoped (<code>json</code>) or scoped (<code>@you/json</code>). Lowercase letters, digits, <code>-</code>, <code>_</code>.</td></tr>
+            <tr><td><code>version</code></td><td><code>[package]</code></td><td>semver</td><td>yes</td><td>Must be unique per package — versions are immutable.</td></tr>
+            <tr><td><code>description</code></td><td><code>[package]</code></td><td>string</td><td>—</td><td>One-line summary shown in search and package cards.</td></tr>
+            <tr><td><code>license</code></td><td><code>[package]</code></td><td>string</td><td>—</td><td>SPDX identifier (MIT, Apache-2.0, …).</td></tr>
+            <tr><td><code>repository</code></td><td><code>[package]</code></td><td>URL</td><td>—</td><td>Linked from the package page sidebar.</td></tr>
+            <tr><td><code>readme</code></td><td><code>[package]</code></td><td>path</td><td>—</td><td>Markdown file rendered as the package README.</td></tr>
+            <tr><td><code>entry</code></td><td><code>[package]</code></td><td>path</td><td>—</td><td>Entry module used by <code>import</code> in Mozhi.</td></tr>
+            <tr><td><code>"&lt;name&gt;"</code></td><td><code>[dependencies]</code></td><td>range</td><td>—</td><td>Version ranges: <code>^1.2.0</code>, <code>~1.2</code>, <code>&gt;=2.0.0</code>, exact pins.</td></tr>
+            <tr><td><code>format</code></td><td><code>[build]</code></td><td>string</td><td>—</td><td>Artifact format. <code>mzx</code> is the portable bytecode bundle.</td></tr>
+            <tr><td><code>portable</code></td><td><code>[build]</code></td><td>bool</td><td>—</td><td><code>true</code> = platform-independent artifact, runs anywhere Mozhi runs.</td></tr>
+            <tr><td><code>publish</code></td><td><code>[registry]</code></td><td>bool</td><td>—</td><td>Set <code>false</code> for private/internal projects to block accidental publishing.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="doc-section" id="lockfile">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Lockfile</h2>
+      <p class="doc-lede"><code>mz.lock</code> records the exact resolved version and SHA-256 of every dependency (transitive included), making builds reproducible.</p>
+      <ul>
+        <li>Generated/updated by <code>mzpm install</code> and <code>mzpm update</code>; committed alongside <code>mz.toml</code>.</li>
+        <li>When <code>mz.lock</code> is present, installs use pinned versions exactly — ranges in the manifest are ignored.</li>
+        <li>Every entry carries the artifact checksum; a mismatch aborts the install with <code>EINTEGRITY</code>.</li>
+        <li>Regenerate from scratch with <code>rm mz.lock &amp;&amp; mzpm install</code> (or <code>mzpm update</code> to stay in range).</li>
+      </ul>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>mz.lock — excerpt</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy lockfile excerpt"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>[[package]]
+name = "json"
+version = "1.2.0"
+sha256 = "9f2c41…"
+source = "registry"
+
+[package.dependencies]
+"http" = "2.1.4"</code></pre>
+      </div>
+    </section>
+
+    <section class="doc-section" id="publishing">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg> Publishing</h2>
+      <p class="doc-lede">The full walkthrough lives on the <a href="/mzpm/publish" style="color:var(--green)">publish page</a>; here is the condensed flow.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm init                 # 1. scaffold mz.toml
+mzpm login                # 2. authenticate
+mzpm publish --dry-run    # 3. build + checks, no upload
+mzpm publish              # 4. sign, upload, immutable
+mzpm info json            # 5. verify it is live</code></pre>
+      </div>
+      <ul>
+        <li>Requires a verified email and (for <code>latest</code>) a stable channel decision — see <a href="#tags">tags</a>.</li>
+        <li>First publish of an unscoped name claims it permanently for your account.</li>
+        <li>Ownership is collaborative: add co-maintainers with <code>mzpm owner add</code>.</li>
+      </ul>
+    </section>
+
+    <section class="doc-section" id="tags">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="M2 12h20"/></svg> Version management &amp; tags</h2>
+      <p class="doc-lede">Versions are immutable. Channels (tags) let consumers choose how brave they want to be.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm publish --tag beta           # beta / alpha / nightly channels
+mzpm publish --access private     # owner-only visibility
+mzpm unpublish json@1.0.2         # yank: stop new resolves (checksums stay)
+mzpm deprecate json --message "Use json 2.x; 1.x is unmaintained"</code></pre>
+      </div>
+      <div class="mz-table-wrap">
+        <table class="doc-table">
+          <thead><tr><th>Tag</th><th>Meaning</th><th>Install syntax</th></tr></thead>
+          <tbody>
+            <tr><td><code>latest</code></td><td>Default channel — newest stable publication</td><td><code>mzpm install json</code></td></tr>
+            <tr><td><code>stable</code></td><td>Explicit stable channel</td><td><code>mzpm install json@stable</code></td></tr>
+            <tr><td><code>beta</code></td><td>Pre-release, API may change</td><td><code>mzpm install json@beta</code></td></tr>
+            <tr><td><code>alpha</code></td><td>Early experiments</td><td><code>mzpm install json@alpha</code></td></tr>
+            <tr><td><code>nightly</code></td><td>Bleeding-edge builds</td><td><code>mzpm install json@nightly</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="doc-note doc-warn"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span>Re-publishing an existing <code>name@version</code> fails with <code>EVERSION_EXISTS</code> — always. Fix forward with a new version; yank the broken one.</span></div>
+    </section>
+
+    <section class="doc-section" id="api">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg> Registry API summary</h2>
+      <p class="doc-lede">The registry is plain REST at <code>https://cbmozhi.netlify.app/mzpm/api</code>. The complete reference is on the <a href="/mzpm/api" style="color:var(--green)">API page</a>.</p>
+      <div class="cmd-grid">
+        <div class="cmd-line"><code>GET /v1/packages/:name</code><span>Full metadata, versions, owners, integrity</span></div>
+        <div class="cmd-line"><code>GET /v1/search?q=…</code><span>Search names and descriptions</span></div>
+        <div class="cmd-line"><code>GET /v1/download/:name/:version</code><span>Artifact bytes (.mzpkg)</span></div>
+        <div class="cmd-line"><code>POST /v1/packages/:name/publish</code><span>Upload — auth + token required</span></div>
+      </div>
+      <p>Every error is <code>{"error":"&lt;code&gt;","message":"&lt;human readable&gt;"}</code> — the CLI prints the message plus the code for troubleshooting.</p>
+    </section>
+
+    <section class="doc-section" id="auth-tokens">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg> Authentication &amp; tokens</h2>
+      <p class="doc-lede">Two auth paths: browser sessions (cookies) for this website, and API tokens for the CLI and CI.</p>
+      <ul>
+        <li>Create tokens in the <a href="/mzpm/dashboard" style="color:var(--green)">dashboard</a>: a name, a prefix (<code>mzp_…</code>) and scopes. The full token is shown exactly once.</li>
+        <li>Use with the CLI: <code>mzpm login --token mzp_…</code> or export <code>MZPM_TOKEN</code>.</li>
+        <li>Use with HTTP: <code>Authorization: Bearer mzp_…</code>.</li>
+        <li>Revoke instantly from the dashboard; revocation is immediate and audited.</li>
+        <li>Never commit tokens. The registry secret-scans uploads and rejects artifacts containing token-shaped strings.</li>
+      </ul>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell — token use in CI</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>export MZPM_TOKEN="mzp_…"
+mzpm publish --tag nightly   # common CI pattern for nightly channels</code></pre>
+      </div>
+    </section>
+
+    <section class="doc-section" id="security">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg> Package security</h2>
+      <p class="doc-lede">Security is a property of the format, not a policy page. Four protections apply to every artifact.</p>
+      <ul>
+        <li><strong>SHA-256 integrity</strong> — every <code>.mzpkg</code> has a content hash recorded at publish time; installs recompute and compare (<code>EINTEGRITY</code> on mismatch).</li>
+        <li><strong>Ed25519 signing</strong> — the registry signs every artifact with its Ed25519 key (<code>GET /v1/registry</code> publishes the public key). The CLI verifies the signature chain on install.</li>
+        <li><strong>No scripts on install</strong> — mzpm never runs lifecycle/postinstall scripts. Extraction is pure file unpacking; the only executable code is what your Mozhi program imports at runtime.</li>
+        <li><strong>Secret scanning</strong> — uploads are scanned for credential-shaped strings (API tokens, private keys, AWS-style keys). Matches reject the publish with <code>secret_scan</code>.</li>
+        <li><strong>Path traversal protection</strong> — archive entries that escape the extraction root (<code>../</code>, absolute paths, symlink escapes) are rejected with <code>unsafe_path</code>.</li>
+      </ul>
+    </section>
+
+    <section class="doc-section" id="private">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Private packages</h2>
+      <p class="doc-lede">Publish with <code>--access private</code> to keep a package out of search and downloads unless you own it.</p>
+      <ul>
+        <li>Private packages appear only for owners — on the dashboard, in <code>mzpm info</code> and in installs.</li>
+        <li>Grant access by adding owners: <code>mzpm owner add json colleague</code>; roles are <code>maintainer</code> (default) or <code>admin</code>.</li>
+        <li>Remove access with <code>mzpm owner remove</code>. All ownership changes are audited.</li>
+        <li>Private artifacts get the same signing and integrity guarantees as public ones.</li>
+      </ul>
+    </section>
+
+    <section class="doc-section" id="configuration">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg> Configuration</h2>
+      <p class="doc-lede">Environment variables take precedence; <code>~/.mz/config.toml</code> holds defaults. Inspect both with <code>mzpm config</code>.</p>
+      <div class="mz-table-wrap">
+        <table class="doc-table">
+          <thead><tr><th>Variable</th><th>Purpose</th><th>Default</th></tr></thead>
+          <tbody>
+            <tr><td><code>MZPM_REGISTRY_URL</code></td><td>Registry base URL (self-hosted mirrors, proxies)</td><td><code>https://cbmozhi.netlify.app/mzpm/api</code></td></tr>
+            <tr><td><code>MZPM_HOME</code></td><td>Root for cache, global packages and config</td><td><code>~/.mz</code></td></tr>
+            <tr><td><code>MZPM_TOKEN</code></td><td>API token used for publish/authenticated commands</td><td>— (unset)</td></tr>
+            <tr><td><code>MZPM_MODULES_DIR</code></td><td>Extraction directory for project dependencies</td><td><code>./mz_modules</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>~/.mz/config.toml</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy config example"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>[paths]
+global  = "~/.mz/global"   # globally installed packages
+cache   = "~/.mz/cache"    # downloaded .mzpkg artifacts
+bin     = "~/.mz/bin"      # global CLI executables
+
+[project]
+modules  = "mz_modules"    # dependency extraction dir (per project)
+lockfile = "mz.lock"
+
+[registry]
+url = "https://cbmozhi.netlify.app/mzpm/api"</code></pre>
+      </div>
+      <p>Where everything lives:</p>
+      <div class="tree"><b>~/.mz/</b>
+├── config.toml            # defaults (paths, registry)
+├── bin/                   # global executables (mzpm install -g)
+├── global/                # global package trees
+├── cache/                 # downloaded .mzpkg artifacts, keyed by checksum
+│   └── 9f/9f2c41….mzpkg
+└── credentials            # session/token store (created by mzpm login)
+
+<b>your-project/</b>
+├── mz.toml                # manifest
+├── mz.lock                # pinned resolutions + checksums
+├── mz_modules/            # extracted dependencies
+│   ├── json/              # unscoped package
+│   │   ├── mz.toml
+│   │   └── src/json.mz
+│   └── @noxs/             # scoped namespace directory
+│       └── nxdb/
+│           ├── mz.toml
+│           └── src/nxdb.mz
+└── src/main.mz</div>
+    </section>
+
+    <section class="doc-section" id="cache">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg> Cache</h2>
+      <p class="doc-lede">Downloaded artifacts are cached under <code>MZPM_HOME/cache</code> and keyed by content checksum, so repeat installs and offline work are instant.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm cache verify    # re-checksum every cached artifact
+mzpm cache clean     # drop all cached downloads (safe)</code></pre>
+      </div>
+      <p>Caches are content-addressed: cleaning never affects correctness, only download counts next time you install.</p>
+    </section>
+
+    <section class="doc-section" id="troubleshooting" style="border-bottom:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Troubleshooting</h2>
+      <p class="doc-lede">The most common failure modes, what causes them and what to do. Error codes are stable — grep them, don't parse prose.</p>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg> <span class="err-code">E404</span> package not found</summary>
+        <div class="acc-body">
+          <p>The name doesn't exist, was never published, is private and you lack access, or your registry URL points somewhere else. Check spelling and scope order (<code>@scope/pkg</code>), then <a href="/mzpm/search" style="color:var(--green)">search the registry</a>. Verify the endpoint with <code>mzpm config</code> and <code>MZPM_REGISTRY_URL</code>.</p>
+          <pre>mzpm search json
+curl -s https://cbmozhi.netlify.app/mzpm/api/v1/packages/json | head</pre>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="M2 12h20"/></svg> <span class="err-code">EVERSION_EXISTS</span> immutable versions</summary>
+        <div class="acc-body">
+          <p><code>name@version</code> already exists on the registry and versions are immutable — for everyone, forever. Bump <code>version</code> in <code>mz.toml</code> and publish again. If you need the old release gone from resolution, yank it (<code>mzpm unpublish name@version</code>) rather than trying to overwrite it.</p>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> <span class="err-code">EAUTH</span> invalid token / unauthorized</summary>
+        <div class="acc-body">
+          <p>The token is missing, revoked, mistyped, or your session expired. Re-create a token in the <a href="/mzpm/dashboard" style="color:var(--green)">dashboard</a> and re-run <code>mzpm login --token mzp_…</code>. In CI, check the secret is exported as <code>MZPM_TOKEN</code> for the step that publishes. Tokens are shown once at creation — if you lost it, create a new one.</p>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg> <span class="err-code">EINTEGRITY</span> checksum mismatch</summary>
+        <div class="acc-body">
+          <p>The downloaded artifact does not match the recorded SHA-256. This is almost always a corrupted or truncated download (flaky network, aggressive proxy), never a changed artifact — artifacts are immutable. Run <code>mzpm cache verify</code>, then <code>mzpm cache clean</code> and install again. If it persists on a corporate network, your proxy is rewriting bodies — see the proxy note below.</p>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="M2 12h20"/></svg> Installing offline</summary>
+        <div class="acc-body">
+          <p>Installs succeed fully offline when every artifact is in the local cache (<code>MZPM_HOME/cache</code>). Run the install once online, commit <code>mz.lock</code>, and CI/air-gapped machines will resolve from cache. <code>mzpm cache verify</code> confirms every cached artifact still matches its checksum before you rely on offline installs.</p>
+        </div>
+      </details>
+
+      <details class="acc">
+        <summary><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12a7 7 0 0 1 14 0"/><path d="M8.5 8.5 12 12l3.5-3.5"/><path d="M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></svg> Corporate proxies</summary>
+        <div class="acc-body">
+          <p>Point mzpm at your egress proxy or mirror with <code>MZPM_REGISTRY_URL</code> (or <code>[registry] url</code> in <code>config.toml</code>). The proxy must pass through <code>Content-Type</code> and body bytes untouched — rewriting or re-compressing responses breaks checksum verification (<code>EINTEGRITY</code>). For authenticated commands, the <code>Authorization: Bearer</code> header must be forwarded.</p>
+        </div>
+      </details>
+    </section>
+
+  </div>
+</div>

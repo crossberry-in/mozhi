@@ -1,0 +1,5 @@
+563961f06c894d40b56be56916e7408c48fa02a569840f511866ac78bf6d3dec  mzpm-arm64-apple-darwin.tar.gz
+ffa593f856523092f9d9c13f4af27a865998077cc7eeccaa558aa4cce3c13dfd  mzpm-arm64-unknown-linux-musl.tar.gz
+9e17e8048870ba4c6dae54ff93b1f3aa1342d97ef97aa59340a21906d8e98883  mzpm-x86_64-apple-darwin.tar.gz
+803d8abec799c4e34d3c37cfb9df095f88d7d10aff4d84aafe2a9e00d4933106  mzpm-x86_64-pc-windows-msvc.zip
+5b583378536540ee292ea6c78f2c0daf06bede0a6c5b997926ba74b3ce7f78ef  mzpm-x86_64-unknown-linux-musl.tar.gz

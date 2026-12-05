@@ -180,14 +180,14 @@ export default function Docs() {
           </h2>
           <p>
             Mozhi is proprietary closed-source software. To try the previously
-            published full-language CLI, use Node.js 22+ and the pinned npm
+            published full-language CLI, use Node.js 22+ and the npm
             installation below. Check the terms supplied with that release and
-            verify the installed version before following profile-specific
-            commands.
+            verify the installed version (<code>mz --version</code>) before
+            following profile-specific commands.
           </p>
           <CodeBlock
             title="Install the published CLI"
-            code="npm install -g @crossberryweb/mozhi@3.10.0"
+            code="npm install -g @crossberryweb/mozhi"
           />
           <p>
             Run <code>mz --version</code> to identify your installed CLI. Native
@@ -258,8 +258,8 @@ export default function Docs() {
                 pipeline.
               </p>
               <CodeBlock
-                title="Install the pinned npm CLI"
-                code="npm install -g @crossberryweb/mozhi@3.10.0"
+                title="Install the published npm CLI"
+                code="npm install -g @crossberryweb/mozhi"
               />
             </div>
           </div>

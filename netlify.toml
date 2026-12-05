@@ -10,11 +10,55 @@
   NEXT_TELEMETRY_DISABLED = "1"
   NETLIFY_NEXT_PLUGIN_SKIP = "true"
 
-# Static frontend plus an isolated Node.js distribution Function.
+# Static frontend plus isolated Node.js Functions (distribution + mzpm registry).
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"
   external_node_modules = ["nxmirror-db"]
+
+# ---- mzpm Cloud registry API (server-side only; NxDB stays private) --------
+# The mzpm-api function also declares config.path = "/mzpm/api/*" in-source
+# (NADR); these redirects point at the function NAME as belt-and-braces.
+[[redirects]]
+  from = "/mzpm/api"
+  to = "/mzpm-api"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/mzpm/api/*"
+  to = "/mzpm-api/:splat"
+  status = 200
+  force = true
+
+# ---- dynamic mzpm UI routes (client-rendered from the same HTML shell) -----
+[[redirects]]
+  from = "/mzpm/packages/*"
+  to = "/mzpm/packages/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/mzpm/profile/*"
+  to = "/mzpm/profile/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/mzpm/verify"
+  to = "/mzpm/dashboard"
+  status = 200
+
+# ---- security headers ------------------------------------------------------
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/mzpm/api/*"
+  [headers.values]
+    Cache-Control = "no-store"
 
 # Database/upload credentials belong in Netlify Functions-scoped environment settings.
 # Netlify's Git integration supplies URL / DEPLOY_PRIME_URL at build time.

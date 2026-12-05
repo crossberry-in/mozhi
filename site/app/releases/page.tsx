@@ -104,8 +104,8 @@ export default function Releases() {
             app workflow with Node.js 22+.
           </p>
           <CodeBlock
-            title="Pin the published CLI"
-            code="npm install -g @crossberryweb/mozhi@3.10.0"
+            title="Install the published CLI"
+            code="npm install -g @crossberryweb/mozhi"
           />
           <p>
             Development updates do not automatically change packaged binaries.

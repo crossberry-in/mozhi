@@ -1,0 +1,105 @@
+<section class="mzpm-hero">
+  <span class="mzpm-kicker">Official registry</span>
+  <h1>The package registry <span class="hero-word">for Mozhi</span>.</h1>
+  <p class="hero-sub">Publish, install and verify Mozhi packages with mzpm — one command, every package, integrity checked end to end.</p>
+  <form class="mzpm-searchbar" action="/mzpm/search" method="get" role="search">
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>
+    <input type="search" name="q" aria-label="Search packages"/>
+    <button class="button button-green button-small" type="submit">Search</button>
+  </form>
+  <p class="hint" style="font-size:11px;color:var(--muted);margin:10px 0 0">Try <code>json</code>, <code>http</code>, or a scoped name like <code>@scope/pkg</code>.</p>
+  <div class="hero-cmds">
+    <div class="cmd-box" data-copy-scope>
+      <span class="prompt">$</span>
+      <code>curl -fsSL https://cbmozhi.netlify.app/mzpm/install.sh | sh</code>
+      <button type="button" class="copy-button" data-copy-target="code" aria-label="Copy install command"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+    </div>
+    <div class="cmd-box" data-copy-scope>
+      <span class="prompt">$</span>
+      <code>mzpm install json</code>
+      <button type="button" class="copy-button" data-copy-target="code" aria-label="Copy mzpm install command"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+    </div>
+  </div>
+  <div class="stat-row" id="stat-row">
+    <div class="stat"><div class="stat-num skeleton" style="height:26px;width:70px">00</div><div class="stat-label">Packages</div></div>
+    <div class="stat"><div class="stat-num skeleton" style="height:26px;width:70px">00</div><div class="stat-label">Versions</div></div>
+    <div class="stat"><div class="stat-num skeleton" style="height:26px;width:70px">00</div><div class="stat-label">Downloads</div></div>
+    <div class="stat"><div class="stat-num skeleton" style="height:26px;width:70px">00</div><div class="stat-label">Publishers</div></div>
+  </div>
+</section>
+
+<section class="mzpm-section" aria-labelledby="popular-title">
+  <div class="mzpm-section-head">
+    <h2 id="popular-title">Popular packages</h2>
+    <a href="/mzpm/packages?sort=popular">Browse all <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+  </div>
+  <div class="pkg-grid" id="popular-grid">
+    <div class="skeleton skel-card"></div><div class="skeleton skel-card"></div><div class="skeleton skel-card"></div><div class="skeleton skel-card"></div>
+  </div>
+</section>
+
+<section class="mzpm-section" aria-labelledby="recent-title">
+  <div class="mzpm-section-head">
+    <h2 id="recent-title">Recently updated</h2>
+    <a href="/mzpm/packages?sort=recent">See all recent <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+  </div>
+  <div class="pkg-rows" id="recent-list">
+    <div class="skeleton skel-row"></div><div class="skeleton skel-row"></div><div class="skeleton skel-row"></div><div class="skeleton skel-row"></div>
+  </div>
+</section>
+
+<section class="mzpm-section" aria-labelledby="publish-steps-title">
+  <div class="mzpm-section-head">
+    <h2 id="publish-steps-title">Publishing is this simple</h2>
+    <a href="/mzpm/publish">Full publishing guide <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+  </div>
+  <div class="step-grid">
+    <a class="step-card" href="/mzpm/publish#step-1">
+      <span class="step-num">1</span>
+      <h3>Install &amp; sign in</h3>
+      <p>Install the mzpm CLI, then authenticate against the registry with your publisher account.</p>
+      <code>mzpm login</code>
+      <span class="go">Publishing guide <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+    <a class="step-card" href="/mzpm/publish#step-3">
+      <span class="step-num">2</span>
+      <h3>Scaffold the manifest</h3>
+      <p><code style="font-size:10px">mzpm init</code> writes a ready-to-edit <code style="font-size:10px">mz.toml</code> with name, version, license and dependencies.</p>
+      <code>mzpm init</code>
+      <span class="go">Manifest reference <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+    <a class="step-card" href="/mzpm/publish#step-4">
+      <span class="step-num">3</span>
+      <h3>Publish</h3>
+      <p>One command builds, signs and uploads your <code style="font-size:10px">.mzpkg</code> artifact. Versions are immutable once published.</p>
+      <code>mzpm publish</code>
+      <span class="go">Publishing guide <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+  </div>
+</section>
+
+<section class="mzpm-section" aria-labelledby="docs-cards-title">
+  <div class="mzpm-section-head">
+    <h2 id="docs-cards-title">Documentation</h2>
+  </div>
+  <div class="link-cards">
+    <a class="link-card" href="/mzpm/docs">
+      <span class="link-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/></svg></span>
+      <h3>Getting started</h3>
+      <p>Install mzpm, register an account, install your first package and understand the project layout.</p>
+      <span class="go">Read the docs <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+    <a class="link-card" href="/mzpm/docs#manifest">
+      <span class="link-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg></span>
+      <h3>Manifest reference</h3>
+      <p>Every <code style="font-family:var(--mono);font-size:11px;background:#f3f6ec;border-radius:4px;padding:1px 5px">mz.toml</code> key: package metadata, dependencies, build settings and registry options.</p>
+      <span class="go">Manifest reference <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+    <a class="link-card" href="/mzpm/api">
+      <span class="link-icon"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg></span>
+      <h3>Registry API</h3>
+      <p>REST endpoints for packages, search, downloads, accounts and publishing — everything the CLI uses.</p>
+      <span class="go">API reference <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+    </a>
+  </div>
+</section>

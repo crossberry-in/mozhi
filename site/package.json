@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 0.0.0.0",
-    "build": "node scripts/prepare-installer.mjs && next build --webpack",
+    "build": "node scripts/prepare-installer.mjs && next build --webpack && node scripts/build-mzpm.mjs",
     "start": "node scripts/serve.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test scripts/*.test.mjs",

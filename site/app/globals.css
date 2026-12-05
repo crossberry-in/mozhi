@@ -1203,6 +1203,16 @@ svg {
   height: 5px;
   background: #779b51;
 }
+.future-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+.future-actions .button {
+  margin: 0;
+}
 .future-diagram {
   position: relative;
   min-height: 320px;

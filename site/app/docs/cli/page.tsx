@@ -33,7 +33,7 @@ const PROFILES = [
   {
     tag: "PUBLISHED NPM CLI",
     name: "Mozhi 3.10.0 (npm)",
-    text: "The published full-language CLI for Node.js 22+. Owns the npm-era package, app and web commands. Pin it with @crossberryweb/mozhi@3.10.0.",
+    text: "The published full-language CLI for Node.js 22+. Owns the npm-era package, app and web commands. Install it with npm install -g @crossberryweb/mozhi.",
     live: true,
   },
 ];

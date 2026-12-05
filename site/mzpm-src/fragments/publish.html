@@ -1,0 +1,206 @@
+<div class="mzpm-head">
+  <div>
+    <span class="mzpm-kicker">Publishing</span>
+    <h1>Publish a package</h1>
+    <p class="mzpm-lede">From an empty folder to a signed, immutable artifact on the registry in five steps. Publishing from the CLI is recommended; a browser upload path exists for hand-built archives.</p>
+  </div>
+</div>
+
+<div class="publish-layout">
+  <div class="publish-main">
+
+    <section class="doc-section" id="step-1" style="padding-top:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg> 1 · Install mzpm</h2>
+      <p class="doc-lede">The CLI is the primary client for the registry. It handles authentication, builds, signing verification and uploads.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>curl -fsSL https://cbmozhi.netlify.app/mzpm/install.sh | sh</code></pre>
+      </div>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm --version
+mzpm root          # where mzpm stores data (~/.mz by default)</code></pre>
+      </div>
+    </section>
+
+    <section class="doc-section" id="step-2">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> 2 · Sign in</h2>
+      <p class="doc-lede">Publishing requires a verified publisher account and an API token. <code>mzpm login</code> opens the browser flow; CI machines can paste a token from your dashboard.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm login
+# or, for CI: create a token in the dashboard, then
+mzpm login --token mzp_...</code></pre>
+      </div>
+      <div class="doc-note"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span>Tokens are shown once when created. Scope them narrowly and revoke unused ones from the <a href="/mzpm/dashboard" style="color:var(--green)">dashboard</a>.</span></div>
+    </section>
+
+    <section class="doc-section" id="step-3">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg> 3 · Scaffold the manifest</h2>
+      <p class="doc-lede"><code>mzpm init</code> generates a <code>mz.toml</code> and a starter structure. Edit it to describe your package — the manifest is the single source of truth for metadata.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm init
+# creates ./mz.toml, ./src/, and a starter README.md</code></pre>
+      </div>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>mz.toml</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy manifest"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>[package]
+name = "json"
+version = "1.0.0"
+description = "JSON parsing and serialization for Mozhi"
+license = "MIT"
+repository = "https://github.com/you/json-mozhi"
+readme = "README.md"
+entry = "src/json.mz"
+
+[dependencies]
+http = ">=2.1.0"
+"@noxs/nxdb" = "^0.3.0"
+
+[build]
+format = "mzx"
+portable = true
+
+[registry]
+publish = true</code></pre>
+      </div>
+      <p>Full key-by-key documentation lives in the <a href="/mzpm/docs#manifest" style="color:var(--green)">manifest reference</a>.</p>
+    </section>
+
+    <section class="doc-section" id="step-4">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg> 4 · Build &amp; publish</h2>
+      <p class="doc-lede">Dry-run first: it packages the artifact, runs secret scanning and integrity checks, and uploads nothing. Then publish for real.</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm publish --dry-run
+
+mzpm publish
+# → json@1.0.0  tag=latest  access=public
+#   sha256:9f2c…  size:14.2 KB
+#   https://cbmozhi.netlify.app/mzpm/packages/json
+
+# channel and visibility overrides
+mzpm publish --tag beta
+mzpm publish --access private</code></pre>
+      </div>
+      <div class="doc-note doc-warn"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg><span>Published versions are immutable. The same <code>name@version</code> can never be re-uploaded — even by you. Bump the version and publish again.</span></div>
+    </section>
+
+    <section class="doc-section" id="step-5" style="border-bottom:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg> 5 · Verify</h2>
+      <p class="doc-lede">Every artifact is Ed25519-signed by the registry and SHA-256 checksummed. Installations verify both automatically. Confirm your package is live:</p>
+      <div class="code-fence" data-copy-scope>
+        <div class="code-fence-top"><span>shell</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy command"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <pre><code>mzpm info json
+mzpm versions json
+mzpm install json@1.0.0   # verify-on-install runs here</code></pre>
+      </div>
+    </section>
+
+    <section class="doc-section" id="naming" style="border-bottom:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg> Scoped vs unscoped names</h2>
+      <ul>
+        <li><strong>Unscoped</strong> — a single short name like <code>json</code>. First come, first served; one owner namespace.</li>
+        <li><strong>Scoped</strong> — <code>@scope/pkg</code>. The scope is tied to your username (or an organization scope you control), so <code>@you/anything</code> always belongs to you. Use the literal form in manifests: <code>"@you/widget" = "1.0.0"</code>.</li>
+      </ul>
+      <p>Names use lowercase letters, digits, <code>-</code> and <code>_</code>. Use the name checker on the right to validate before publishing.</p>
+    </section>
+
+    <section class="doc-section" id="tags" style="border-bottom:0">
+      <h2><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="M2 12h20"/></svg> Tags, access &amp; immutability</h2>
+      <p>Each publication lands on a channel. Consumers pick a channel with <code>@tag</code>:</p>
+      <div class="mz-table-wrap">
+        <table class="mz-table" style="min-width:480px">
+          <thead><tr><th>Tag</th><th>Channel</th><th>Install resolves to</th></tr></thead>
+          <tbody>
+            <tr><td><span class="mono-tag tag-latest">latest</span></td><td>Default. Newest stable publication.</td><td class="mono">mzpm install json</td></tr>
+            <tr><td><span class="mono-tag">stable</span></td><td>Explicit stable channel.</td><td class="mono">mzpm install json@stable</td></tr>
+            <tr><td><span class="mono-tag tag-beta">beta</span></td><td>Pre-release, API may shift.</td><td class="mono">mzpm install json@beta</td></tr>
+            <tr><td><span class="mono-tag tag-beta">alpha</span></td><td>Early experiments.</td><td class="mono">mzpm install json@alpha</td></tr>
+            <tr><td><span class="mono-tag tag-nightly">nightly</span></td><td>Bleeding edge, built straight from your tree.</td><td class="mono">mzpm install json@nightly</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><code>--access public</code> (default) — listed in search and installable by everyone.</li>
+        <li><code>--access private</code> — visible and installable only to the package owners. Manage owners with <code>mzpm owner add</code>.</li>
+        <li><code>--dry-run</code> — full build + checks, no upload.</li>
+        <li>Yank a broken release with <code>mzpm unpublish json@1.0.2</code> or from the <a href="/mzpm/dashboard" style="color:var(--green)">dashboard</a>; yanked versions stop resolving but keep their checksums.</li>
+      </ul>
+    </section>
+  </div>
+
+  <aside class="publish-aside">
+    <div class="panel">
+      <h2 style="font-family:var(--display);font-size:16px;letter-spacing:-.4px;margin:0 0 6px;display:flex;align-items:center;gap:8px">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--green)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg>
+        Check a name
+      </h2>
+      <p style="font-size:12px;color:var(--muted);line-height:1.6;margin:0 0 12px">Registry-wide availability, including reserved names and scopes.</p>
+      <form id="name-check-form" class="input-row">
+        <input class="input input-mono" id="name-check-input" type="text" aria-label="Package name" spellcheck="false" autocapitalize="none"/>
+        <button class="button button-green button-small" type="submit" id="name-check-btn">Check</button>
+      </form>
+      <div class="check-result" id="name-check-result" role="status"></div>
+    </div>
+
+    <div class="panel upload-panel" id="upload-panel">
+      <h3>
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--green);vertical-align:-3px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+        Publish from the browser
+      </h3>
+      <p style="font-size:12px;color:var(--muted);line-height:1.6;margin:4px 0 14px">Upload a hand-built <code style="font-family:var(--mono);font-size:10.5px;background:#f3f6ec;border-radius:4px;padding:1px 5px">.mzpkg</code> directly. Requires a signed-in account.</p>
+      <div id="upload-auth-notice" class="banner banner-neutral" style="margin:0 0 12px">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span><a href="/mzpm/login?next=/mzpm/publish" style="color:var(--green);font-weight:550">Sign in</a> to upload packages from the browser.</span>
+      </div>
+      <form id="upload-form" hidden novalidate>
+        <div class="field" style="margin-bottom:12px">
+          <span class="file-drop" id="file-drop" tabindex="0" role="button" aria-label="Choose a .mzpkg file">
+            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+            Drop a file or click to browse
+            <strong id="file-name">No file selected</strong>
+          </span>
+          <input type="file" id="upload-file" accept=".mzpkg,application/gzip,application/x-gzip" required/>
+          <span class="hint field-error" style="display:none;color:#a13530"></span>
+        </div>
+        <div class="field" style="margin-bottom:12px">
+          <label for="upload-name">Package name</label>
+          <input class="input input-mono" id="upload-name" type="text" spellcheck="false" autocapitalize="none" required/>
+          <span class="hint field-error" style="display:none;color:#a13530"></span>
+        </div>
+        <div class="field" style="margin-bottom:12px">
+          <label for="upload-tag">Channel tag</label>
+          <select class="input" id="upload-tag">
+            <option value="latest" selected>latest — default stable channel</option>
+            <option value="stable">stable</option>
+            <option value="beta">beta</option>
+            <option value="alpha">alpha</option>
+            <option value="nightly">nightly</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:14px">
+          <label for="upload-access">Visibility</label>
+          <select class="input" id="upload-access">
+            <option value="public" selected>public — listed and installable by anyone</option>
+            <option value="private">private — owners only</option>
+          </select>
+        </div>
+        <div class="form-error" id="upload-error" role="alert"></div>
+        <button class="button button-green" id="upload-btn" type="submit" style="width:100%">Upload package</button>
+        <p class="hint" style="font-size:10.5px;color:var(--muted);margin-top:10px">Dry-run is a CLI feature and is not sent to the registry API — this upload is a real publication. Versions are immutable.</p>
+      </form>
+      <div class="publish-result" id="publish-result">
+        <div class="ok-head"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg> Published</div>
+        <div class="publish-facts" id="publish-facts"></div>
+        <a class="button button-dark button-small" id="publish-result-link" href="/mzpm/packages" style="width:100%;margin-top:12px">View package</a>
+      </div>
+    </div>
+
+    <div class="banner banner-info" style="margin:0">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      <span><strong>CLI is recommended.</strong> Browser upload works for hand-built archives, but the CLI adds reproducible builds, dry-runs and lockfile-aware dependency resolution.</span>
+    </div>
+  </aside>
+</div>

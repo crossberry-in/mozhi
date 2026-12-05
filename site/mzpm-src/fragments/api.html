@@ -1,0 +1,326 @@
+<div class="mzpm-head">
+  <div>
+    <span class="mzpm-kicker">Developers</span>
+    <h1>Registry API</h1>
+    <p class="mzpm-lede">The REST API behind the mzpm CLI and this website. Base URL <code style="font-family:var(--mono);font-size:12px;background:#f3f6ec;border:1px solid var(--line);border-radius:5px;padding:2px 7px">https://cbmozhi.netlify.app/mzpm/api</code> — all paths below are relative to it. JSON everywhere except downloads and READMEs.</p>
+  </div>
+</div>
+
+<div class="status-cards" id="api-status-cards">
+  <div class="stat"><div class="stat-num skeleton" style="height:24px;width:60px">v0</div><div class="stat-label">Service version</div></div>
+  <div class="stat"><div class="stat-num skeleton" style="height:24px;width:90px">ed…</div><div class="stat-label">Signing</div></div>
+  <div class="stat"><div class="stat-num skeleton" style="height:24px;width:50px">0</div><div class="stat-label">Packages</div></div>
+  <div class="stat"><div class="stat-num skeleton" style="height:24px;width:50px">0</div><div class="stat-label">Downloads</div></div>
+</div>
+
+<section class="mzpm-section api-group" id="api-errors" style="margin-top:40px">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> Conventions</h2>
+  <p class="group-sub">Applies to every endpoint on this page.</p>
+  <ul style="font-size:13px;line-height:1.8;color:#3c4a39;max-width:680px">
+    <li><strong>Auth</strong> — browser requests use the HttpOnly session cookie; CLI/CI requests use <code>Authorization: Bearer mzp_…</code>. Endpoints marked <span class="api-auth locked">auth</span> reject with <code>401</code> otherwise.</li>
+    <li><strong>Errors</strong> — non-2xx responses are always <code>{"error":"&lt;machine_code&gt;","message":"&lt;human string&gt;"}</code>.</li>
+    <li><strong>Scoped names</strong> — <code>:name</code> may be scoped (<code>@scope/pkg</code>); percent-encode the slash (<code>@scope%2Fpkg</code>) when calling.</li>
+    <li><strong>Idempotency</strong> — versions are immutable; re-publishing an existing <code>name@version</code> fails with <code>version_exists</code>.</li>
+  </ul>
+</section>
+
+<section class="mzpm-section api-group" id="api-registry-info">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg> Registry info</h2>
+  <p class="group-sub">Public service metadata — no authentication.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/health</td><td class="api-auth">public</td><td>Liveness: service name, version and signing algorithm.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/stats</td><td class="api-auth">public</td><td>Registry counters: packages, versions, downloads, publishers.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/registry</td><td class="api-auth">public</td><td>Registry metadata including the Ed25519 public key used to sign artifacts.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-packages">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg> Packages</h2>
+  <p class="group-sub">Metadata reads. Private packages require owner authentication.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/packages</td><td class="api-auth">public</td><td>Browse packages. <code>?sort=popular|recent|new</code>, <code>?limit=</code>, <code>?offset=</code>.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/packages/:name</td><td class="api-auth">public</td><td>Full metadata: latest, versions, owners, downloads, install command, SHA-256.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/packages/:name/readme</td><td class="api-auth">public</td><td>README source as <code>text/plain</code> markdown.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-search">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/></svg> Search &amp; discovery</h2>
+  <p class="group-sub">Find packages, validate names, inspect publishers.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/search?q=</td><td class="api-auth">public</td><td>Full-text search over names and descriptions. Returns total + results.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/name-available?name=</td><td class="api-auth">public</td><td>Publishability check: availability plus reason when taken.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/users/:username</td><td class="api-auth">public</td><td>Public publisher profile: packages, count, total downloads.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-downloads">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="3" y2="15"/></svg> Downloads</h2>
+  <p class="group-sub">Raw artifact delivery. Every download is counted in registry stats.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/download/:name/:version</td><td class="api-auth">public*</td><td>Returns the <code>.mzpkg</code> binary (<code>application/gzip</code>). *Private packages require auth.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-accounts">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> Accounts &amp; tokens</h2>
+  <p class="group-sub">Registration, sessions, profile data, verification and API tokens.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:560px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/register</td><td class="api-auth">public</td><td>Create account <code>{username,email,password}</code>. 201 → token + verification info.</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/login</td><td class="api-auth">public</td><td>Username + password. Sets the HttpOnly session cookie, returns a token.</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/logout</td><td class="api-auth">session</td><td>Invalidate the current session.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/account</td><td class="api-auth locked">auth</td><td>Account, settings, packages, tokens. 401 = signed out.</td></tr>
+      <tr><td><span class="method method-patch">PATCH</span></td><td class="api-path">/v1/account</td><td class="api-auth locked">auth</td><td>Update email and/or password (requires <code>current_password</code>), or settings.</td></tr>
+      <tr><td><span class="method method-delete">DELETE</span></td><td class="api-path">/v1/account</td><td class="api-auth locked">auth</td><td>Permanently delete the account. Body <code>{password}</code>.</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/account/verify-email</td><td class="api-auth locked">auth</td><td>Confirm an email verification token.</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/account/verify-email/send</td><td class="api-auth locked">auth</td><td>(Re)send the verification email. May return the token in local mode.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/account/tokens</td><td class="api-auth locked">auth</td><td>List API tokens (prefix only — never the secret).</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/account/tokens</td><td class="api-auth locked">auth</td><td>Create a token. The full secret is returned exactly once.</td></tr>
+      <tr><td><span class="method method-delete">DELETE</span></td><td class="api-path">/v1/account/tokens/:id</td><td class="api-auth locked">auth</td><td>Revoke a token immediately.</td></tr>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/account/audit</td><td class="api-auth locked">auth</td><td>Security-relevant events for your account.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-publishing">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg> Publishing</h2>
+  <p class="group-sub">Artifact upload. Authenticated, scanned, signed and immutable.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/packages/:name/publish</td><td class="api-auth locked">auth</td><td>Raw <code>.mzpkg</code> bytes, <code>Content-Type: application/gzip</code>. Query: <code>?access=public|private&amp;tag=latest|stable|beta|alpha|nightly</code>. 201 → publish receipt with SHA-256.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-ownership">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg> Ownership</h2>
+  <p class="group-sub">Collaborative maintenance. Changes require an admin role on the package.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-get">GET</span></td><td class="api-path">/v1/packages/:name/owners</td><td class="api-auth">public</td><td>List owners with roles and added dates.</td></tr>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/packages/:name/owners/:username</td><td class="api-auth locked">auth</td><td>Grant ownership. Body <code>{role:"maintainer"|"admin"}</code>.</td></tr>
+      <tr><td><span class="method method-delete">DELETE</span></td><td class="api-path">/v1/packages/:name/owners/:username</td><td class="api-auth locked">auth</td><td>Revoke ownership.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section api-group" id="api-moderation" style="border-bottom:0">
+  <h2><svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg> Moderation</h2>
+  <p class="group-sub">Owner actions on already-published versions. All logged in the audit trail.</p>
+  <div class="mz-table-wrap"><table class="mz-table" style="min-width:520px">
+    <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><span class="method method-post">POST</span></td><td class="api-path">/v1/packages/:name/deprecate</td><td class="api-auth locked">auth</td><td>Mark a package deprecated with a message shown on the package page.</td></tr>
+      <tr><td><span class="method method-delete">DELETE</span></td><td class="api-path">/v1/packages/:name/versions/:version</td><td class="api-auth locked">auth</td><td>Yank a version: stops new resolution, checksums remain visible.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="mzpm-section" id="api-examples">
+  <div class="mzpm-section-head">
+    <h2>Worked examples</h2>
+    <a href="/mzpm/docs">Back to docs</a>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:20px 0 4px">Register an account</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · POST /v1/register</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS -X POST https://cbmozhi.netlify.app/mzpm/api/v1/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"ada","email":"ada@example.com","password":"hopper1845"}'</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 201 Created</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "ok": true,
+  "token": "mzp_4f1c…",            // store immediately — not recoverable
+  "username": "ada",
+  "email_verification": {
+    "sent": true,
+    "note": "Check your inbox; the token expires in 24h."
+  }
+}</code></pre>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:26px 0 4px">Sign in</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · POST /v1/login</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS -X POST https://cbmozhi.netlify.app/mzpm/api/v1/login \
+  -H 'Content-Type: application/json' \
+  -c cookies.txt \
+  -d '{"username":"ada","password":"hopper1845"}'</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 200 OK</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "ok": true,
+  "token": "mzp_9a02…",
+  "username": "ada",
+  "email": "ada@example.com",
+  "email_verified": true
+}
+// -c cookies.txt stores the HttpOnly session cookie for browser-style use</code></pre>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:26px 0 4px">Search packages</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · GET /v1/search</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS 'https://cbmozhi.netlify.app/mzpm/api/v1/search?q=json'</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 200 OK</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "query": "json",
+  "total": 1,
+  "results": [
+    {
+      "name": "json",
+      "description": "JSON parsing and serialization for Mozhi",
+      "version": "1.2.0",
+      "publisher": "ada",
+      "downloads": 12480,
+      "access": "public",
+      "published_at": "2026-01-14T09:31:00Z"
+    }
+  ]
+}</code></pre>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:26px 0 4px">Package metadata</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · GET /v1/packages/json</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS https://cbmozhi.netlify.app/mzpm/api/v1/packages/json</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 200 OK (abridged)</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "name": "json",
+  "description": "JSON parsing and serialization for Mozhi",
+  "license": "MIT",
+  "repository": "https://github.com/ada/json-mozhi",
+  "access": "public",
+  "deprecated": false,
+  "publisher": "ada",
+  "downloads": { "total": 12480, "last_30_days": 1023 },
+  "latest": {
+    "version": "1.2.0",
+    "tag": "latest",
+    "sha256": "9f2c41…",
+    "size": 14531,
+    "published_at": "2026-01-14T09:31:00Z",
+    "dependencies": [{ "name": "http", "req": ">=2.1.0" }],
+    "platforms": ["any"]
+  },
+  "versions": [ { "version": "1.2.0", "yanked": false, "…": "…" } ],
+  "owners": [ { "username": "ada", "role": "admin" } ],
+  "install": "mzpm install json"
+}</code></pre>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:26px 0 4px">Publish an artifact</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · POST /v1/packages/:name/publish</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS -X POST \
+  'https://cbmozhi.netlify.app/mzpm/api/v1/packages/json/publish?access=public&amp;tag=latest' \
+  -H 'Authorization: Bearer mzp_…' \
+  -H 'Content-Type: application/gzip' \
+  --data-binary @json-1.2.0.mzpkg</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 201 Created</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "name": "json",
+  "version": "1.2.0",
+  "tag": "latest",
+  "access": "public",
+  "sha256": "9f2c41…",
+  "size": 14531,
+  "url": "https://cbmozhi.netlify.app/mzpm/packages/json",
+  "published_at": "2026-01-14T09:31:00Z",
+  "files": ["mz.toml", "src/json.mz", "README.md"]
+}</code></pre>
+  </div>
+
+  <h3 style="font-family:var(--display);font-size:15px;letter-spacing:-.3px;margin:26px 0 4px">Download an artifact</h3>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · GET /v1/download/:name/:version</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS -o json-1.2.0.mzpkg \
+  https://cbmozhi.netlify.app/mzpm/api/v1/download/json/1.2.0
+
+sha256sum json-1.2.0.mzpkg   # must match the manifest value</code></pre>
+  </div>
+</section>
+
+<section class="mzpm-section" id="api-errors-table">
+  <div class="mzpm-section-head">
+    <h2>Error codes</h2>
+  </div>
+  <p style="font-size:13px;color:#3c4a39;max-width:680px;margin:0 0 14px">Every non-2xx response carries one of these codes in the <code>error</code> field alongside a human-readable <code>message</code>.</p>
+  <div class="mz-table-wrap">
+    <table class="mz-table" style="min-width:560px">
+      <thead><tr><th>Code</th><th>HTTP</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">invalid_username</td><td class="mono">422</td><td>Username fails the format rules (charset, length or reserved word).</td></tr>
+        <tr><td class="mono">username_taken</td><td class="mono">409</td><td>The username (or scope) is already registered.</td></tr>
+        <tr><td class="mono">email_taken</td><td class="mono">409</td><td>The email address is already in use.</td></tr>
+        <tr><td class="mono">invalid_credentials</td><td class="mono">401</td><td>Wrong username or password on login.</td></tr>
+        <tr><td class="mono">unauthorized</td><td class="mono">401</td><td>Missing/expired session or token.</td></tr>
+        <tr><td class="mono">forbidden</td><td class="mono">403</td><td>Authenticated, but not an owner/admin of the package.</td></tr>
+        <tr><td class="mono">version_exists</td><td class="mono">409</td><td><code>name@version</code> already published — versions are immutable.</td></tr>
+        <tr><td class="mono">checksum_mismatch</td><td class="mono">422</td><td>Artifact does not match its declared SHA-256.</td></tr>
+        <tr><td class="mono">unsafe_path</td><td class="mono">422</td><td>Archive entry escapes the extraction root (path traversal).</td></tr>
+        <tr><td class="mono">secret_scan</td><td class="mono">422</td><td>Upload looks like it contains credentials or private keys.</td></tr>
+        <tr><td class="mono">too_large</td><td class="mono">413</td><td>Artifact exceeds the size limit.</td></tr>
+        <tr><td class="mono">rate_limited</td><td class="mono">429</td><td>Too many requests — back off and retry (see limits below).</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="doc-note">
+    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+    <span><strong>Rate limits.</strong> Anonymous reads are capped per IP (search and downloads included); authenticated writes are capped per account. Responses include <code>429</code> with a <code>rate_limited</code> code — the CLI retries with backoff automatically. Keep CI publishes to one per pipeline run.</span>
+  </div>
+</section>
+
+<section class="mzpm-section" id="api-signing" style="border-bottom:0">
+  <div class="mzpm-section-head">
+    <h2>Signing &amp; the public key</h2>
+    <a href="/mzpm/docs#security">Security docs</a>
+  </div>
+  <p style="font-size:13px;color:#3c4a39;max-width:680px;margin:0 0 14px">Every published artifact is signed by the registry with an <strong>Ed25519</strong> key. The public key is fetched from <code>GET /v1/registry</code>; the CLI embeds it out of the box and verifies signatures on install, so a compromised mirror cannot serve altered artifacts.</p>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>request · GET /v1/registry</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy request"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>curl -sS https://cbmozhi.netlify.app/mzpm/api/v1/registry</code></pre>
+  </div>
+  <div class="code-fence" data-copy-scope>
+    <div class="code-fence-top"><span>response · 200 OK</span><button type="button" class="copy-button" data-copy-target="code" aria-label="Copy response"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+    <pre><code>{
+  "name": "mzpm Cloud",
+  "url": "https://cbmozhi.netlify.app/mzpm/api",
+  "signing": {
+    "algorithm": "Ed25519",
+    "public_key": "base64(ed25519 public key)",
+    "scheme": "artifact sha256 is signed; verify before extracting"
+  }
+}</code></pre>
+  </div>
+  <div class="doc-note">
+    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+    <span>Combined with per-artifact <strong>SHA-256</strong> checksums, this gives you two independent guarantees: the bytes you received are the bytes that were published (checksum) and the publisher really is this registry (signature).</span>
+  </div>
+</section>
