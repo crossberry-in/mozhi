@@ -853,7 +853,20 @@ export default async (req, ctx) => {
   try {
     return await service.handle(req, { ip });
   } catch (err) {
-    console.error(JSON.stringify({ event: "mzpm_api_error", message: String(err && err.message || err) }));
+    const status = err && err.status;
+    const code = String(err && err.code || "");
+    console.error(JSON.stringify({ event: "mzpm_api_error", status, code, message: String(err && err.message || err) }));
+    if (status === 503 || status === 502 || code.includes("request_failed") || code.includes("usage")) {
+      // Backend outage / quota exhaustion — machine-readable degradation.
+      return Response.json(
+        {
+          error: "backend_unavailable",
+          message:
+            "The registry backend is temporarily unavailable — try again in a moment.",
+        },
+        { status: 503, headers: { "cache-control": "no-store" } },
+      );
+    }
     return Response.json(
       { error: "internal", message: "Registry request failed." },
       { status: 500, headers: { "cache-control": "no-store" } },
