@@ -9,7 +9,11 @@
 import mzpmApi from "../../functions-src/mzpm-api.mjs";
 
 export const config = {
-  path: "/mzpm/api/*",
+  // Same shape as the proven-working distribution function: path array +
+  // preferStatic (no static files exist under /mzpm/api, so the function
+  // always runs).
+  path: ["/mzpm/api/*"],
+  preferStatic: true,
 };
 
 export default mzpmApi;
