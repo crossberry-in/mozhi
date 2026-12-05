@@ -17,17 +17,19 @@
   external_node_modules = ["nxmirror-db"]
 
 # ---- mzpm Cloud registry API (server-side only; NxDB stays private) --------
-# The mzpm-api function also declares config.path = "/mzpm/api/*" in-source
-# (NADR); these redirects point at the function NAME as belt-and-braces.
+# Mounted via redirects to the official /.netlify/functions form (the bare
+# "/mzpm-api" function-name target is silently ignored by the platform, and
+# the in-source NADR config broke function registration entirely — see
+# netlify/functions/mzpm-api.mjs comments for the full history).
 [[redirects]]
   from = "/mzpm/api"
-  to = "/mzpm-api"
+  to = "/.netlify/functions/mzpm-api"
   status = 200
   force = true
 
 [[redirects]]
   from = "/mzpm/api/*"
-  to = "/mzpm-api/:splat"
+  to = "/.netlify/functions/mzpm-api/:splat"
   status = 200
   force = true
 

@@ -2,22 +2,15 @@
 // Implementation lives in site/functions-src/mzpm-api.mjs (+ mzpm/* modules)
 // and is bundled by Netlify's esbuild (nxmirror-db stays an external module).
 //
-// Platform notes (both learned the hard way on this site):
-//  - `export *` does not forward a default export.
-//  - The handler must be a locally-defined function in this entry module:
-//    re-exporting an imported binding as `default` registers the function
-//    but breaks handler detection (requests fall through to the static 404).
-//    This mirrors netlify/functions/distribution.mjs.
-//  - The NADR extractor only reads config from the entry module itself.
-import mzpmApi from "../../functions-src/mzpm-api.mjs";
+// Platform notes (all learned empirically on this site, see deploy history):
+//  - `export *` does not forward a default export — re-export explicitly.
+//  - A `config` export DEFINED IN THE ENTRY makes the platform route the
+//    function through NADR — and that registration silently 404s for this
+//    function (even the direct /.netlify/functions URL stops working).
+//    A re-exported config is ignored by the NADR extractor, which keeps
+//    the legacy function URL alive; netlify.toml redirects (official
+//    /.netlify/functions form) then provide the /mzpm/api/* mounting.
+import mzpmApi, { config } from "../../functions-src/mzpm-api.mjs";
 
-export const config = {
-  // Same shape as the proven-working distribution function: path array +
-  // preferStatic (no static files exist under /mzpm/api, so the function
-  // always runs).
-  path: ["/mzpm/api/*"],
-  preferStatic: true,
-};
-
-export default async (request, context) =>
-  mzpmApi(request, context);
+export { config };
+export default mzpmApi;
