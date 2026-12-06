@@ -1,0 +1,412 @@
+name: Tarball release (all platforms)
+
+# CLOSED SOURCE - this repository publishes no tags and no releases of its own.
+# This workflow builds reproducible tar.gz packages for every platform the
+# project ships and publishes them as a tagged GitHub Release on the PUBLIC
+# mozhi-doc repository, which is the official distribution point used by
+# install.sh and by the documentation site.
+#
+# Every native package is built from a binary that was executed on its own
+# native runner. Cross-compiled artifacts are never described as natively
+# validated. Publishing is opt-in and never happens on a plain push.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag to create on the public docs repository'
+        required: true
+        default: 'v3.12.0'
+      component:
+        description: 'Which package set to build'
+        type: choice
+        required: true
+        default: native
+        options:
+          - native
+          - interpreter
+          - tui
+          - all
+      publish:
+        description: 'Write the tagged release (off = build and verify only)'
+        type: boolean
+        default: false
+
+env:
+  DOC_REPO: crossberry-in/mozhi-doc
+  RUNTIME_VERSION: '3.12.0'
+
+permissions:
+  contents: read
+
+jobs:
+  native-runtime:
+    name: Native runtime ${{ matrix.target }}
+    if: inputs.component == 'native' || inputs.component == 'all'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+      - name: Build the native runtime with the pinned locked toolchain
+        run: cargo build --offline --locked --release -p mozhi -p mozhi-engine
+      - name: Verify the exact product version and execute a real program
+        run: |
+          set -euo pipefail
+          target/release/mz --version | grep -Fx "Mozhi $RUNTIME_VERSION (experimental native)"
+          printf 'echo("Hello from Mozhi")\n' > smoke.mz
+          target/release/mz run smoke.mz | grep -Fx 'Hello from Mozhi'
+      - name: Record the runtime checksum
+        run: sha256sum target/release/mz | tee target/release/mz.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-${{ matrix.target }}
+          path: |
+            target/release/mz
+            target/release/mz.sha256
+          if-no-files-found: error
+
+  interpreter:
+    name: Interpreter ${{ matrix.target }}
+    if: inputs.component == 'interpreter' || inputs.component == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            zig_target: x86_64-linux-gnu
+            rust_target: x86_64-unknown-linux-gnu
+          - target: linux-arm64
+            zig_target: aarch64-linux-gnu
+            rust_target: aarch64-unknown-linux-gnu
+          - target: alpine-x86_64
+            zig_target: x86_64-linux-musl
+            rust_target: x86_64-unknown-linux-musl
+          - target: alpine-arm64
+            zig_target: aarch64-linux-musl
+            rust_target: aarch64-unknown-linux-musl
+          - target: macos-x86_64
+            zig_target: x86_64-macos
+          - target: macos-arm64
+            zig_target: aarch64-macos
+          - target: windows-x86_64
+            zig_target: x86_64-windows-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install internal compiler toolchain
+        if: matrix.rust_target != ''
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.85.0
+          targets: ${{ matrix.rust_target }}
+      - name: Build internal compiler library
+        if: matrix.rust_target != ''
+        run: |
+          mkdir -p interpreter/build
+          rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
+            --target '${{ matrix.rust_target }}' mozhi-fast/src/embedded.rs \
+            -o interpreter/build/libmozhi_compiler.a
+      - name: Install Zig
+        run: |
+          wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
+          cd /tmp && tar xf zig.tar.xz
+          echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
+      - name: Vendor SQLite amalgamation
+        if: matrix.target != 'windows-x86_64'
+        run: |
+          mkdir -p interpreter/vendor
+          curl -fsSL https://sqlite.org/2024/sqlite-amalgamation-3460100.zip -o /tmp/sqlite.zip
+          cd /tmp && unzip -o -q sqlite.zip
+          cp sqlite-amalgamation-3460100/sqlite3.c sqlite-amalgamation-3460100/sqlite3.h \
+             "$GITHUB_WORKSPACE/interpreter/vendor/"
+      - name: Compile the interpreter
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
+          mkdir -p interpreter/build
+          EXTRA_DEFS="-D_GNU_SOURCE"
+          NATIVE=0
+          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c)"
+          LINK_LIBS="-lm -lpthread"
+          if [ -n '${{ matrix.rust_target }}' ]; then
+            NATIVE=1
+          fi
+          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
+            EXTRA_DEFS="$EXTRA_DEFS -DMOZHI_NO_DB"
+            LINK_LIBS="-lm -lws2_32"
+            OUTPUT="mozhi-interpreter-${{ matrix.target }}.exe"
+          else
+            C_SOURCES="$C_SOURCES vendor/sqlite3.c"
+            OUTPUT="mozhi-interpreter-${{ matrix.target }}"
+          fi
+          C_SOURCES="${C_SOURCES//interpreter\//}"
+          make -C interpreter -j2 MOZHI_NATIVE="$NATIVE" MOZHI_NO_TLS=1 \
+            CC="zig cc -target ${{ matrix.zig_target }}" \
+            CXX="zig c++ -target ${{ matrix.zig_target }}" \
+            CFLAGS="-O2 $EXTRA_DEFS" CPPFLAGS="-Ivendor" \
+            C_SRCS="$C_SOURCES" LDLIBS="$LINK_LIBS" \
+            NATIVE_LDLIBS="-lunwind -ldl -lrt -lutil"
+          cp interpreter/build/mozhi "$OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: interpreter-${{ matrix.target }}
+          path: mozhi-interpreter-${{ matrix.target }}*
+          if-no-files-found: error
+
+  tui:
+    name: TUI ${{ matrix.goos }}-${{ matrix.goarch }}
+    if: inputs.component == 'tui' || inputs.component == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.22'
+      - name: Build the terminal UI
+        working-directory: cmd/mozhi-tui
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          set -euo pipefail
+          go build -ldflags="-s -w" -o mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/
+          if [ "$GOOS" = "windows" ]; then
+            mv mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }} mozhi-tui-${{ matrix.goos }}-${{ matrix.goarch }}.exe
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: cmd/mozhi-tui/mozhi-tui-*
+          if-no-files-found: error
+
+  package:
+    name: Build reproducible packages
+    needs: [native-runtime, interpreter, tui]
+    if: always() && (inputs.component == 'native' || inputs.component == 'interpreter' || inputs.component == 'tui' || inputs.component == 'all')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: runtime-*
+          path: target/artifacts/native
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: interpreter-*
+          path: target/artifacts/interpreter
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: tui-*
+          path: target/artifacts/tui
+      - name: Stage the native runtime payload archives
+        if: inputs.component == 'native' || inputs.component == 'all'
+        run: |
+          set -euo pipefail
+          mkdir -p target/native-input target/packages
+          for target in linux-x86_64 linux-aarch64; do
+            src="target/artifacts/native/runtime-$target/mz"
+            test -f "$src" || { echo "missing native runtime for $target"; exit 1; }
+            mkdir -p "target/native-input/$target"
+            cp "$src" "target/native-input/$target/mz"
+          done
+          python3 scripts/website_release.py --input target/native-input --output target/packages
+      - name: Stage the interpreter and terminal UI packages
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import gzip, io, os, pathlib, shutil, tarfile, zipfile
+
+          ROOT = pathlib.Path("target")
+          OUT = ROOT / "packages"
+          STAGE = ROOT / "staging"
+          OUT.mkdir(parents=True, exist_ok=True)
+          if STAGE.exists():
+              shutil.rmtree(STAGE)
+
+          def add_tar(root, archive):
+              raw = io.BytesIO()
+              with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
+                  with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+                      for base, _dirs, files in os.walk(root):
+                          for name in sorted(files):
+                              path = pathlib.Path(base) / name
+                              rel = os.path.relpath(path, STAGE)
+                              data = path.read_bytes()
+                              info = tarfile.TarInfo(rel)
+                              info.size = len(data)
+                              info.mode = 0o755 if "/bin/" in rel else 0o644
+                              info.mtime = 0
+                              tar.addfile(info, io.BytesIO(data))
+              (OUT / archive).write_bytes(raw.getvalue())
+
+          def add_zip(root, archive):
+              with zipfile.ZipFile(OUT / archive, "w", zipfile.ZIP_DEFLATED) as z:
+                  for base, _dirs, files in os.walk(root):
+                      for name in sorted(files):
+                          path = pathlib.Path(base) / name
+                          rel = os.path.relpath(path, STAGE)
+                          info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+                          info.external_attr = (0o755 if "/bin/" in rel else 0o644) << 16
+                          z.writestr(info, path.read_bytes())
+
+          def stage(component, target, source):
+              root = STAGE / ("mozhi-" + component) / target
+              (root / "bin").mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, root / "bin" / pathlib.Path(source).name)
+              os.chmod(root / "bin" / pathlib.Path(source).name, 0o755)
+              (root / "README.md").write_text(
+                  "# Mozhi " + component + " - " + target + "\n\n"
+                  "Closed-source prebuilt binary.\n"
+                  "Run the binary in bin/ after making it executable.\n")
+              if "windows" in target:
+                  add_zip(root, "mozhi-" + component + "-" + target + ".zip")
+              else:
+                  add_tar(root, "mozhi-" + component + "-" + target + ".tar.gz")
+
+          for source in sorted((ROOT / "artifacts" / "interpreter").rglob("*")):
+              if not source.is_file():
+                  continue
+              name = source.name
+              if not name.startswith("mozhi-interpreter-"):
+                  continue
+              target = name[len("mozhi-interpreter-"):]
+              if target.endswith(".exe"):
+                  target = target[:-4]
+              stage("interpreter", target, source)
+
+          for source in sorted((ROOT / "artifacts" / "tui").rglob("*")):
+              if not source.is_file():
+                  continue
+              name = source.name
+              if not name.startswith("mozhi-tui-"):
+                  continue
+              target = name[len("mozhi-tui-"):]
+              if target.endswith(".exe"):
+                  target = target[:-4]
+              stage("tui", target, source)
+
+          for archive in sorted(OUT.iterdir()):
+              print("staged", archive.name, archive.stat().st_size)
+          PY
+      - name: Write the release checksums
+        run: |
+          set -euo pipefail
+          cd target/packages
+          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -printf '%f\n' \
+            | sort | xargs -r sha256sum > SHA256SUMS
+          cat SHA256SUMS
+      - name: Verify every package and its recorded checksum
+        run: |
+          set -euo pipefail
+          cd target/packages
+          sha256sum -c SHA256SUMS
+          for archive in *.tar.gz; do
+            tar -tzf "$archive" > /dev/null
+          done
+          for archive in *.zip; do
+            unzip -tq "$archive"
+          done
+          if [ -f website-release.json ]; then
+            python3 - <<'PY'
+          import hashlib, json, pathlib
+          release = json.loads(pathlib.Path("website-release.json").read_text())
+          for target, item in release["targets"].items():
+              archive = pathlib.Path(item["url"].rsplit("/", 1)[-1])
+              assert archive.exists(), target
+              assert hashlib.sha256(archive.read_bytes()).hexdigest() == item["sha256"], target
+              assert archive.stat().st_size == item["size"], target
+          print("native payload pins verified")
+          PY
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-packages
+          path: target/packages/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the tagged release
+    needs: package
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-packages
+          path: release-assets
+      - name: Require the cross-repository publish token
+        env:
+          TOKEN: ${{ secrets.DOC_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOKEN" ]; then
+            echo "::error::DOC_REPO_TOKEN is not configured on this repository."
+            echo "Add a token that can write releases to $DOC_REPO, then re-run."
+            exit 1
+          fi
+      - name: Create the tagged release on the public docs repository
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.DOC_REPO }}
+          tag_name: ${{ inputs.version }}
+          name: "Mozhi ${{ inputs.version }}"
+          token: ${{ secrets.DOC_REPO_TOKEN }}
+          body: |
+            # Mozhi ${{ inputs.version }}
+
+            Reproducible platform packages built from the closed-source repository.
+
+            ## Native runtime (3.12.0)
+
+            The native runtime archives use the Mozhi schema 1 payload layout:
+            mozhi/manifest.json, mozhi/common/, mozhi/&lt;target&gt;/bin/mz.
+            Each runtime was executed on its own native runner before packaging.
+
+            ## Interpreter and terminal UI
+
+            The interpreter and terminal UI archives cover the cross-compiled
+            platforms. Windows assets ship as .zip, everything else as .tar.gz.
+
+            ## Install
+
+            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | sh
+
+            Verify any downloaded archive against the published SHA256SUMS.
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: true
