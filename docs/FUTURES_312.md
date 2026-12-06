@@ -1,5 +1,10 @@
 # Mozhi 3.12 Futures
 
+> **Cycle note (2026-12-06).** This document describes the 3.12 planning horizon.
+> The active futures cycle is now [`docs/FUTURES_313.md`](FUTURES_313.md); the
+> graphics engine plan of record lives in [`docs/GRAPHICS_SPEC.md`](GRAPHICS_SPEC.md).
+> Items marked PROPOSED here carry over into the 3.13 cycle document.
+
 Status: documentation only. Nothing in this file is implemented in the
 published 3.12.0 native runtime. This document is the repository-side mirror
 of the website futures page (`site/app/futures/page.tsx`).

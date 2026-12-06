@@ -4,6 +4,42 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.13.0] — 2026-12-06 — Public distribution release
+
+### Distribution
+
+- The installable `mozhi` interpreter is now published to the **public**
+  [crossberry-in/mozhi-doc](https://github.com/crossberry-in/mozhi-doc) releases by CI
+  (`.github/workflows/release.yml`): 7 interpreter targets (Linux/Alpine/macOS/Windows
+  via Zig cross-compilation, with the embedded native compiler linked for the
+  Linux/Alpine targets) and 5 Go TUI targets, plus `checksums-sha256.txt`.
+  The publishing job uses a PAT stored as the environment secret `MOZHI_DOCS_TOKEN`
+  (environment `release` on the private repository); the default `GITHUB_TOKEN` cannot
+  write to another repository.
+- One-line, auto-detecting installer added at the root of `crossberry-in/mozhi-doc`:
+  detects OS/libc/CPU, resolves the latest release via HTTP redirects (no GitHub API
+  quota), verifies SHA-256, installs `mozhi` into `~/.local/bin` (or `--system` /
+  `MOZHI_INSTALL_DIR`), and smoke-tests `mozhi --version`.
+
+### Changed
+
+- Interpreter version unified at **3.13.0**: `MOZHI_VERSION` in
+  `interpreter/include/mz_version.h` is the single source of truth for the CLI banner;
+  npm `@crossberryweb/mozhi` package version aligned to 3.13.0.
+- The experimental native `mz` compiler intentionally remains **3.12.0 (experimental
+  native)**: its banner is pinned by `universal-312.yml` and `website-binaries.yml`,
+  and the Go `mz-installer` registry pins the 3.12.0 website tarballs
+  (`installer/website_registry.go:20`). No language changes in this release.
+
+### Documentation
+
+- Adopted `docs/GRAPHICS_SPEC.md` — the complete capability audit, syntax
+  compatibility report, runtime architecture and phased roadmap for the Graphics
+  Engine future (Parts A–K, source-cited against `main` @ `cef00c8`).
+- Added `docs/FUTURES_313.md` (3.13 cycle futures: distribution model + graphics
+  engine milestones targeting 3.14.0 onward); `docs/FUTURES_312.md` now points to
+  the active cycle.
+
 ## [3.11.0] — 2026-12-05 — Universal language import: python frontend v0.1
 
 ### Universal import grammar (IMPORT003/004, MZFR001)

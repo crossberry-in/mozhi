@@ -12,7 +12,7 @@ on:
       version:
         description: 'Version tag matching npm/package.json for npm releases'
         required: true
-        default: 'v3.10.0'
+        default: 'v3.13.0'
       component:
         description: 'Choose release component or non-publishing nxc package verification'
         type: choice
@@ -232,16 +232,30 @@ jobs:
 
   # ============================================================
   # Job 3: Push all binaries to PUBLIC mozhi-doc repo
+  # The default GITHUB_TOKEN is scoped to THIS private repo and
+  # cannot create releases on another repository, so this job
+  # runs in the 'release' environment and uses MOZHI_DOCS_TOKEN
+  # (a PAT with repo scope on crossberry-in) instead.
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
     if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish' }}
     needs: [build-interpreter, build-tui]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check cross-repo publish credential
+        run: |
+          if [ -z "${MOZHI_DOCS_TOKEN:-}" ]; then
+            echo '::error::MOZHI_DOCS_TOKEN is not set in the release environment. Add it under Settings -> Environments -> release -> Environment secrets.'
+            exit 1
+          fi
+        env:
+          MOZHI_DOCS_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -264,32 +278,38 @@ jobs:
           repository: ${{ env.DOC_REPO }}
           tag_name: ${{ inputs.version }}
           name: "Mozhi ${{ inputs.version }}"
+          token: ${{ secrets.MOZHI_DOCS_TOKEN }}
           body: |
             # Mozhi ${{ inputs.version }} — Pre-built Binaries
 
             Closed-source build. Source code is private.
             Binaries are published here for `install.sh` to download.
 
-            ## Install
+            ## Install (auto-detect)
 
             ```bash
             curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
             ```
 
-            ## What's New in v2.4.0
+            The installer detects OS, libc and CPU architecture, verifies the
+            SHA-256 checksum, installs `mozhi` into `~/.local/bin`, and runs a
+            smoke test. Pin a version with `--version ${{ inputs.version }}`.
 
-            - `read_file(path)`, `write_file(path, content)`, `file_exists(path)`, `list_dir(path)`
-            - `run(cmd)` / `shell(cmd)` — execute shell commands
-            - `run_mz(file)` — run Mozhi files
-            - `run_c(file)` — compile & run C files
-            - `run_cpp(file)` — compile & run C++ files
-            - `run_py(file)` — run Python files
-            - `run_sh(file)` — run shell scripts
-            - HTTP: `http_serve_file()`, `http_serve_static()`, `http_run_mz/c/py/sh()`
+            ## What is in ${{ inputs.version }}
+
+            - One `mozhi` CLI (interpreter with the embedded native compiler for
+              Linux/Alpine targets), version banner unified at 3.13.0.
+            - Universal language import: `import python "module.py" as alias`
+              and the `mozhi import <file> --to mz` command (3.11.0 language
+              work — see CHANGELOG for the honest boundary list).
+            - Public distribution pipeline: every future release is cut from the
+              private repository by CI and published here automatically.
+            - Futures plan: docs/FUTURES_313.md and docs/GRAPHICS_SPEC.md in the
+              private repository (graphics engine roadmap targeting 3.14.0+).
 
             ## Binaries
 
-            ### Interpreter (C, cross-compiled with Zig)
+            ### Interpreter (C++, cross-compiled with Zig; native compiler linked on Linux/Alpine)
             - `mozhi-interpreter-linux-x86_64`
             - `mozhi-interpreter-linux-arm64`
             - `mozhi-interpreter-alpine-x86_64` (static musl)
@@ -304,10 +324,13 @@ jobs:
             - `mozhi-tui-darwin-amd64`
             - `mozhi-tui-darwin-arm64`
             - `mozhi-tui-windows-amd64.exe`
+
+            ### Verification
+            - `checksums-sha256.txt` — SHA-256 of every asset above
           files: |
             release-assets/*
           draft: false
           prerelease: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
+          GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
+        continue-on-error: false
