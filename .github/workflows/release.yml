@@ -153,7 +153,9 @@ jobs:
           # any other translation unit.
           EXTRA_DEFS="-D_GNU_SOURCE"
           NATIVE=0
-          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c)"
+          # sha vendor C + the universal-import frontend (py_frontend.c provides
+          # the mz_frontend_* symbols the interpreter links against).
+          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c) interpreter/src/py_frontend.c"
           LINK_LIBS="-lm -lpthread"
           if [ -n '${{ matrix.rust_target }}' ]; then
             NATIVE=1
