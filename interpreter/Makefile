@@ -62,7 +62,7 @@ override CPPFLAGS += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
 all: $(BIN)
 
 $(BIN): $(OBJS) $(NATIVE_DEPS)
-	$(CXX) $(CXXFLAGS) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(NATIVE_LDLIBS)
+	$(CXX) $(CXXFLAGS) $(CFLAGS) -o $@ $(OBJS) $(NATIVE_DEPS) $(LDLIBS) $(if $(NATIVE_DEPS),$(NATIVE_LDLIBS),)
 
 $(NATIVE_LIB): $(wildcard ../mozhi-fast/src/*.rs) $(wildcard ../mozhi-fast/src/native_build/*.rs)
 	@mkdir -p $(dir $@)
