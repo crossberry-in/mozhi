@@ -85,3 +85,28 @@ curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
 The rules from `docs/FUTURES_312.md` §1 carry over unchanged: a future enters user
 documentation only when a published CLI runs its syntax. 3.13.0 advertises **no new
 language constructs** — its user-visible change is *who can install Mozhi and how*.
+
+## 5. Universal Error Intelligence Engine (3.14.0 cycle)
+
+Shipped in-tree during this cycle (see `docs/ERROR_ENGINE.md`): one
+central diagnostics engine now carries the unified code registry
+(`SRC001`/`SRC002`/`TYP001`/`IMP001`/`BLD001`/`RT001`/`RT002`/
+`MEM001`/`ABI001`/`IO001`/`USG001`), per-code knowledge base, Error
+IDs, the smart formatter, the JSONL error history, the local analyzer
+and the safe auto-fix framework (`mz fix` previews only; `--apply`
+required to write). New CLI commands: `errors`, `explain`, `check`,
+`doctor`, `fix`. Execution fuel (`RT002`) is off by default
+(`--fuel N` / `MOZHI_FUEL`). Registry docs pages are mirrored on
+mozhi-doc (`/errors/<CODE>`). Status:
+
+| Future | Status | First release (target) |
+| --- | --- | --- |
+| Unified registry + knowledge base + Error IDs | DONE (in-tree) | 3.14.0 |
+| Smart formatter + JSON `errorId`/`unifiedCode` | DONE (in-tree) | 3.14.0 |
+| Error history (`mz errors …`) | DONE (in-tree) | 3.14.0 |
+| `mz explain` / `mz check` / `mz doctor` | DONE (in-tree) | 3.14.0 |
+| Safe auto-fix framework (`mz fix`) | DONE (in-tree) | 3.14.0 |
+| Fuel limits (RT002) | DONE (in-tree) | 3.14.0 |
+| Pixel-art error UI artwork | DONE (docs/assets/error-ui) | 3.14.0 |
+| mozhi-doc per-code pages | DONE (site routes) | next site build |
+| LSP surfacing of unified codes | PLANNED | 3.15.0 |

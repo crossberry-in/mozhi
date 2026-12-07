@@ -27,6 +27,20 @@
  * code, never change an existing title's meaning (docs link to it).
  * ================================================================ */
 static const MZCodeInfo MZ_CODE_REGISTRY[] = {
+    /* --- unified code families (Error Intelligence Engine, 3.14.0) ----
+     * One stable code per error family. Extensible: new codes are
+     * appended, existing codes are never renamed or renumbered.       */
+    { "SRC001",     MZ_SEV_ERROR,   MZ_CAT_PARSER,  "syntax error"                           },
+    { "SRC002",     MZ_SEV_ERROR,   MZ_CAT_LEXER,   "unknown token"                          },
+    { "TYP001",     MZ_SEV_ERROR,   MZ_CAT_TYPE,    "type mismatch"                          },
+    { "IMP001",     MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "import error"                           },
+    { "BLD001",     MZ_SEV_ERROR,   MZ_CAT_COMPILER,"build error"                            },
+    { "RT001",      MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "runtime error"                          },
+    { "RT002",      MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "execution fuel exhausted"               },
+    { "MEM001",     MZ_SEV_ERROR,   MZ_CAT_RUNTIME, "memory error"                           },
+    { "ABI001",     MZ_SEV_ERROR,   MZ_CAT_COMPILER,"ABI compatibility error"                },
+    { "IO001",      MZ_SEV_ERROR,   MZ_CAT_CLI,     "file I/O error"                         },
+    { "USG001",     MZ_SEV_ERROR,   MZ_CAT_CLI,     "command usage error"                    },
     /* --- lexer ------------------------------------------------------- */
     { "LEX001",     MZ_SEV_ERROR,   MZ_CAT_LEXER,   "illegal character in source"            },
     { "LEX002",     MZ_SEV_ERROR,   MZ_CAT_LEXER,   "unterminated string literal"            },
@@ -54,6 +68,10 @@ static const MZCodeInfo MZ_CODE_REGISTRY[] = {
     { "IMPORT001",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "module not found"                       },
     { "IMPORT002",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "invalid import syntax"                  },
     { "IMPORT003",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "imported module contains errors"        },
+    { "IMPORT004",  MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "unsafe import path"                     },
+    /* --- language frontends (universal import) ------------------------ */
+    { "MZFR001",    MZ_SEV_ERROR,   MZ_CAT_IMPORT,  "language frontend not implemented"      },
+    { "PYFR003",    MZ_SEV_ERROR,   MZ_CAT_PARSER,  "python frontend conversion error"       },
     /* --- standard library --------------------------------------------- */
     { "STDLIB001",  MZ_SEV_ERROR,   MZ_CAT_STDLIB,  "invalid argument to built-in function"  },
     /* --- CLI ----------------------------------------------------------- */
@@ -106,6 +124,8 @@ const char* mz_severity_name(MZSeverity sev) {
         case MZ_SEV_WARNING: return "warning";
         case MZ_SEV_INFO:    return "info";
         case MZ_SEV_HINT:    return "hint";
+        case MZ_SEV_DEBUG:   return "debug";
+        case MZ_SEV_TRACE:   return "trace";
     }
     return "error";
 }
@@ -394,6 +414,7 @@ void mz_diag_classify_message(MZDiagnostics* d, const char* msg) {
         { "Index out of bounds",     "RUNTIME003" },
         { "String index out of bounds", "RUNTIME003" },
         { "Stack overflow",          "RUNTIME006" },
+        { "Execution fuel exhausted", "RT002"     },
         { "Cannot import",           "IMPORT001"  },
         { "Unknown builtin function","NAME002"    },
         { "Invalid assignment target", "PARSE003" },

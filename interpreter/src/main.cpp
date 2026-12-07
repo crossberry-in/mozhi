@@ -30,12 +30,16 @@
 #include <math.h>
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
+#include "mz_errors.h"
+#include "mz_history.h"
+#include "mz_fix.h"
 #include "mz_pkg.h"
 #include "py_frontend.h"
 #include "mz_version.h"
 #include "mz_modules.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
@@ -65,6 +69,28 @@ static struct {
     int flag_ai;
 } g_diag_opts = { 0, -1, 0, 0, 0 };
 
+/* Error Intelligence Engine state:
+ *   g_fuel          execution fuel limit (RT002); -2 = unset (resolved
+ *                   from MOZHI_FUEL in main, else unlimited)
+ *   g_current_cmd   the running subcommand, used for history records   */
+static long long g_fuel = -2;
+static const char* g_current_cmd = "run";
+
+static long long fuel_resolve(void) {
+    if (g_fuel != -2) return g_fuel;
+    const char* env = getenv("MOZHI_FUEL");
+    if (env && env[0]) {
+        long long v = atoll(env);
+        return v > 0 ? v : -1;
+    }
+    return -1;
+}
+
+/* Error Intelligence helpers (defined with the engine commands below);
+ * used by cmd_lint / cmd_build which appear earlier in this file. */
+static int build_fail(const char* code, const char* fmt, ...);
+static void record_to_history(MZDiagnostics* d, const char* cmd);
+
 /* Returns the new argv offset after consuming global flags, or -1 on
  * unknown flag. */
 static int parse_global_flags(int argc, char** argv) {
@@ -77,6 +103,11 @@ static int parse_global_flags(int argc, char** argv) {
             g_diag_opts.verbose = 1;
         else if (strcmp(argv[i], "--no-ai") == 0) g_diag_opts.flag_no_ai = 1;
         else if (strcmp(argv[i], "--ai") == 0) g_diag_opts.flag_ai = 1;
+        else if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) {
+            long long v = atoll(argv[i + 1]);
+            g_fuel = v > 0 ? v : -1;
+            i++; /* consume the value */
+        }
         else break;
         i++;
     }
@@ -98,16 +129,22 @@ static int diag_report(MZDiagnostics* d, Object* result, const char* source) {
     if (result && result->type == OBJ_ERROR && result->as.error.message) {
         /* "Parse errors" is the generic wrapper the run loop returns when
          * the parser already produced detailed diagnostics — don't let the
-         * classifier add a duplicate entry for it. */
-        if (strcmp(result->as.error.message, "Parse errors") != 0) {
+         * classifier add a duplicate entry for it. Same for the fuel
+         * wrapper: RT002 is already recorded with the exact limit. */
+        if (strcmp(result->as.error.message, "Parse errors") != 0 &&
+            strcmp(result->as.error.message, "Execution fuel exhausted") != 0) {
             mz_diag_classify_message(d, result->as.error.message);
         }
     }
     mz_diag_finalize(d);
+    mz_errors_assign_ids(d);
     mz_diag_render(d, stderr);
 
     int has_errors = mz_diag_error_count(d) > 0;
     if (has_errors) {
+        /* Error Intelligence Engine: record the batch in the history
+         * store (best effort, disabled with MOZHI_NO_ERROR_HISTORY=1). */
+        mz_history_append(d, g_current_cmd, 1);
         MZAiConfig ai;
         mz_ai_config_init(&ai, g_diag_opts.flag_no_ai, g_diag_opts.flag_ai);
         int interactive = isatty(fileno(stderr));
@@ -195,6 +232,8 @@ static int run_file(const char* path, int quiet_result) {
     diag_setup(&d, source, path);
     Interpreter* interp = interpreter_new();
     interpreter_set_diagnostics(interp, &d);
+    interpreter_set_fuel(interp, fuel_resolve());
+    g_current_cmd = "run";
 
     /* Relative imports ("../src/mod.mz", "src/x.mz") resolve against the
      * script's directory, so scripts behave the same from any CWD. The
@@ -271,7 +310,9 @@ static void repl(void) {
                 /* re-run would double-execute; classify the message instead */
                 mz_diag_classify_message(&d, result->as.error.message);
                 mz_diag_finalize(&d);
+                mz_errors_assign_ids(&d);
                 mz_diag_render(&d, stderr);
+                mz_history_append(&d, "repl", 1);
                 mz_diag_free(&d);
             } else {
                 printf("%s\n", s);
@@ -751,7 +792,9 @@ static int cmd_lint(int argc, char** argv) {
         (void)prog;
         if (mz_diag_error_count(&d) > 0) {
             mz_diag_finalize(&d);
+            mz_errors_assign_ids(&d);
             mz_diag_render(&d, stderr);
+            record_to_history(&d, "lint");
             problems += mz_diag_error_count(&d);
         } else {
             lint_tokens(files[i], src, &warnings);
@@ -908,14 +951,12 @@ static int cmd_build(int argc, char** argv) {
     }
     const char* entry = cfg.project_entry[0] ? cfg.project_entry : "main.mz";
     if (!path_exists(entry)) {
-        fprintf(stderr, "mozhi build: entry '%s' not found (set [project] entry in mozhi.toml)\n", entry);
-        return 1;
+        return build_fail("BLD001", "entry '%s' not found (set [project] entry in mozhi.toml)", entry);
     }
 
     char outpath[PATH_MAX];
     if (!build_output_path(&cfg, outpath, sizeof(outpath)) || !prepare_build_output(outpath, entry)) {
-        fprintf(stderr, "mozhi build: unsafe/unwritable output path (must stay inside project and not overwrite entry)\n");
-        return 1;
+        return build_fail("BLD001", "unsafe/unwritable output path (must stay inside project and not overwrite entry)");
     }
     if (strcmp(cfg.build_mode, "native") == 0) return native_build(&cfg, entry, outpath);
 
@@ -949,15 +990,15 @@ static int cmd_build(int argc, char** argv) {
         }
     }
 
-    if (unresolved > 0) return 1;
+    if (unresolved > 0)
+        return build_fail("IMP001", "%d unresolved import(s) found during bundling", unresolved);
 
     /* emit bundle: dependencies in topo-ish order (excluding entry), then entry */
     const char* appname = cfg.project_name[0] ? cfg.project_name : "app";
 
     FILE* out = fopen(outpath, "wb");
     if (!out) {
-        fprintf(stderr, "mozhi build: cannot write %s\n", outpath);
-        return 1;
+        return build_fail("IO001", "cannot write %s", outpath);
     }
     fprintf(out, "# bundled by mozhi build — %s v%s\n", appname,
             cfg.project_version[0] ? cfg.project_version : "0.0.0");
@@ -1289,6 +1330,661 @@ static int cmd_import(int argc, char** argv) {
     return 0;
 }
 
+/* ================= Error Intelligence Engine commands =================
+ *   mozhi errors [--last|--history|--json|--clear] [--code C]
+ *   mozhi explain <CODE>
+ *   mozhi check <file...>
+ *   mozhi doctor
+ *   mozhi fix <file> [--preview|--apply] [--json]
+ * See docs/ERROR_ENGINE.md. */
+
+/* Build failure with a registered code + history record. */
+static int build_fail(const char* code, const char* fmt, ...) {
+    char msg[768];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    MZDiagnostics d;
+    diag_setup(&d, NULL, "<build>");
+    mz_diag_emit_code(&d, code, 0, 0, 0, 0, "%s", msg);
+    const MzErrorInfo* kb = mz_errors_lookup(code);
+    if (kb && kb->suggestion && kb->suggestion[0])
+        mz_diag_set_help(&d, "%s", kb->suggestion);
+    mz_diag_finalize(&d);
+    mz_errors_assign_ids(&d);
+    mz_diag_render(&d, stderr);
+    mz_history_append(&d, "build", 1);
+    mz_diag_free(&d);
+    return 1;
+}
+
+static void record_to_history(MZDiagnostics* d, const char* cmd) {
+    if (mz_diag_error_count(d) > 0) mz_history_append(d, cmd, 1);
+}
+
+/* record -> smart-format synthetic diagnostic (history views) */
+static void record_to_diag(const MzHistoryRecord* r, MZDiagnostic* it) {
+    memset(it, 0, sizeof(*it));
+    snprintf(it->code, sizeof(it->code), "%s", r->code);
+    it->severity = MZ_SEV_ERROR;
+    if (strcmp(r->severity, "warning") == 0) it->severity = MZ_SEV_WARNING;
+    else if (strcmp(r->severity, "info") == 0) it->severity = MZ_SEV_INFO;
+    else if (strcmp(r->severity, "hint") == 0) it->severity = MZ_SEV_HINT;
+    else if (strcmp(r->severity, "debug") == 0) it->severity = MZ_SEV_DEBUG;
+    else if (strcmp(r->severity, "trace") == 0) it->severity = MZ_SEV_TRACE;
+    snprintf(it->title, sizeof(it->title), "%s", r->message);
+    snprintf(it->reason, sizeof(it->reason), "%s", r->reason);
+    snprintf(it->help, sizeof(it->help), "%s", r->help);
+    snprintf(it->file, sizeof(it->file), "%s", r->file);
+    it->line = r->line; it->column = r->column;
+    it->end_line = r->line; it->end_column = r->column;
+    snprintf(it->error_id, sizeof(it->error_id), "%s", r->id);
+}
+
+static int cmd_errors(int argc, char** argv) {
+    g_current_cmd = "errors";
+    int last = 0, history = 0, clear = 0;
+    const char* code_filter = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--last") == 0) last = 1;
+        else if (strcmp(argv[i], "--history") == 0) history = 1;
+        else if (strcmp(argv[i], "--clear") == 0) clear = 1;
+        else if (strcmp(argv[i], "--code") == 0 && i + 1 < argc)
+            code_filter = argv[++i];
+        else if (strcmp(argv[i], "--json") == 0) g_diag_opts.json_mode = 1;
+        else if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0)
+            g_diag_opts.verbose = 1;
+        else {
+            MZDiagnostics d;
+            diag_setup(&d, NULL, "<cli>");
+            mz_diag_emit_code(&d, "USG001", 0, 0, 0, 0,
+                              "unknown option '%s' for 'mozhi errors'", argv[i]);
+            mz_diag_set_help(&d, "usage: mozhi errors [--last|--history|--json|--clear] [--code CODE]");
+            mz_diag_finalize(&d);
+            mz_errors_assign_ids(&d);
+            mz_diag_render(&d, stderr);
+            mz_diag_free(&d);
+            return 1;
+        }
+    }
+
+    if (clear) {
+        int rc = mz_history_clear();
+        if (g_diag_opts.json_mode) {
+            printf("{\"cleared\": %s}\n", rc == 0 ? "true" : "false");
+        } else {
+            printf(rc == 0 ? "error history cleared\n"
+                           : "error history could not be cleared\n");
+        }
+        return rc == 0 ? 0 : 1;
+    }
+
+    if (!mz_history_enabled()) {
+        if (g_diag_opts.json_mode)
+            printf("{\"schema\": \"mozhi.error-history.v1\", \"records\": []}\n");
+        else
+            printf("error history is disabled (MOZHI_NO_ERROR_HISTORY or MOZHI_ERROR_LOG=off)\n");
+        return 0;
+    }
+
+    MzHistoryRecord* recs = NULL;
+    int n = mz_history_load_all(&recs);
+    int color = -1;
+    {
+        /* resolve color like the central engine does */
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        color = tmp.color;
+        mz_diag_free(&tmp);
+    }
+
+    if (g_diag_opts.json_mode) {
+        /* JSON export (array, newest last) */
+        printf("[\n");
+        int first = 1;
+        for (int i = 0; i < n; i++) {
+            MzHistoryRecord* r = &recs[i];
+            if (code_filter && strcmp(r->code, code_filter) != 0 &&
+                strcmp(r->unified, code_filter) != 0) continue;
+            if (!first) printf(",\n");
+            first = 0;
+            char* msg = mz_history_json_escape(r->message);
+            char* rea = mz_history_json_escape(r->reason);
+            char* hlp = mz_history_json_escape(r->help);
+            char* fil = mz_history_json_escape(r->file);
+            printf("  {\"errorId\": \"%s\", \"ts\": \"%s\", \"cmd\": \"%s\", "
+                   "\"code\": \"%s\", \"unifiedCode\": \"%s\", "
+                   "\"severity\": \"%s\", \"file\": \"%s\", "
+                   "\"line\": %d, \"column\": %d, "
+                   "\"message\": \"%s\", \"reason\": \"%s\", "
+                   "\"help\": \"%s\", \"exitCode\": %d}",
+                   r->id, r->ts, r->cmd, r->code, r->unified, r->severity,
+                   fil, r->line, r->column, msg, rea, hlp, r->exit_code);
+            free(msg); free(rea); free(hlp); free(fil);
+        }
+        printf("\n]\n");
+        mz_history_record_free(recs);
+        return 0;
+    }
+
+    /* text views */
+    if (n == 0) {
+        printf("no recorded errors\n");
+        mz_history_record_free(recs);
+        return 0;
+    }
+
+    if (history) {
+        printf("%-9s %-20s %-7s %-11s %s\n", "ID", "when (UTC)", "cmd", "code", "where: message");
+        for (int i = 0; i < n; i++) {
+            MzHistoryRecord* r = &recs[i];
+            if (code_filter && strcmp(r->code, code_filter) != 0 &&
+                strcmp(r->unified, code_filter) != 0) continue;
+            char when[21];
+            snprintf(when, sizeof(when), "%s", r->ts);
+            printf("%-9s %-20s %-7s %s%s%s %s:%d:%d: %.60s\n",
+                   r->id, when, r->cmd, r->code,
+                   r->unified[0] ? "/" : "", r->unified[0] ? r->unified : "",
+                   r->file, r->line, r->column, r->message);
+        }
+        mz_history_record_free(recs);
+        return 0;
+    }
+
+    /* default and --last: most recent record, smart format */
+    int idx = n - 1;
+    if (code_filter) {
+        idx = -1;
+        for (int i = n - 1; i >= 0; i--) {
+            if (strcmp(recs[i].code, code_filter) == 0 ||
+                strcmp(recs[i].unified, code_filter) == 0) { idx = i; break; }
+        }
+        if (idx < 0) {
+            printf("no recorded error matches code %s\n", code_filter);
+            mz_history_record_free(recs);
+            return 0;
+        }
+    }
+    if (!last) {
+        /* small store summary header */
+        int total = n;
+        printf("error history: %d record(s)%s%s\n", total,
+               code_filter ? " matching " : "", code_filter ? code_filter : "");
+        if (color) printf("\x1b[2m(store: %s; 'mozhi errors --history' lists all)\x1b[0m\n",
+                          mz_history_enabled() ? "on" : "off");
+        printf("\n");
+    }
+    MZDiagnostic it;
+    record_to_diag(&recs[idx], &it);
+    mz_errors_render_smart(stdout, NULL, &it, color);
+    mz_history_record_free(recs);
+    return 0;
+}
+
+static int cmd_explain(int argc, char** argv) {
+    g_current_cmd = "explain";
+    const char* code = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) g_diag_opts.json_mode = 1;
+        else if (!code) code = argv[i];
+        else {
+            printf("mozhi explain: unexpected argument '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+    if (!code) {
+        printf("usage: mozhi explain <CODE>   e.g. mozhi explain RT002\n");
+        return 1;
+    }
+
+    const MzErrorInfo* kb = mz_errors_lookup(code);
+    if (!kb) {
+        /* did-you-mean over unified + specific codes */
+        const char* best = NULL;
+        int best_d = 1 << 30;
+        for (int i = 0; i < mz_errors_registry_count(); i++) {
+            int dist = mz_edit_distance(code, mz_errors_at(i)->code);
+            if (dist < best_d) { best_d = dist; best = mz_errors_at(i)->code; }
+        }
+        for (int i = 0; i < mz_diag_registry_count(); i++) {
+            int dist = mz_edit_distance(code, mz_diag_registry_at(i)->code);
+            if (dist < best_d) { best_d = dist; best = mz_diag_registry_at(i)->code; }
+        }
+        MZDiagnostics d;
+        diag_setup(&d, NULL, "<cli>");
+        mz_diag_emit_code(&d, "USG001", 0, 0, 0, 0,
+                          "unknown error code '%s'", code);
+        if (best && best_d <= 3)
+            mz_diag_set_help(&d, "did you mean '%s'? run 'mozhi explain %s'", best, best);
+        else
+            mz_diag_set_help(&d, "run 'mozhi explain SRC001' for the code list overview");
+        mz_diag_finalize(&d);
+        mz_errors_assign_ids(&d);
+        mz_diag_render(&d, stderr);
+        mz_diag_free(&d);
+        return 1;
+    }
+
+    /* when a legacy/specific code was asked for, say where it maps */
+    if (strcmp(code, kb->code) != 0) {
+        printf("[%s] maps to the %s family:\n\n", code, kb->code);
+    }
+
+    if (g_diag_opts.json_mode) {
+        char* cause = mz_history_json_escape(kb->cause);
+        char* sug   = mz_history_json_escape(kb->suggestion);
+        char* fix   = mz_history_json_escape(kb->fix ? kb->fix : "");
+        printf("{\"code\": \"%s\", \"title\": \"%s\", \"family\": \"%s\", "
+               "\"cause\": \"%s\", \"suggestion\": \"%s\", \"fix\": \"%s\", "
+               "\"documentation\": \"%s/%s\"}\n",
+               kb->code, kb->title, kb->family, cause, sug, fix,
+               mz_diag_docs_base(), kb->code);
+        free(cause); free(sug); free(fix);
+        return 0;
+    }
+
+    int color = 0;
+    {
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        color = tmp.color;
+        mz_diag_free(&tmp);
+    }
+    const char* dim = color ? "\x1b[2m" : "";
+    const char* bold = color ? "\x1b[1m" : "";
+    const char* reset = color ? "\x1b[0m" : "";
+
+    printf("%s[%s]%s %s%s%s  (%s family)\n\n",
+           bold, kb->code, reset, bold, kb->title, reset, kb->family);
+
+    const char* members[24];
+    int mn = mz_errors_family_members(kb->code, members, 24);
+    printf("%sApplies to:%s ", dim, reset);
+    if (mn > 0) {
+        for (int i = 0; i < mn; i++) printf("%s%s", i ? ", " : "", members[i]);
+        printf("\n");
+    } else {
+        printf("%s (unified code, emitted directly)\n", kb->code);
+    }
+
+    printf("\n%sCause:%s\n%s\n", dim, reset, kb->cause ? kb->cause : "");
+    printf("\n%sSuggestion:%s\n%s\n", dim, reset, kb->suggestion ? kb->suggestion : "");
+    if (kb->fix && kb->fix[0])
+        printf("\n%sFix:%s\n%s\n", dim, reset, kb->fix);
+    printf("\n%sDocs:%s https://crossberry-in.github.io/mozhi-doc/errors/%s\n",
+           dim, reset, kb->code);
+    return 0;
+}
+
+static int check_one_file(const char* path, int* out_errors, int* out_warnings) {
+    *out_errors = 0; *out_warnings = 0;
+    long size = 0;
+    char* src = read_file_content(path, &size);
+    if (!src) {
+        MZDiagnostics d;
+        diag_setup(&d, NULL, path);
+        mz_diag_emit_code(&d, "IO001", 0, 0, 0, 0, "cannot read file '%s'", path);
+        mz_diag_finalize(&d);
+        mz_errors_assign_ids(&d);
+        mz_diag_render(&d, stderr);
+        record_to_history(&d, "check");
+        mz_diag_free(&d);
+        *out_errors = 1;
+        return 1;
+    }
+    MZDiagnostics d;
+    diag_setup(&d, src, path);
+    Lexer* lex = lexer_new(src);
+    Parser* parser = parser_new(lex);
+    parser_set_diagnostics(parser, &d);
+    Program* prog = parser_parse_program(parser);
+    (void)prog;
+    mz_diag_finalize(&d);
+    int errors = mz_diag_error_count(&d);
+    int warnings = 0;
+    if (errors == 0) lint_tokens(path, src, &warnings);
+    *out_errors = errors;
+    *out_warnings = warnings;
+    mz_errors_assign_ids(&d);
+    if (errors > 0 || g_diag_opts.verbose) {
+        mz_diag_render(&d, stderr);
+        /* analysis for the root cause in text mode */
+        if (!g_diag_opts.json_mode && errors > 0) {
+            MzAnalysis a;
+            mz_errors_analyze(&d, &a);
+            mz_errors_render_analysis(stderr, &a, d.color);
+        }
+    }
+    record_to_history(&d, "check");
+    mz_diag_free(&d);
+    parser_free(parser);
+    lexer_free(lex);
+    free(src);
+    return errors > 0 ? 1 : 0;
+}
+
+static int cmd_check(int argc, char** argv) {
+    g_current_cmd = "check";
+    if (argc < 1) {
+        printf("usage: mozhi check <file.mz> [more.mz ...]\n");
+        return 1;
+    }
+    int files = 0, errors = 0, warnings = 0;
+    for (int i = 0; i < argc; i++) {
+        if (argv[i][0] == '-') continue; /* flags handled by caller loop */
+        int e = 0, w = 0;
+        files++;
+        check_one_file(argv[i], &e, &w);
+        errors += e;
+        warnings += w;
+    }
+    printf("check: %d file(s), %d error(s), %d warning(s)\n", files, errors, warnings);
+    return errors > 0 ? 1 : 0;
+}
+
+static int cmd_doctor(int argc, char** argv) {
+    g_current_cmd = "doctor";
+    (void)argc; (void)argv;
+    int fails = 0;
+    int json = g_diag_opts.json_mode;
+    char buf[1024];
+
+    if (!json) printf("Mozhi doctor — environment health check\n\n");
+    else printf("{\"checks\": [\n");
+
+    const char* comma = "";
+    /* JSON entry helper: label, status, detail (buf is escaped-lite:
+     * doctor details never contain quotes or backslashes) */
+    #define DOC_JSON(label, status, detail) do { \
+        printf("%s  {\"check\": \"%s\", \"status\": \"%s\", \"detail\": \"%s\"}\n", \
+               comma, label, status, detail); \
+        comma = ",\n"; \
+    } while (0)
+
+    int ok;
+    /* 1. version + mode */
+    {
+        snprintf(buf, sizeof(buf), "Mozhi " MOZHI_VERSION);
+        if (json) DOC_JSON("version", "ok", buf);
+        else printf("  [ok] %-24s %s\n", "version", buf);
+    }
+
+    /* 2. diagnostics registry integrity: every specific code has a
+     *    unified family and a live docs URL */
+    {
+        int total = mz_diag_registry_count();
+        int mapped = 0;
+        for (int i = 0; i < total; i++)
+            if (mz_errors_unified(mz_diag_registry_at(i)->code)) mapped++;
+        ok = (mapped == total);
+        snprintf(buf, sizeof(buf), "%d registered codes, %d mapped to unified families",
+                 total, mapped);
+        if (json) DOC_JSON("error-registry", ok ? "ok" : "warn", buf);
+        else printf("  %s %-24s %s\n", ok ? "[ok]" : "[!!]", "error-registry", buf);
+        if (!ok) fails++;
+    }
+
+    /* 3. history store */
+    {
+        if (mz_history_enabled()) {
+            char path[1024];
+            mz_history_path(path, sizeof(path));
+            FILE* probe = path[0] ? fopen(path, "a") : NULL;
+            ok = (probe != NULL);
+            if (probe) fclose(probe);
+            snprintf(buf, sizeof(buf), "%s (%d record(s))", path[0] ? path : "-",
+                     mz_history_count());
+            if (json) DOC_JSON("error-history", ok ? "ok" : "warn", buf);
+            else printf("  %s %-24s %s\n", ok ? "[ok]" : "[!!]", "error-history", buf);
+            if (!ok) fails++;
+        } else {
+            snprintf(buf, sizeof(buf), "disabled (MOZHI_NO_ERROR_HISTORY)");
+            if (json) DOC_JSON("error-history", "ok", buf);
+            else printf("  [ok] %-24s %s\n", "error-history", buf);
+        }
+    }
+
+    /* 4. python frontend (universal import) */
+    {
+        ok = mz_frontend_available("python");
+        const char* v = mz_frontend_version("python");
+        snprintf(buf, sizeof(buf), "python frontend v%s %s",
+                 v ? v : "-", ok ? "available" : "NOT available");
+        if (json) DOC_JSON("python-frontend", ok ? "ok" : "warn", buf);
+        else printf("  %s %-24s %s\n", ok ? "[ok]" : "[!!]", "python-frontend", buf);
+        if (!ok) fails++;
+    }
+
+    /* 5. native modules */
+    {
+        static const char* mods[] = { "math", "json", "web", "http", "fs", "db", "template", "hash" };
+        char list[256]; list[0] = 0;
+        for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+            size_t room = sizeof(list) - strlen(list);
+            snprintf(list + strlen(list), room, "%s%s", i ? ", " : "", mods[i]);
+        }
+        if (json) DOC_JSON("native-modules", "ok", list);
+        else printf("  [ok] %-24s %s\n", "native-modules", list);
+    }
+
+    /* 6. TLS / AI Diagnosis */
+    {
+#ifdef MZ_HAVE_OPENSSL
+        snprintf(buf, sizeof(buf), "TLS available; AI Diagnosis endpoint %s",
+                 mz_ai_default_endpoint());
+        if (json) DOC_JSON("tls-and-ai", "ok", buf);
+        else printf("  [ok] %-24s %s\n", "tls-and-ai", buf);
+#else
+        snprintf(buf, sizeof(buf), "no-TLS build: https/web and AI Diagnosis unavailable");
+        if (json) DOC_JSON("tls-and-ai", "warn", buf);
+        else printf("  [!!] %-24s %s\n", "tls-and-ai", buf);
+#endif
+    }
+
+    /* 7. fuel configuration */
+    {
+        long long f = fuel_resolve();
+        snprintf(buf, sizeof(buf), f < 0 ? "unlimited" : "%lld steps", f);
+        if (json) DOC_JSON("fuel", "ok", buf);
+        else printf("  [ok] %-24s %s\n", "fuel (RT002)", buf);
+    }
+
+    /* 8. project config (when present) */
+    if (path_exists("mozhi.toml")) {
+        MzConfig cfg;
+        char err[512];
+        mz_config_init(&cfg);
+        ok = mz_config_load(&cfg, "mozhi.toml", err, sizeof(err));
+        snprintf(buf, sizeof(buf), ok ? "mozhi.toml valid" : "mozhi.toml: %s", err);
+        if (json) DOC_JSON("project-config", ok ? "ok" : "fail", buf);
+        else printf("  %s %-24s %s\n", ok ? "[ok]" : "[!!]", "project-config", buf);
+        if (!ok) fails++;
+    }
+
+    /* 9. ~/.local/bin on PATH (installer default) */
+    {
+        char homebuf[512];
+        const char* home = getenv("HOME");
+        ok = 0;
+        homebuf[0] = 0;
+        if (home && home[0]) {
+            snprintf(homebuf, sizeof(homebuf), "%s/.local/bin", home);
+            const char* pathenv = getenv("PATH");
+            if (pathenv && strstr(pathenv, homebuf)) ok = 1;
+        }
+        if (!homebuf[0]) snprintf(buf, sizeof(buf), "unknown (no HOME)");
+        else if (!ok) snprintf(buf, sizeof(buf), "%s not on PATH (installer default target)", homebuf);
+        else snprintf(buf, sizeof(buf), "%s on PATH", homebuf);
+        if (json) DOC_JSON("install-path", ok ? "ok" : "info", buf);
+        else printf("  %s %-24s %s\n", ok ? "[ok]" : "[--]", "install-path", buf);
+    }
+
+    if (json) printf("]}\n");
+    #undef DOC_JSON
+    if (!json) printf("\ndoctor: %d check(s) need attention\n", fails);
+    return fails > 0 ? 1 : 0;
+}
+
+static void fix_print_diff(FILE* out, const char* path, const char* src,
+                           const MzFixCandidate* fixes, int n, int color) {
+    const char* dim = color ? "\x1b[2m" : "";
+    const char* red = color ? "\x1b[1;31m" : "";
+    const char* grn = color ? "\x1b[1;32m" : "";
+    const char* reset = color ? "\x1b[0m" : "";
+    fprintf(out, "%s--- a/%s%s\n%s+++ b/%s%s\n",
+            dim, path, reset, dim, path, reset);
+
+    /* walk the source, applying fixes in memory, emitting diff lines */
+    char* rewritten = NULL;
+    {
+        /* reuse the scanner internals through a full-file apply into a
+         * temp buffer via mz_fix_apply on a synthetic file is heavier;
+         * instead rebuild line-by-line with per-line fixes. */
+        size_t cap = strlen(src) * 2 + 64;
+        rewritten = (char*)malloc(cap);
+        size_t o = 0;
+        int line = 1;
+        for (const char* p = src; *p;) {
+            if (*p == '\n') { rewritten[o++] = '\n'; p++; line++; continue; }
+            int handled = 0;
+            for (int i = 0; i < n; i++) {
+                if (fixes[i].line == line &&
+                    strncmp(&p[0], fixes[i].old_text, strlen(fixes[i].old_text)) == 0) {
+                    for (const char* q = fixes[i].new_text; *q; q++) rewritten[o++] = *q;
+                    p += strlen(fixes[i].old_text);
+                    handled = 1;
+                    break;
+                }
+            }
+            if (!handled) rewritten[o++] = *p++;
+        }
+        rewritten[o] = 0;
+    }
+
+    /* unified diff: compare line by line */
+    {
+        int lineno = 1;
+        const char* a = src;
+        const char* b = rewritten;
+        while (*a || *b) {
+            const char* ae = strchr(a, '\n'); size_t al = ae ? (size_t)(ae - a) : strlen(a);
+            const char* be = strchr(b, '\n'); size_t bl = be ? (size_t)(be - b) : strlen(b);
+            int same = (al == bl) && strncmp(a, b, al) == 0;
+            if (!same) {
+                fprintf(out, "%s@@ -%d +%d @@%s\n", dim, lineno, lineno, reset);
+                fprintf(out, "%s-%.*s%s\n", red, (int)al, a, reset);
+                fprintf(out, "%s+%.*s%s\n", grn, (int)bl, b, reset);
+            }
+            if (*ae) a = ae + 1; else a += al;
+            if (*be) b = be + 1; else b += bl;
+            lineno++;
+            if (!*a && !*b) break;
+        }
+    }
+    free(rewritten);
+}
+
+static int cmd_fix(int argc, char** argv) {
+    g_current_cmd = "fix";
+    const char* path = NULL;
+    int preview = 0, apply = 0;
+    (void)preview; /* default mode IS the preview */
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--preview") == 0) preview = 1;
+        else if (strcmp(argv[i], "--apply") == 0) apply = 1;
+        else if (strcmp(argv[i], "--json") == 0) g_diag_opts.json_mode = 1;
+        else if (!path) path = argv[i];
+        else {
+            printf("mozhi fix: unexpected argument '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+    if (!path) {
+        printf("usage: mozhi fix <file.mz> [--preview|--apply] [--json]\n"
+               "  (default is preview; nothing is written without --apply)\n");
+        return 1;
+    }
+
+    long size = 0;
+    char* src = read_file_content(path, &size);
+    if (!src) {
+        MZDiagnostics d;
+        diag_setup(&d, NULL, path);
+        mz_diag_emit_code(&d, "IO001", 0, 0, 0, 0, "cannot read file '%s'", path);
+        mz_diag_finalize(&d);
+        mz_errors_assign_ids(&d);
+        mz_diag_render(&d, stderr);
+        mz_diag_free(&d);
+        return 1;
+    }
+
+    MzFixCandidate fixes[MZ_FIX_MAX];
+    int n = mz_fix_scan(src, fixes, MZ_FIX_MAX);
+    int color = 0;
+    {
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        color = tmp.color;
+        mz_diag_free(&tmp);
+    }
+
+    if (g_diag_opts.json_mode) {
+        printf("{\"file\": \"%s\", \"candidates\": [", path);
+        char* fil = mz_history_json_escape(path);
+        (void)fil;
+        for (int i = 0; i < n; i++) {
+            char* desc = mz_history_json_escape(fixes[i].description);
+            char* oldt = mz_history_json_escape(fixes[i].old_text);
+            char* newt = mz_history_json_escape(fixes[i].new_text);
+            printf("%s{\"code\": \"%s\", \"line\": %d, \"column\": %d, "
+                   "\"old\": \"%s\", \"new\": \"%s\", \"description\": \"%s\"}",
+                   i ? ", " : "", fixes[i].code, fixes[i].line, fixes[i].column,
+                   oldt, newt, desc);
+            free(desc); free(oldt); free(newt);
+        }
+        printf("], \"applied\": %s}\n", apply ? "true" : "false");
+        free(src);
+        return 0;
+    }
+
+    if (n == 0) {
+        printf("fix: no safe automatic fixes found in %s\n", path);
+        free(src);
+        return 0;
+    }
+
+    printf("fix: %d safe candidate fix(es) in %s\n", n, path);
+    for (int i = 0; i < n; i++)
+        printf("  %s:%d:%d  [%s]  %s\n", path, fixes[i].line, fixes[i].column,
+               fixes[i].code, fixes[i].description);
+    printf("\n");
+    fix_print_diff(stdout, path, src, fixes, n, color);
+
+    if (apply) {
+        int applied = mz_fix_apply(path, src, fixes, n);
+        if (applied < 0) {
+            printf("\nfix: could not write %s\n", path);
+            free(src);
+            return 1;
+        }
+        printf("\nfix: applied %d fix(es) to %s (backup: %s.bak)\n", applied, path, path);
+        /* re-check the rewritten file */
+        int e = 0, w = 0;
+        check_one_file(path, &e, &w);
+        printf("check after fix: %d error(s), %d warning(s)\n", e, w);
+        free(src);
+        return e > 0 ? 1 : 0;
+    }
+
+    printf("\npreview only — nothing was written. Re-run with --apply to write the fixes.\n");
+    free(src);
+    return 0;
+}
+
 static void print_usage(void) {
     printf("Mozhi v" MOZHI_VERSION " — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
@@ -1306,6 +2002,13 @@ static void print_usage(void) {
     printf("  mozhi build [--mode interpreter|native] [-o path] [--release|--debug] [--profile name]\n");
     printf("  mozhi import <file> --to mz [-o out]\n");
     printf("                              convert a foreign source (python .py) to .mz\n");
+    printf("  mozhi errors [--last|--history|--json|--clear] [--code C]\n");
+    printf("                              inspect the error history (Error Intelligence)\n");
+    printf("  mozhi explain <CODE>        explain an error code, e.g. mozhi explain RT002\n");
+    printf("  mozhi check <file...>       static verification (parse + warnings), no execution\n");
+    printf("  mozhi doctor                environment health check\n");
+    printf("  mozhi fix <file> [--preview|--apply]\n");
+    printf("                              safe automatic fixes (never modifies without --apply)\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
@@ -1315,6 +2018,9 @@ static void print_usage(void) {
     printf("  --verbose | -v              also show grouped/cascade diagnostics\n");
     printf("  --no-ai                     disable the free AI Diagnosis\n");
     printf("  --ai                        force-enable AI Diagnosis (default: interactive runs)\n");
+    printf("  --fuel N                    execution fuel limit (RT002 when exhausted; MOZHI_FUEL env)\n");
+    printf("  MOZHI_NO_ERROR_HISTORY=1    disable the error history store\n");
+    printf("  MOZHI_ERROR_LOG=PATH|off    relocate or disable the error history store\n");
     printf("\ndiagnostics help: every error carries a stable code and a docs URL, e.g.\n");
     printf("  https://crossberry-in.github.io/mozhi-doc/errors/LEX001\n");
 }
@@ -1400,6 +2106,13 @@ int main(int argc, char* argv[]) {
         repl();
         return 0;
     }
+
+    /* Error Intelligence Engine commands */
+    if (strcmp(cmd, "errors") == 0) return cmd_errors(argc - 2, argv + 2);
+    if (strcmp(cmd, "explain") == 0) return cmd_explain(argc - 2, argv + 2);
+    if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
+    if (strcmp(cmd, "doctor") == 0) return cmd_doctor(argc - 2, argv + 2);
+    if (strcmp(cmd, "fix") == 0) return cmd_fix(argc - 2, argv + 2);
 
     /* Unknown word that is not an existing file: report it as an unknown
      * command instead of a confusing "cannot open file". Legacy behavior

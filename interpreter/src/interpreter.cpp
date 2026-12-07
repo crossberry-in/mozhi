@@ -52,7 +52,13 @@ Interpreter* interpreter_new(void) {
     interp->env = env_new(NULL);
     interp->had_error = 0;
     interp->diag = NULL;
+    interp->fuel_limit = -1; /* unlimited unless configured */
+    interp->fuel_used = 0;
     return interp;
+}
+
+void interpreter_set_fuel(Interpreter* interp, long long limit) {
+    if (interp) { interp->fuel_limit = limit; interp->fuel_used = 0; }
 }
 
 void interpreter_set_diagnostics(Interpreter* interp, MZDiagnostics* diag) {
@@ -92,6 +98,31 @@ static Object* rt_error(Interpreter* interp, ASTNode* node,
         mz_diag_emit_code(interp->diag, code, line, col, el, ec, "%s", msg);
     }
     return object_error_new(msg);
+}
+
+/* Execution fuel (RT002): one unit per evaluated statement/expression.
+ * Unlimited by default; enabled with --fuel N or MOZHI_FUEL. Returns a
+ * fuel-exhausted error object when the limit is hit, NULL otherwise. */
+static Object* fuel_check(Interpreter* interp, ASTNode* node) {
+    if (interp->fuel_limit < 0) return NULL;
+    interp->fuel_used++;
+    if (interp->fuel_used <= interp->fuel_limit) return NULL;
+    if (interp->diag && interp->diag->count < 200) {
+        int line = 0, col = 0;
+        if (node && node->token) { line = node->token->line; col = node->token->column; }
+        mz_diag_emit_code(interp->diag, "RT002", line, col, line, col,
+                          "execution exceeded the configured fuel limit of %lld steps",
+                          interp->fuel_limit);
+        {
+            char helpbuf[256];
+            snprintf(helpbuf, sizeof(helpbuf),
+                     "increase the fuel limit: mozhi run <file> --fuel 1000000000 "
+                     "(or set MOZHI_FUEL); current limit: %lld",
+                     interp->fuel_limit);
+            mz_diag_set_help(interp->diag, "%s", helpbuf);
+        }
+    }
+    return object_error_new("Execution fuel exhausted");
 }
 
 void interpreter_free(Interpreter* interp) {
@@ -338,6 +369,8 @@ static Object* eval_foreign_import(Interpreter* interp, ImportStatement* imp,
 
 
 static Object* eval_statement(Interpreter* interp, ASTNode* node) {
+    if (!node) return object_null_new();
+    { Object* fuel_err = fuel_check(interp, node); if (fuel_err) return fuel_err; }
     switch (node->type) {
         case NODE_EXPRESSION:
             return eval_expression(interp, ((ExpressionStatement*)node)->expression);
@@ -2222,6 +2255,7 @@ static Object* eval_map(Interpreter* interp, MapLiteral* node) {
 
 static Object* eval_expression(Interpreter* interp, ASTNode* node) {
     if (!node) return object_null_new();
+    { Object* fuel_err = fuel_check(interp, node); if (fuel_err) return fuel_err; }
     
     switch (node->type) {
         case NODE_INTEGER:

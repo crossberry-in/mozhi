@@ -39,7 +39,11 @@ typedef enum {
     MZ_SEV_ERROR = 0,
     MZ_SEV_WARNING,
     MZ_SEV_INFO,
-    MZ_SEV_HINT
+    MZ_SEV_HINT,
+    /* appended in 3.14.0 by the Error Intelligence Engine; existing
+     * numeric values are unchanged (append-only ABI). */
+    MZ_SEV_DEBUG,
+    MZ_SEV_TRACE
 } MZSeverity;
 
 typedef enum {
@@ -73,6 +77,7 @@ typedef struct {
     int             suppressed;     /* cascade-suppressed from primary view  */
     char            related[8][16]; /* codes grouped with this one           */
     int             related_count;
+    char            error_id[16];   /* "#000124", set by finalize/assign    */
 } MZDiagnostic;
 
 /* ---------- engine ---------- */

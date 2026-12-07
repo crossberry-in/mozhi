@@ -24,6 +24,7 @@
 #endif
 #endif
 #include "mz_diag.h"
+#include "mz_errors.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -142,6 +143,8 @@ static const char* sev_color(const Palette* p, MZSeverity sev) {
         case MZ_SEV_WARNING: return p->warn;
         case MZ_SEV_INFO:    return p->info;
         case MZ_SEV_HINT:    return p->hint;
+        case MZ_SEV_DEBUG:   return p->info;   /* debug renders like info */
+        case MZ_SEV_TRACE:   return p->dim;    /* trace renders dim       */
     }
     return p->err;
 }
@@ -314,7 +317,17 @@ static void render_one_json(FILE* out, const MZDiagnostic* it) {
     char url[512];
     mz_diag_docs_url(it->code, url, sizeof(url));
     fputs("    {\n", out);
+    if (it->error_id[0]) {
+        fprintf(out, "      \"errorId\": \""); json_str(out, it->error_id); fputs("\",\n", out);
+    }
     fprintf(out, "      \"code\": \""); json_str(out, it->code); fputs("\",\n", out);
+    {
+        /* unified code from the Error Intelligence Engine registry */
+        const char* uni = mz_errors_unified(it->code);
+        if (uni) {
+            fprintf(out, "      \"unifiedCode\": \""); json_str(out, uni); fputs("\",\n", out);
+        }
+    }
     fprintf(out, "      \"severity\": \"%s\",\n", mz_severity_name(it->severity));
     fprintf(out, "      \"category\": \"%s\",\n", mz_category_name(it->category));
     fputs("      \"message\": \"", out); json_str(out, it->title); fputs("\",\n", out);

@@ -186,16 +186,36 @@ Placed before any command (both `mozhi` and `mz`):
 | `--verbose` / `-v` | also show grouped cascade diagnostics |
 | `--no-ai` | disable AI Diagnosis |
 | `--ai` | force-enable AI Diagnosis (default: interactive terminals only) |
+| `--fuel N` | execution fuel limit; exceeding it stops the run with `RT002` (env `MOZHI_FUEL`) |
 
 `NO_COLOR` and `MOZHI_NO_COLOR` disable colors; `MOZHI_DIAG_WIDTH`
 bounds the output width (default 100, terminal width if smaller).
+
+## Error intelligence commands
+
+| Command | Purpose |
+|--------|---------|
+| `mozhi errors` | most recent recorded error (smart layout) |
+| `mozhi errors --last \|--history \|--json \|--clear \|--code CODE` | inspect the error history |
+| `mozhi explain CODE` | cause, suggestion, fix and docs URL for any code |
+| `mozhi check <file...>` | static verification (parse + warnings), no execution |
+| `mozhi doctor` | environment health check (`--json` supported) |
+| `mozhi fix <file>` | preview safe automatic fixes (diff); writes only with `--apply` |
+
+History store: `$MOZHI_ERROR_LOG` > `$XDG_CACHE_HOME/mozhi/errors.jsonl`
+> `~/.cache/mozhi/errors.jsonl`. Disable with `MOZHI_NO_ERROR_HISTORY=1`
+or `MOZHI_ERROR_LOG=off`. Pruned to 500 records; nothing is written on
+success. Full details: `docs/ERROR_ENGINE.md`.
 
 ## Diagnostics
 
 Every error carries a stable code (`LEX001`, `PARSE002`, `NAME001`,
 `RUNTIME004`, ...), the file/line/column span with a caret, a reason, a
 suggested fix where available, and the official documentation URL
-`https://crossberry-in.github.io/mozhi-doc/errors/<CODE>`:
+`https://crossberry-in.github.io/mozhi-doc/errors/<CODE>`. Each code
+maps to one unified family (`SRC001`, `SRC002`, `TYP001`, `IMP001`,
+`BLD001`, `RT001`, `RT002`, `MEM001`, `ABI001`, `IO001`, `USG001`);
+see `mozhi explain` and the [error code pages](https://crossberry-in.github.io/mozhi-doc/errors/).
 
 ```text
 error[LEX001]: illegal character in source
