@@ -105,8 +105,6 @@ jobs:
             zig_target: x86_64-macos
           - target: macos-arm64
             zig_target: aarch64-macos
-          - target: windows-x86_64
-            zig_target: x86_64-windows-gnu
 
     steps:
       - uses: actions/checkout@v4
@@ -157,6 +155,12 @@ jobs:
           # the mz_frontend_* symbols the interpreter links against).
           C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c) interpreter/src/py_frontend.c"
           LINK_LIBS="-lm -lpthread"
+          if [[ "${{ matrix.target }}" == *"macos"* ]]; then
+            # SQLite's Darwin lock path needs LOCK_EX/LOCK_UN/fsctl, which strict
+            # POSIX mode hides — opt into Darwin extensions (verified by local
+            # zig builds of this exact tree).
+            EXTRA_DEFS="$EXTRA_DEFS -D_DARWIN_C_SOURCE"
+          fi
           if [ -n '${{ matrix.rust_target }}' ]; then
             NATIVE=1
           fi
@@ -318,7 +322,8 @@ jobs:
             - `mozhi-interpreter-alpine-arm64` (static musl)
             - `mozhi-interpreter-macos-x86_64`
             - `mozhi-interpreter-macos-arm64`
-            - `mozhi-interpreter-windows-x86_64.exe` (may be missing if build failed)
+            - Windows: not published yet (interpreter pthread port pending); the
+              installer prints a clear error on Windows until then.
 
             ### TUI CLI (Go)
             - `mozhi-tui-linux-amd64`
