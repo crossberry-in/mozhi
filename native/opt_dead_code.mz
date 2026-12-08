@@ -1,0 +1,76 @@
+# Mz Universal Backend — MIR-level dead code elimination
+# (optimizer/dead_code.mz).
+#
+# Removes instructions whose result is never read anywhere in the function
+# and which have no side effects (const/copy/binary/truthy/not/neg — never
+# call, never print). The usage count is function-wide, which is always
+# conservative: a slot read on ANY path keeps every candidate alive.
+# Functional pass: returns a transformed copy. Prefix: `odc_`.
+
+import mir_model
+
+fn odc_has(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+# Whole-module DCE. Returns { prog, removed }.
+fn odc_module(prog) {
+    let removed = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        # Every slot read anywhere in this function.
+        let used = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let ii = 0
+            while ii < b.instructions.len() {
+                let us = mop_uses(b.instructions[ii])
+                let ui = 0
+                while ui < us.len() {
+                    if !odc_has(used, us[ui]) { used.push(us[ui]) }
+                    ui = ui + 1
+                }
+                let tu = mop_term_uses(b.term)
+                let ti = 0
+                while ti < tu.len() {
+                    if !odc_has(used, tu[ti]) { used.push(tu[ti]) }
+                    ti = ti + 1
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        # Drop pure instructions with unread destinations.
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let keep = []
+            let ii = 0
+            while ii < b.instructions.len() {
+                let inst = b.instructions[ii]
+                let d = mop_dst(inst)
+                let pure = inst.op == "const" or inst.op == "copy" or mop_is_bin(inst.op) or inst.op == "truthy" or inst.op == "not" or inst.op == "neg"
+                if pure and d >= 0 and !odc_has(used, d) {
+                    removed = removed + 1
+                } else {
+                    keep.push(inst)
+                }
+                ii = ii + 1
+            }
+            blocks.push({ instructions: keep, term: b.term })
+            bi = bi + 1
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, removed: removed }
+}

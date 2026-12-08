@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MOZHI_VERSION "3.13.0"
+#define MOZHI_VERSION "3.13.1"
 
 #ifdef __cplusplus
 }

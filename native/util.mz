@@ -1,0 +1,65 @@
+# Mz Universal Backend — shared string/number helpers (native/util.mz).
+#
+# The Mozhi runtime has no substring/bitmap helpers, so the backend carries
+# its own tiny, well-tested utilities. Prefix: `u_`.
+
+# String slice by code points (inclusive start, exclusive end).
+fn u_slice(s, start, end_) {
+    let out = ""
+    let i = start
+    while i < end_ {
+        out = out + char(ord(s, i))
+        i = i + 1
+    }
+    return out
+}
+
+# Parse a non-negative decimal integer from a string; -1 on any bad input.
+fn u_parse_int(s) {
+    if s.len() == 0 { return -1 }
+    let v = 0
+    let i = 0
+    while i < s.len() {
+        let c = ord(s, i)
+        if c < 48 or c > 57 { return -1 }
+        v = v * 10 + (c - 48)
+        i = i + 1
+    }
+    return v
+}
+
+# Decimal → lowercase hexadecimal (no prefix), for diagnostics only.
+fn u_hex(n) {
+    if n == 0 { return "0" }
+    let digits = "0123456789abcdef"
+    let out = ""
+    if n < 0 { n = -n }
+    while n > 0 {
+        out = char(ord(digits, n % 16)) + out
+        n = (n - (n % 16)) / 16
+    }
+    return out
+}
+
+# Fixed-width two-digit hex (u8).
+fn u_hex8(n) {
+    let h = u_hex(n)
+    while h.len() < 2 { h = "0" + h }
+    return h
+}
+
+# Insertion sort of an array of maps by key `start` (stable, tiny inputs).
+fn u_sort_by_start(arr) {
+    let i = 1
+    while i < arr.len() {
+        let k = i
+        while k > 0 and arr[k - 1].start > arr[k].start {
+            let tmp = arr[k - 1]
+            arr[k - 1] = arr[k]
+            arr[k] = tmp
+            k = k - 1
+        }
+        i = i + 1
+    }
+    return arr
+}

@@ -1,0 +1,538 @@
+# Mz Universal Backend — RISC-V RV64 target
+# (merges targets/riscv64/{registers,instructions,selector,emitter}.mz; the
+# register file lives in reg_model.mz).
+#
+# Integer subset v1, LP64D calling convention (integer part):
+#   - args in a0-a7, result in a0
+#   - allocatable = callee-saved s1-s11 (s0/fp is the frame pointer)
+#   - frame: ra + s0 + saved s-regs + spill slots, fp(s0)-relative
+#   - GNU assembler syntax (assembled with riscv64 toolchain when present)
+#
+# Status: honest gate — the pipeline refuses to link/run this target until an
+# executable test environment exists (spec section 8). Code generation itself
+# follows the same record shape as ARM64/x86_64.
+# Prefix: `trv_`.
+
+import config
+import util
+import mir_model
+import asm_instruction
+import reg_model
+import reg_liveness
+import reg_allocator
+import peephole_main
+
+fn trv_v(slot) {
+    return "v" + string(slot)
+}
+
+fn trv_load_const(dst_slot, value, out) {
+    let tag = mop_const_tag(value)
+    let v = 0
+    if tag == "int" {
+        v = value.int
+    } else if tag == "int_str" {
+        v = u_parse_int(value.int_str)
+    } else if tag == "bool" {
+        if value.bool { v = 1 }
+    } else if tag == "string" {
+        let i = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(i, [trv_v(dst_slot), ".LS" + string(value.string)])
+        asm_with_defs(i, [trv_v(dst_slot)])
+        out.push(i)
+        return
+    } else {
+        return
+    }
+    let i = asm_inst("loadconst", asm_kind_data())
+    asm_with_ops(i, [trv_v(dst_slot), string(v)])
+    asm_with_defs(i, [trv_v(dst_slot)])
+    out.push(i)
+}
+
+fn trv_select_binary(d, op, a, b, out) {
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" {
+        let i = asm_inst(op, asm_kind_data())
+        asm_with_ops(i, [trv_v(d), trv_v(a), trv_v(b)])
+        asm_with_defs(i, [trv_v(d)])
+        asm_with_uses(i, [trv_v(a), trv_v(b)])
+        out.push(i)
+        return
+    }
+    let cond = "eq"
+    if op == "ne" { cond = "ne" }
+    if op == "lt" { cond = "lt" }
+    if op == "le" { cond = "le" }
+    if op == "gt" { cond = "gt" }
+    if op == "ge" { cond = "ge" }
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [trv_v(d), trv_v(a), trv_v(b), cond])
+    asm_with_defs(i, [trv_v(d)])
+    asm_with_uses(i, [trv_v(a), trv_v(b)])
+    asm_with_flags(i, asm_flag_none())
+    out.push(i)
+}
+
+fn trv_select_copy(d, s, out) {
+    let i = asm_inst("mv", asm_kind_data())
+    asm_with_ops(i, [trv_v(d), trv_v(s)])
+    asm_with_defs(i, [trv_v(d)])
+    asm_with_uses(i, [trv_v(s)])
+    out.push(i)
+}
+
+fn trv_select_truthy(d, s, out) {
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [trv_v(d), trv_v(s), "zero", "snez"])
+    asm_with_defs(i, [trv_v(d)])
+    asm_with_uses(i, [trv_v(s)])
+    asm_with_flags(i, asm_flag_none())
+    out.push(i)
+}
+
+fn trv_select_not(d, s, out) {
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [trv_v(d), trv_v(s), "zero", "seqz"])
+    asm_with_defs(i, [trv_v(d)])
+    asm_with_uses(i, [trv_v(s)])
+    asm_with_flags(i, asm_flag_none())
+    out.push(i)
+}
+
+fn trv_select_neg(d, s, out) {
+    let i = asm_inst("neg", asm_kind_data())
+    asm_with_ops(i, [trv_v(d), trv_v(s)])
+    asm_with_defs(i, [trv_v(d)])
+    asm_with_uses(i, [trv_v(s)])
+    out.push(i)
+}
+
+fn trv_select_call(findex, arg_slots, dst, out) {
+    let args = reg_arg_registers(reg_file("riscv64"))
+    let i = 0
+    while i < arg_slots.len() {
+        let m = asm_inst("mv", asm_kind_data())
+        asm_with_ops(m, [args[i].name, trv_v(arg_slots[i])])
+        asm_with_defs(m, [args[i].name])
+        asm_with_uses(m, [trv_v(arg_slots[i])])
+        out.push(m)
+        i = i + 1
+    }
+    let c = asm_inst("call", asm_kind_call())
+    asm_with_ops(c, [".Lf" + string(findex)])
+    let aregnames = []
+    let ai = 0
+    while ai < arg_slots.len() {
+        aregnames.push(args[ai].name)
+        ai = ai + 1
+    }
+    asm_with_uses(c, aregnames)
+    asm_with_defs(c, ["a0"])
+    asm_with_cf(c, "call", [".Lf" + string(findex)])
+    out.push(c)
+    let r = asm_inst("mv", asm_kind_data())
+    asm_with_ops(r, [trv_v(dst), "a0"])
+    asm_with_defs(r, [trv_v(dst)])
+    asm_with_uses(r, ["a0"])
+    out.push(r)
+}
+
+fn trv_select_print(ctx, slot, ty, out) {
+    if ty == "String" {
+        let m = asm_inst("mv", asm_kind_data())
+        asm_with_ops(m, ["a0", trv_v(slot)])
+        asm_with_defs(m, ["a0"])
+        asm_with_uses(m, [trv_v(slot)])
+        out.push(m)
+        let c = asm_inst("call_puts", asm_kind_call())
+        asm_with_uses(c, ["a0"])
+        asm_with_defs(c, ["a0"])
+        asm_with_cf(c, "call", ["puts"])
+        out.push(c)
+        return
+    }
+    if ty == "Bool" {
+        let id = ctx.print_id
+        ctx.print_id = ctx.print_id + 1
+        let suffix = "_" + string(ctx.findex) + "_" + string(id)
+        let cb = asm_inst("beqz", asm_kind_branch())
+        asm_with_ops(cb, [trv_v(slot), ".LPfalse" + suffix])
+        asm_with_uses(cb, [trv_v(slot)])
+        asm_with_cf(cb, "branch", [".LPfalse" + suffix])
+        out.push(cb)
+        let t = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(t, ["a0", ".LCtrue"])
+        asm_with_defs(t, ["a0"])
+        out.push(t)
+        let e = asm_inst("j", asm_kind_branch())
+        asm_with_ops(e, [".LPend" + suffix])
+        asm_with_cf(e, "jump", [".LPend" + suffix])
+        out.push(e)
+        let lf = asm_inst("label", asm_kind_label())
+        asm_with_ops(lf, [".LPfalse" + suffix])
+        out.push(lf)
+        let f = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(f, ["a0", ".LCfalse"])
+        asm_with_defs(f, ["a0"])
+        out.push(f)
+        let le = asm_inst("label", asm_kind_label())
+        asm_with_ops(le, [".LPend" + suffix])
+        out.push(le)
+        let c = asm_inst("call_puts", asm_kind_call())
+        # puts reads the argument from a0; without this use the liveness
+        # pass would judge both loadstr setups dead and miscompile bool prints.
+        asm_with_uses(c, ["a0"])
+        asm_with_cf(c, "call", ["puts"])
+        out.push(c)
+        return
+    }
+    let m = asm_inst("mv", asm_kind_data())
+    asm_with_ops(m, ["a1", trv_v(slot)])
+    asm_with_defs(m, ["a1"])
+    asm_with_uses(m, [trv_v(slot)])
+    out.push(m)
+    let l = asm_inst("loadstr", asm_kind_data())
+    asm_with_ops(l, ["a0", ".LCfmt"])
+    asm_with_defs(l, ["a0"])
+    out.push(l)
+    let c = asm_inst("call_printf", asm_kind_call())
+    asm_with_uses(c, ["a0", "a1"])
+    asm_with_defs(c, ["a0"])
+    asm_with_cf(c, "call", ["printf"])
+    out.push(c)
+}
+
+fn trv_select_term(ctx, term, out) {
+    let fid = ctx.findex
+    if term.op == "return" {
+        let m = asm_inst("mv", asm_kind_data())
+        asm_with_ops(m, ["a0", trv_v(term.slot)])
+        asm_with_defs(m, ["a0"])
+        asm_with_uses(m, [trv_v(term.slot)])
+        out.push(m)
+        let j = asm_inst("j", asm_kind_branch())
+        asm_with_ops(j, [".Lepilogue" + string(fid)])
+        asm_with_cf(j, "jump", [".Lepilogue"])
+        out.push(j)
+        return
+    }
+    if term.op == "jump" {
+        let j = asm_inst("j", asm_kind_branch())
+        asm_with_ops(j, [".Lb" + string(fid) + "_" + string(term.block)])
+        asm_with_cf(j, "jump", [".Lb" + string(fid) + "_" + string(term.block)])
+        out.push(j)
+        return
+    }
+    if term.op == "branch" {
+        let cb = asm_inst("beqz", asm_kind_branch())
+        asm_with_ops(cb, [trv_v(term.cond), ".Lb" + string(fid) + "_" + string(term.no)])
+        asm_with_uses(cb, [trv_v(term.cond)])
+        asm_with_cf(cb, "branch", [".Lb" + string(fid) + "_" + string(term.no)])
+        out.push(cb)
+        let j = asm_inst("j", asm_kind_branch())
+        asm_with_ops(j, [".Lb" + string(fid) + "_" + string(term.yes)])
+        asm_with_cf(j, "jump", [".Lb" + string(fid) + "_" + string(term.yes)])
+        out.push(j)
+        return
+    }
+    out.push(asm_unknown("unknown terminator " + term.op))
+}
+
+fn trv_select_function(f, findex) {
+    let ctx = { print_id: 0, findex: findex }
+    let blocks = []
+    let terms = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        let out = []
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            trv_select_inst(ctx, f, b.instructions[ii], out)
+            ii = ii + 1
+        }
+        trv_select_term(ctx, b.term, out)
+        blocks.push(out)
+        terms.push(mop_term_edges(b.term))
+        bi = bi + 1
+    }
+    return { blocks: blocks, terms: terms }
+}
+
+fn trv_select_inst(ctx, f, inst, out) {
+    let op = inst.op
+    if op == "const" {
+        trv_load_const(inst.dst, inst.value, out)
+        return
+    }
+    if op == "copy" {
+        trv_select_copy(inst.dst, inst.src, out)
+        return
+    }
+    if mop_is_bin(op) {
+        trv_select_binary(inst.dst, op, inst.lhs, inst.rhs, out)
+        return
+    }
+    if op == "truthy" {
+        trv_select_truthy(inst.dst, inst.src, out)
+        return
+    }
+    if op == "not" {
+        trv_select_not(inst.dst, inst.src, out)
+        return
+    }
+    if op == "neg" {
+        trv_select_neg(inst.dst, inst.src, out)
+        return
+    }
+    if op == "call" {
+        trv_select_call(inst.function, inst.args, inst.dst, out)
+        return
+    }
+    if op == "print" {
+        trv_select_print(ctx, inst.src, f.slots[inst.src], out)
+        return
+    }
+    out.push(asm_unknown("unknown inst " + op))
+}
+
+# --- emission ----------------------------------------------------------------
+
+fn trv_resolve(v, assign, spill_base, pos, extra) {
+    if !v.starts_with("v") {
+        return v
+    }
+    let a = assign[v]
+    if a == null {
+        return v
+    }
+    if a.where == "reg" {
+        return a.name
+    }
+    let off = spill_base + 8 * a.name
+    if pos == 0 {
+        return "t2"
+    }
+    let scr = "t0"
+    if pos == 2 { scr = "t1" }
+    extra.push("    ld " + scr + ", -" + string(off) + "(s0)")
+    return scr
+}
+
+fn trv_store_spill(v, assign, spill_base, lines) {
+    if !v.starts_with("v") { return }
+    let a = assign[v]
+    if a == null { return }
+    if a.where != "spill" { return }
+    lines.push("    sd t2, -" + string(spill_base + 8 * a.name) + "(s0)")
+}
+
+fn trv_emit_function(findex, f, opt_level) {
+    let sel = trv_select_function(f, findex)
+
+    let program = []
+    let bi = 0
+    while bi < sel.blocks.len() {
+        let lbl = asm_inst("label", asm_kind_label())
+        asm_with_ops(lbl, [".Lb" + string(findex) + "_" + string(bi)])
+        program.push(lbl)
+        let ii = 0
+        while ii < sel.blocks[bi].len() {
+            program.push(sel.blocks[bi][ii])
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+
+    let peephole_res = pph_run(program, opt_level, "riscv64")
+    let starts = lv_block_starts(program)
+    let alloc = ra_allocate(program, "riscv64")
+    let assign = alloc.assign
+
+    let used = []
+    let vs = assign.keys()
+    let i = 0
+    while i < vs.len() {
+        let a = assign[vs[i]]
+        if a.where == "reg" {
+            if !reg_live_contains(used, a.name) { used.push(a.name) }
+        }
+        i = i + 1
+    }
+    let pool = reg_allocatable(reg_file("riscv64"))
+    let ordered = []
+    let i = 0
+    while i < pool.len() {
+        if reg_live_contains(used, pool[i]) { ordered.push(pool[i]) }
+        i = i + 1
+    }
+
+    let lines = []
+    lines.push(".Lf" + string(findex) + ":")
+
+    # Frame layout (s0 = caller sp): ra at s0-8, s0 at s0-16, saved s-regs
+    # at s0-(24+8i), spill slot j at s0-(24+8*used+8j); 16-byte aligned.
+    let spill_base = 24 + 8 * ordered.len()
+    let frame = 16 + 8 * ordered.len() + 8 * alloc.spill_count
+    while frame % 16 != 0 { frame = frame + 8 }
+
+    lines.push("    addi sp, sp, -" + string(frame))
+    lines.push("    sd ra, " + string(frame - 8) + "(sp)")
+    lines.push("    sd s0, " + string(frame - 16) + "(sp)")
+    lines.push("    addi s0, sp, " + string(frame))
+    let i = 0
+    while i < ordered.len() {
+        lines.push("    sd " + ordered[i] + ", -" + string(24 + 8 * i) + "(s0)")
+        i = i + 1
+    }
+
+    # ABI: incoming arguments live in a0-a7; park them in their vregs.
+    let argregs = reg_arg_registers(reg_file("riscv64"))
+    let pi = 0
+    while pi < f.params {
+        let e1 = []
+        let d = trv_resolve(trv_v(pi), assign, spill_base, 0, e1)
+        let di = 0
+        while di < e1.len() { lines.push(e1[di]); di = di + 1 }
+        lines.push("    mv " + d + ", " + argregs[pi].name)
+        trv_store_spill(trv_v(pi), assign, spill_base, lines)
+        pi = pi + 1
+    }
+
+    let pi = 0
+    while pi < program.len() {
+        let t = program[pi]
+        if t.kind == "label" {
+            lines.push(t.ops[0] + ":")
+        } else {
+            trv_emit_inst(t, assign, spill_base, lines)
+        }
+        pi = pi + 1
+    }
+
+    lines.push(".Lepilogue" + string(findex) + ":")
+    let i = ordered.len() - 1
+    while i >= 0 {
+        lines.push("    ld " + ordered[i] + ", -" + string(24 + 8 * i) + "(s0)")
+        i = i - 1
+    }
+    lines.push("    ld ra, -8(s0)")
+    lines.push("    addi sp, s0, 0")
+    lines.push("    ld s0, -16(s0)")
+    lines.push("    ret")
+    return { lines: lines, spill_count: alloc.spill_count, regs_used: ordered.len(), frame: frame, peephole_removed: peephole_res.removed }
+}
+
+fn trv_flush(extra, lines) {
+    let i = 0
+    while i < extra.len() {
+        lines.push(extra[i])
+        i = i + 1
+    }
+}
+
+fn trv_emit_inst(t, assign, spill_base, lines) {
+    let op = t.op
+    if op == "mv" or op == "neg" {
+        let e1 = []
+        let e2 = []
+        let d = trv_resolve(t.ops[0], assign, spill_base, 0, e1)
+        let s = trv_resolve(t.ops[1], assign, spill_base, 1, e2)
+        trv_flush(e1, lines)
+        trv_flush(e2, lines)
+        lines.push("    " + op + " " + d + ", " + s)
+        trv_store_spill(t.ops[0], assign, spill_base, lines)
+        return
+    }
+    if op == "loadconst" {
+        let e1 = []
+        let d = trv_resolve(t.ops[0], assign, spill_base, 0, e1)
+        trv_flush(e1, lines)
+        lines.push("    li " + d + ", " + t.ops[1])
+        trv_store_spill(t.ops[0], assign, spill_base, lines)
+        return
+    }
+    if op == "loadstr" {
+        let e1 = []
+        let d = trv_resolve(t.ops[0], assign, spill_base, 0, e1)
+        trv_flush(e1, lines)
+        lines.push("    la " + d + ", " + t.ops[1])
+        trv_store_spill(t.ops[0], assign, spill_base, lines)
+        return
+    }
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" {
+        let e1 = []
+        let e2 = []
+        let e3 = []
+        let d = trv_resolve(t.ops[0], assign, spill_base, 0, e1)
+        let a = trv_resolve(t.ops[1], assign, spill_base, 1, e2)
+        let b = trv_resolve(t.ops[2], assign, spill_base, 2, e3)
+        trv_flush(e1, lines)
+        trv_flush(e2, lines)
+        trv_flush(e3, lines)
+        lines.push("    " + op + " " + d + ", " + a + ", " + b)
+        trv_store_spill(t.ops[0], assign, spill_base, lines)
+        return
+    }
+    if op == "cmpset" {
+        let e1 = []
+        let e2 = []
+        let e3 = []
+        let d = trv_resolve(t.ops[0], assign, spill_base, 0, e1)
+        let a = trv_resolve(t.ops[1], assign, spill_base, 1, e2)
+        let b = trv_resolve(t.ops[2], assign, spill_base, 2, e3)
+        trv_flush(e1, lines)
+        trv_flush(e2, lines)
+        trv_flush(e3, lines)
+        let cond = t.ops[3]
+        if cond == "seqz" or cond == "snez" {
+            lines.push("    xor " + d + ", " + a + ", " + b)
+            lines.push("    " + cond + " " + d + ", " + d)
+        } else if cond == "eq" {
+            lines.push("    xor " + d + ", " + a + ", " + b)
+            lines.push("    seqz " + d + ", " + d)
+        } else if cond == "ne" {
+            lines.push("    xor " + d + ", " + a + ", " + b)
+            lines.push("    snez " + d + ", " + d)
+        } else if cond == "lt" {
+            lines.push("    slt " + d + ", " + a + ", " + b)
+        } else if cond == "ge" {
+            lines.push("    slt " + d + ", " + a + ", " + b)
+            lines.push("    xori " + d + ", " + d + ", 1")
+        } else if cond == "gt" {
+            lines.push("    slt " + d + ", " + b + ", " + a)
+        } else if cond == "le" {
+            lines.push("    slt " + d + ", " + b + ", " + a)
+            lines.push("    xori " + d + ", " + d + ", 1")
+        }
+        trv_store_spill(t.ops[0], assign, spill_base, lines)
+        return
+    }
+    if op == "j" {
+        lines.push("    j " + t.ops[0])
+        return
+    }
+    if op == "beqz" {
+        let e1 = []
+        let a = trv_resolve(t.ops[0], assign, spill_base, 1, e1)
+        trv_flush(e1, lines)
+        lines.push("    beqz " + a + ", " + t.ops[1])
+        return
+    }
+    if op == "call" {
+        lines.push("    call " + t.ops[0])
+        return
+    }
+    if op == "call_puts" {
+        lines.push("    call puts")
+        return
+    }
+    if op == "call_printf" {
+        lines.push("    call printf")
+        return
+    }
+    if op == "label" {
+        return
+    }
+    lines.push("    " + t.op)
+}

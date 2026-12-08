@@ -1,0 +1,54 @@
+# Mz Universal Backend — peephole effect predicates
+# (adapted from asm/peephole/effects.mz).
+#
+# Every rewrite must prove it preserves: register liveness, CPU flags and
+# condition codes, memory ordering/side effects, labels and branch targets.
+# These predicates are the only accepted proof vocabulary inside the rule
+# implementations. Prefix: `pef_`.
+
+import asm_instruction
+
+# Does removing record `idx` preserve behavior given the liveness set that
+# holds immediately AFTER it (record-level, single block)?
+fn pef_removable(program, idx, live_after) {
+    let t = program[idx]
+    if t.kind == "label" { return false }
+    if t.kind == asm_kind_unknown() { return false }
+    if !t.removable { return false }
+    if t.side_effect { return false }
+    if t.flags != asm_flag_none() { return false }
+    if t.mem_read or t.mem_write { return false }
+    let di = 0
+    while di < t.defs.len() {
+        if reg_live_contains(live_after, t.defs[di]) { return false }
+        di = di + 1
+    }
+    return t.defs.len() > 0
+}
+
+# May records a and b (adjacent) be swapped? Delegates to the effect model.
+fn pef_swappable(a, b) {
+    return asm_commutes(a, b)
+}
+
+# Is `jump` an unconditional jump (cf == jump, no condition operand)?
+fn pef_is_unconditional_jump(t) {
+    if t.kind != asm_kind_branch() { return false }
+    return t.cf == "jump"
+}
+
+# Are two jump targets equivalent (same label list, same condition shape)?
+fn pef_same_target(a, b) {
+    if a.targets.len() != b.targets.len() { return false }
+    let i = 0
+    while i < a.targets.len() {
+        if a.targets[i] != b.targets[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# Record kinds that define a label position; rewrites must never cross these.
+fn pef_is_anchor(t) {
+    return t.kind == asm_kind_label() or t.kind == asm_kind_call() or t.kind == asm_kind_ret()
+}

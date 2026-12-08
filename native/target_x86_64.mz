@@ -1,0 +1,622 @@
+# Mz Universal Backend — x86-64 target
+# (merges targets/x86_64/{registers,instructions,selector,emitter}.mz; the
+# register file lives in reg_model.mz).
+#
+# Integer subset v1, System V AMD64 ABI:
+#   - args in rdi, rsi, rdx, rcx, r8, r9; result in rax
+#   - allocatable = callee-saved rbx, r12-r15 (caller-saves never needed)
+#   - frame via rbp, spill slots at negative rbp offsets
+#   - AT&T syntax (gcc/as default on Linux)
+# Prefix: `t86_`.
+
+import config
+import util
+import mir_model
+import asm_instruction
+import reg_model
+import reg_liveness
+import reg_allocator
+import peephole_main
+
+fn t86_v(slot) {
+    return "v" + string(slot)
+}
+
+# --- selection (records, shared shape with ARM64) ----------------------------
+
+fn t86_load_const(dst_slot, value, out) {
+    let tag = mop_const_tag(value)
+    let v = 0
+    if tag == "int" {
+        v = value.int
+    } else if tag == "int_str" {
+        v = u_parse_int(value.int_str)
+    } else if tag == "bool" {
+        if value.bool { v = 1 }
+    } else if tag == "string" {
+        let i = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(i, [t86_v(dst_slot), ".LS" + string(value.string)])
+        asm_with_defs(i, [t86_v(dst_slot)])
+        out.push(i)
+        return
+    } else {
+        return
+    }
+    let i = asm_inst("loadconst", asm_kind_data())
+    asm_with_ops(i, [t86_v(dst_slot), string(v)])
+    asm_with_defs(i, [t86_v(dst_slot)])
+    out.push(i)
+}
+
+fn t86_select_binary(d, op, a, b, out) {
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" {
+        let name = op
+        if op == "div" { name = "sdiv" }
+        let i = asm_inst(name, asm_kind_data())
+        asm_with_ops(i, [t86_v(d), t86_v(a), t86_v(b)])
+        asm_with_defs(i, [t86_v(d)])
+        asm_with_uses(i, [t86_v(a), t86_v(b)])
+        out.push(i)
+        return
+    }
+    let cond = "eq"
+    if op == "ne" { cond = "ne" }
+    if op == "lt" { cond = "lt" }
+    if op == "le" { cond = "le" }
+    if op == "gt" { cond = "gt" }
+    if op == "ge" { cond = "ge" }
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [t86_v(d), t86_v(a), t86_v(b), cond])
+    asm_with_defs(i, [t86_v(d)])
+    asm_with_uses(i, [t86_v(a), t86_v(b)])
+    asm_with_flags(i, asm_flag_rw())
+    out.push(i)
+}
+
+fn t86_select_copy(d, s, out) {
+    let i = asm_inst("mov", asm_kind_data())
+    asm_with_ops(i, [t86_v(d), t86_v(s)])
+    asm_with_defs(i, [t86_v(d)])
+    asm_with_uses(i, [t86_v(s)])
+    out.push(i)
+}
+
+fn t86_select_truthy(d, s, out) {
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [t86_v(d), t86_v(s), "$0", "ne"])
+    asm_with_defs(i, [t86_v(d)])
+    asm_with_uses(i, [t86_v(s)])
+    asm_with_flags(i, asm_flag_rw())
+    out.push(i)
+}
+
+fn t86_select_not(d, s, out) {
+    let i = asm_inst("cmpset", asm_kind_data())
+    asm_with_ops(i, [t86_v(d), t86_v(s), "$0", "e"])
+    asm_with_defs(i, [t86_v(d)])
+    asm_with_uses(i, [t86_v(s)])
+    asm_with_flags(i, asm_flag_rw())
+    out.push(i)
+}
+
+fn t86_select_neg(d, s, out) {
+    let i = asm_inst("neg", asm_kind_data())
+    asm_with_ops(i, [t86_v(d), t86_v(s)])
+    asm_with_defs(i, [t86_v(d)])
+    asm_with_uses(i, [t86_v(s)])
+    out.push(i)
+}
+
+fn t86_select_call(findex, arg_slots, dst, out) {
+    let argregs = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+    let i = 0
+    while i < arg_slots.len() {
+        let m = asm_inst("mov", asm_kind_data())
+        asm_with_ops(m, ["%" + argregs[i], t86_v(arg_slots[i])])
+        asm_with_defs(m, [argregs[i]])
+        asm_with_uses(m, [t86_v(arg_slots[i])])
+        out.push(m)
+        i = i + 1
+    }
+    let c = asm_inst("call", asm_kind_call())
+    asm_with_ops(c, [".Lf" + string(findex)])
+    let used_args = []
+    let ai = 0
+    while ai < arg_slots.len() {
+        used_args.push(argregs[ai])
+        ai = ai + 1
+    }
+    asm_with_uses(c, used_args)
+    asm_with_defs(c, ["rax"])
+    asm_with_cf(c, "call", [".Lf" + string(findex)])
+    out.push(c)
+    let r = asm_inst("mov", asm_kind_data())
+    asm_with_ops(r, [t86_v(dst), "%rax"])
+    asm_with_defs(r, [t86_v(dst)])
+    asm_with_uses(r, ["rax"])
+    out.push(r)
+}
+
+fn t86_select_print(ctx, slot, ty, out) {
+    if ty == "String" {
+        let m = asm_inst("mov", asm_kind_data())
+        asm_with_ops(m, ["%rdi", t86_v(slot)])
+        asm_with_defs(m, ["rdi"])
+        asm_with_uses(m, [t86_v(slot)])
+        out.push(m)
+        let c = asm_inst("call_puts", asm_kind_call())
+        asm_with_uses(c, ["rdi"])
+        asm_with_defs(c, ["rax"])
+        asm_with_cf(c, "call", ["puts"])
+        out.push(c)
+        return
+    }
+    if ty == "Bool" {
+        let id = ctx.print_id
+        ctx.print_id = ctx.print_id + 1
+        let suffix = "_" + string(ctx.findex) + "_" + string(id)
+        let cb = asm_inst("jz", asm_kind_branch())
+        asm_with_ops(cb, [t86_v(slot), ".LPfalse" + suffix])
+        asm_with_uses(cb, [t86_v(slot)])
+        asm_with_cf(cb, "branch", [".LPfalse" + suffix])
+        out.push(cb)
+        let t = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(t, ["%rdi", ".LCtrue"])
+        asm_with_defs(t, ["rdi"])
+        out.push(t)
+        let e = asm_inst("jmp", asm_kind_branch())
+        asm_with_ops(e, [".LPend" + suffix])
+        asm_with_cf(e, "jump", [".LPend" + suffix])
+        out.push(e)
+        let lf = asm_inst("label", asm_kind_label())
+        asm_with_ops(lf, [".LPfalse" + suffix])
+        out.push(lf)
+        let f = asm_inst("loadstr", asm_kind_data())
+        asm_with_ops(f, ["%rdi", ".LCfalse"])
+        asm_with_defs(f, ["rdi"])
+        out.push(f)
+        let le = asm_inst("label", asm_kind_label())
+        asm_with_ops(le, [".LPend" + suffix])
+        out.push(le)
+        let c = asm_inst("call_puts", asm_kind_call())
+        # puts reads the argument from %rdi; without this use the liveness
+        # pass would judge both loadstr setups dead and miscompile bool prints.
+        asm_with_uses(c, ["rdi"])
+        asm_with_cf(c, "call", ["puts"])
+        out.push(c)
+        return
+    }
+    # Number: printf("%ld\n", value) — al = 0 (no vector args, variadic ABI)
+    let m = asm_inst("mov", asm_kind_data())
+    asm_with_ops(m, ["%rsi", t86_v(slot)])
+    asm_with_defs(m, ["rsi"])
+    asm_with_uses(m, [t86_v(slot)])
+    out.push(m)
+    let l = asm_inst("loadstr", asm_kind_data())
+    asm_with_ops(l, ["%rdi", ".LCfmt"])
+    asm_with_defs(l, ["rdi"])
+    out.push(l)
+    let z = asm_inst("xor_al", asm_kind_data())
+    asm_with_defs(z, ["rax"])
+    out.push(z)
+    let c = asm_inst("call_printf", asm_kind_call())
+    # Variadic ABI: printf reads AL (= rax low byte) to count vector args,
+    # so rax is BOTH read and written by the call. Declaring the use keeps
+    # the xor_al setup alive under liveness-based dead-assignment removal.
+    asm_with_uses(c, ["rdi", "rsi", "rax"])
+    asm_with_defs(c, ["rax"])
+    asm_with_cf(c, "call", ["printf"])
+    out.push(c)
+}
+
+fn t86_select_term(ctx, term, out) {
+    let fid = ctx.findex
+    if term.op == "return" {
+        let m = asm_inst("mov", asm_kind_data())
+        asm_with_ops(m, ["%rax", t86_v(term.slot)])
+        asm_with_defs(m, ["rax"])
+        asm_with_uses(m, [t86_v(term.slot)])
+        out.push(m)
+        let j = asm_inst("jmp", asm_kind_branch())
+        asm_with_ops(j, [".Lepilogue" + string(fid)])
+        asm_with_cf(j, "jump", [".Lepilogue" + string(fid)])
+        out.push(j)
+        return
+    }
+    if term.op == "jump" {
+        let j = asm_inst("jmp", asm_kind_branch())
+        asm_with_ops(j, [".Lb" + string(fid) + "_" + string(term.block)])
+        asm_with_cf(j, "jump", [".Lb" + string(fid) + "_" + string(term.block)])
+        out.push(j)
+        return
+    }
+    if term.op == "branch" {
+        # cond 0/1: jump to no-block when zero
+        let cb = asm_inst("jz", asm_kind_branch())
+        asm_with_ops(cb, [t86_v(term.cond), ".Lb" + string(fid) + "_" + string(term.no)])
+        asm_with_uses(cb, [t86_v(term.cond)])
+        asm_with_cf(cb, "branch", [".Lb" + string(fid) + "_" + string(term.no)])
+        out.push(cb)
+        let j = asm_inst("jmp", asm_kind_branch())
+        asm_with_ops(j, [".Lb" + string(fid) + "_" + string(term.yes)])
+        asm_with_cf(j, "jump", [".Lb" + string(fid) + "_" + string(term.yes)])
+        out.push(j)
+        return
+    }
+    out.push(asm_unknown("unknown terminator " + term.op))
+}
+
+fn t86_select_function(f, findex) {
+    let ctx = { print_id: 0, findex: findex }
+    let blocks = []
+    let terms = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        let out = []
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            t86_select_inst(ctx, f, b.instructions[ii], out)
+            ii = ii + 1
+        }
+        t86_select_term(ctx, b.term, out)
+        blocks.push(out)
+        terms.push(mop_term_edges(b.term))
+        bi = bi + 1
+    }
+    return { blocks: blocks, terms: terms }
+}
+
+fn t86_select_inst(ctx, f, inst, out) {
+    let op = inst.op
+    if op == "const" {
+        t86_load_const(inst.dst, inst.value, out)
+        return
+    }
+    if op == "copy" {
+        t86_select_copy(inst.dst, inst.src, out)
+        return
+    }
+    if mop_is_bin(op) {
+        t86_select_binary(inst.dst, op, inst.lhs, inst.rhs, out)
+        return
+    }
+    if op == "truthy" {
+        t86_select_truthy(inst.dst, inst.src, out)
+        return
+    }
+    if op == "not" {
+        t86_select_not(inst.dst, inst.src, out)
+        return
+    }
+    if op == "neg" {
+        t86_select_neg(inst.dst, inst.src, out)
+        return
+    }
+    if op == "call" {
+        t86_select_call(inst.function, inst.args, inst.dst, out)
+        return
+    }
+    if op == "print" {
+        t86_select_print(ctx, inst.src, f.slots[inst.src], out)
+        return
+    }
+    out.push(asm_unknown("unknown inst " + op))
+}
+
+# --- emission ----------------------------------------------------------------
+
+# Spill slots live at negative rbp offsets inside the subq'd locals area:
+# slot j -> -8*(j+1).
+fn t86_spill_off(slot) {
+    return 8 * (slot + 1)
+}
+
+# Use operands materialize into position scratches (r10, r9, r8 — none are in
+# the allocation pool); spilled defs compute into r11 and are stored after.
+fn t86_resolve(v, assign, pos, extra) {
+    if !v.starts_with("v") {
+        return v
+    }
+    let a = assign[v]
+    if a == null {
+        return v
+    }
+    if a.where == "reg" {
+        return "%" + a.name
+    }
+    let off = t86_spill_off(a.name)
+    if pos == 0 {
+        # spilled definition: computed into r11, stored by the caller
+        return "%r11"
+    }
+    let scr = "%r10"
+    if pos == 2 { scr = "%r9" }
+    if pos == 3 { scr = "%r8" }
+    extra.push("    movq -" + string(off) + "(%rbp), " + scr)
+    return scr
+}
+
+fn t86_store_spill(reg, v, assign, lines) {
+    if !v.starts_with("v") { return }
+    let a = assign[v]
+    if a == null { return }
+    if a.where != "spill" { return }
+    lines.push("    movq " + reg + ", -" + string(t86_spill_off(a.name)) + "(%rbp)")
+}
+
+fn t86_emit_function(findex, f, opt_level) {
+    let sel = t86_select_function(f, findex)
+
+    let program = []
+    let bi = 0
+    while bi < sel.blocks.len() {
+        let lbl = asm_inst("label", asm_kind_label())
+        asm_with_ops(lbl, [".Lb" + string(findex) + "_" + string(bi)])
+        program.push(lbl)
+        let ii = 0
+        while ii < sel.blocks[bi].len() {
+            program.push(sel.blocks[bi][ii])
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+
+    let peephole_res = pph_run(program, opt_level, "x86_64")
+    let starts = lv_block_starts(program)
+    let alloc = ra_allocate(program, "x86_64")
+    let assign = alloc.assign
+
+    let used = []
+    let vs = assign.keys()
+    let i = 0
+    while i < vs.len() {
+        let a = assign[vs[i]]
+        if a.where == "reg" {
+            if !reg_live_contains(used, a.name) { used.push(a.name) }
+        }
+        i = i + 1
+    }
+    let pool = reg_allocatable(reg_file("x86_64"))
+    let ordered = []
+    let i = 0
+    while i < pool.len() {
+        if reg_live_contains(used, pool[i]) { ordered.push(pool[i]) }
+        i = i + 1
+    }
+
+    let lines = []
+    lines.push(".Lf" + string(findex) + ":")
+    lines.push("    pushq %rbp")
+    lines.push("    movq %rsp, %rbp")
+    # locals area (spill slots), then saved regs below it
+    let locals = 8 * alloc.spill_count
+    if (locals + 8 * ordered.len()) % 16 != 0 { locals = locals + 8 }
+    if locals > 0 {
+        lines.push("    subq $" + string(locals) + ", %rsp")
+    }
+    let i = 0
+    while i < ordered.len() {
+        lines.push("    pushq %" + ordered[i])
+        i = i + 1
+    }
+
+    # ABI: incoming arguments live in the SysV arg registers; park them.
+    let argregs = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
+    let pi = 0
+    while pi < f.params {
+        let e1 = []
+        let d = t86_resolve(t86_v(pi), assign, 0, e1)
+        let di = 0
+        while di < e1.len() { lines.push(e1[di]); di = di + 1 }
+        lines.push("    movq " + argregs[pi] + ", " + d)
+        t86_store_spill(d, t86_v(pi), assign, lines)
+        pi = pi + 1
+    }
+
+    let pi = 0
+    while pi < program.len() {
+        let t = program[pi]
+        if t.kind == "label" {
+            lines.push(t.ops[0] + ":")
+        } else {
+            t86_emit_inst(t, assign, lines)
+        }
+        pi = pi + 1
+    }
+
+    lines.push(".Lepilogue" + string(findex) + ":")
+    let i = ordered.len() - 1
+    while i >= 0 {
+        lines.push("    popq %" + ordered[i])
+        i = i - 1
+    }
+    if locals > 0 {
+        lines.push("    addq $" + string(locals) + ", %rsp")
+    }
+    lines.push("    popq %rbp")
+    lines.push("    ret")
+    return { lines: lines, spill_count: alloc.spill_count, regs_used: ordered.len(), frame: locals, peephole_removed: peephole_res.removed }
+}
+
+fn t86_flush(extra, lines) {
+    let i = 0
+    while i < extra.len() {
+        lines.push(extra[i])
+        i = i + 1
+    }
+}
+
+fn t86_emit_inst(t, assign, lines) {
+    let op = t.op
+    if op == "mov" {
+        let e1 = []
+        let e2 = []
+        let d = t86_resolve(t.ops[0], assign, 0, e1)
+        let s = t86_resolve(t.ops[1], assign, 1, e2)
+        if d == "%r11" {
+            # def spilled: the use load (if any) lands in r10
+            t86_flush(e2, lines)
+            let src = s
+            if s == "%r10" { src = "%r10" }
+            t86_store_spill(src, t.ops[0], assign, lines)
+            return
+        }
+        t86_flush(e1, lines)
+        t86_flush(e2, lines)
+        if d != s {
+            lines.push("    movq " + s + ", " + d)
+        }
+        return
+    }
+    if op == "loadconst" {
+        let e1 = []
+        let d = t86_resolve(t.ops[0], assign, 0, e1)
+        t86_flush(e1, lines)
+        if d == "%r11" {
+            lines.push("    movabsq $" + t.ops[1] + ", %r11")
+            t86_store_spill("%r11", t.ops[0], assign, lines)
+        } else {
+            let v = u_parse_int(t.ops[1])
+            if v >= -2147483648 and v <= 2147483647 {
+                lines.push("    movq $" + t.ops[1] + ", " + d)
+            } else {
+                lines.push("    movabsq $" + t.ops[1] + ", " + d)
+            }
+        }
+        return
+    }
+    if op == "loadstr" {
+        let e1 = []
+        let d = t86_resolve(t.ops[0], assign, 0, e1)
+        t86_flush(e1, lines)
+        lines.push("    leaq " + t.ops[1] + "(%rip), " + d)
+        t86_store_spill(d, t.ops[0], assign, lines)
+        return
+    }
+    if op == "add" or op == "sub" or op == "mul" or op == "neg" {
+        t86_emit_data3(op, t, assign, lines)
+        return
+    }
+    if op == "sdiv" or op == "rem" {
+        # idivq: quotient rax, remainder rdx (both scratch here).
+        let e1 = []
+        let e2 = []
+        let e3 = []
+        let d = t86_resolve(t.ops[0], assign, 0, e1)
+        let a = t86_resolve(t.ops[1], assign, 1, e2)
+        let b = t86_resolve(t.ops[2], assign, 2, e3)
+        t86_flush(e1, lines)
+        t86_flush(e2, lines)
+        t86_flush(e3, lines)
+        lines.push("    movq " + a + ", %rax")
+        lines.push("    cqto")
+        lines.push("    idivq " + b)
+        let res = "%rax"
+        if op == "rem" { res = "%rdx" }
+        if d == "%r11" {
+            lines.push("    movq " + res + ", %r11")
+            t86_store_spill("%r11", t.ops[0], assign, lines)
+        } else {
+            if d != res {
+                lines.push("    movq " + res + ", " + d)
+            }
+        }
+        return
+    }
+    if op == "cmpset" {
+        let e1 = []
+        let e2 = []
+        let e3 = []
+        let d = t86_resolve(t.ops[0], assign, 0, e1)
+        let a = t86_resolve(t.ops[1], assign, 1, e2)
+        let b = t86_resolve(t.ops[2], assign, 2, e3)
+        t86_flush(e1, lines)
+        t86_flush(e2, lines)
+        t86_flush(e3, lines)
+        lines.push("    cmpq " + b + ", " + a)
+        lines.push("    set" + t86_cc(t.ops[3]) + " %al")
+        if d == "%r11" {
+            lines.push("    movzbq %al, %r11")
+            t86_store_spill("%r11", t.ops[0], assign, lines)
+        } else {
+            lines.push("    movzbq %al, " + d)
+        }
+        return
+    }
+    if op == "jmp" {
+        lines.push("    jmp " + t.ops[0])
+        return
+    }
+    if op == "jz" {
+        let e1 = []
+        let a = t86_resolve(t.ops[0], assign, 1, e1)
+        t86_flush(e1, lines)
+        lines.push("    cmpq $0, " + a)
+        lines.push("    je " + t.ops[1])
+        return
+    }
+    if op == "call" {
+        lines.push("    call " + t.ops[0])
+        return
+    }
+    if op == "call_puts" {
+        lines.push("    call puts")
+        return
+    }
+    if op == "call_printf" {
+        lines.push("    call printf")
+        return
+    }
+    if op == "xor_al" {
+        lines.push("    xorl %eax, %eax")
+        return
+    }
+    if op == "label" {
+        return
+    }
+    lines.push("    " + t.op)
+}
+
+fn t86_cc(cond) {
+    if cond == "eq" { return "e" }
+    if cond == "ne" { return "ne" }
+    if cond == "lt" { return "l" }
+    if cond == "le" { return "le" }
+    if cond == "gt" { return "g" }
+    if cond == "ge" { return "ge" }
+    return "e"
+}
+
+# add/sub/mul/neg with the System V two-operand form.
+fn t86_emit_data3(op, t, assign, lines) {
+    let e1 = []
+    let e2 = []
+    let e3 = []
+    let d = t86_resolve(t.ops[0], assign, 0, e1)
+    let a = t86_resolve(t.ops[1], assign, 1, e2)
+    # neg records carry only (dst, src); binary ops carry (dst, lhs, rhs).
+    let b = ""
+    if t.ops.len() > 2 {
+        b = t86_resolve(t.ops[2], assign, 2, e3)
+    }
+    t86_flush(e1, lines)
+    t86_flush(e2, lines)
+    t86_flush(e3, lines)
+    let target = d
+    if target != a {
+        lines.push("    movq " + a + ", " + target)
+    }
+    if op == "add" {
+        lines.push("    addq " + b + ", " + target)
+    } else if op == "sub" {
+        lines.push("    subq " + b + ", " + target)
+    } else if op == "mul" {
+        lines.push("    imulq " + b + ", " + target)
+    } else if op == "neg" {
+        lines.push("    negq " + target)
+    }
+    if d == "%r11" {
+        t86_store_spill("%r11", t.ops[0], assign, lines)
+    }
+}

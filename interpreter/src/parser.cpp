@@ -1243,10 +1243,16 @@ static ASTNode* parser_parse_statement(Parser* parser) {
         case TOKEN_MATCH: return parser_parse_match(parser);
         case TOKEN_RETURN: {
             ReturnStatement* node = (ReturnStatement*)ast_node_new(NODE_RETURN, parser->cur_token);
-            parser_next_token(parser);
-            if (!parser_cur_token_is(parser, TOKEN_RBRACE) &&
-                !parser_cur_token_is(parser, TOKEN_EOF) &&
-                !parser_cur_token_is(parser, TOKEN_SEMICOLON)) {
+            /* A bare `return` must leave cur ON the `return` token, exactly
+             * like break/continue: the enclosing parse_block advances once
+             * past the statement's last token, landing on the block boundary.
+             * Consuming the boundary here (the old behavior) made
+             * `if c { return }` swallow the following statement into the
+             * if-block, silently truncating everything after it. */
+            if (!parser_peek_token_is(parser, TOKEN_RBRACE) &&
+                !parser_peek_token_is(parser, TOKEN_EOF) &&
+                !parser_peek_token_is(parser, TOKEN_SEMICOLON)) {
+                parser_next_token(parser);
                 node->value = parser_parse_expression(parser, PREC_LOWEST);
             }
             return (ASTNode*)node;

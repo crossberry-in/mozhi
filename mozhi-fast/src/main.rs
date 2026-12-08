@@ -279,7 +279,7 @@ fn main() {
 
     match args[1].as_str() {
         "foreign-run" => {
-            if args.len() < 3 { eprintln!("usage: mozhi-fast foreign-run <file.{c,cpp,rs,py,go,zig}> [args...]"); std::process::exit(2); }
+            if args.len() < 3 { eprintln!("usage: mozhi-fast foreign-run <file.{{c,cpp,rs,py,go,zig}}> [args...]"); std::process::exit(2); }
             let options = foreign::RunOptions { args: args[3..].to_vec(), ..Default::default() };
             match foreign::run(&args[2], &options) {
                 Ok(result) => {

@@ -1,0 +1,450 @@
+import config
+import mir_model
+
+# Mz Universal Backend — MIR verifier (adapted from mir/verify.mz).
+#
+# Re-implements Module::verify() (compiler/mir/src/lib.rs) inside Mozhi so the
+# backend never trusts its input: every imported interchange document is
+# re-validated before code generation (spec section 3, "Validate all imported
+# MIR before code generation. Never trust malformed backend input.").
+#
+# The Rust implementation uses 256-bit fact sets; here the same facts are
+# kept as sorted arrays of slot ids with explicit set helpers (the Mozhi
+# language has no bitwise AND). Prefix: `mvf_`.
+
+fn mvf_err(errors, msg) {
+    errors.push(msg)
+}
+
+fn mvf_has(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn mvf_push_unique(arr, v) {
+    if !mvf_has(arr, v) { arr.push(v) }
+}
+
+# Intersection keeps arr order; both inputs may be unsorted but small.
+fn mvf_intersect(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() {
+        if mvf_has(b, a[i]) { out.push(a[i]) }
+        i = i + 1
+    }
+    return out
+}
+
+fn mvf_union(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() { out.push(a[i]); i = i + 1 }
+    let i = 0
+    while i < b.len() { mvf_push_unique(out, b[i]); i = i + 1 }
+    return out
+}
+
+# The main entry: returns a diagnostics object { ok: bool, errors: [...] }.
+fn mvf_module(prog) {
+    let errors = []
+    let fns = prog.functions
+    if fns.len() == 0 { mvf_err(errors, "invalid function count/entry") }
+    if fns.len() > mcfg_max_functions() { mvf_err(errors, "invalid function count/entry") }
+    if prog.entry >= fns.len() { mvf_err(errors, "invalid function count/entry") }
+
+    let string_bytes = 0
+    if prog.strings.len() > mcfg_max_strings() {
+        mvf_err(errors, "too many strings")
+    }
+    let i = 0
+    while i < prog.strings.len() {
+        let slen = prog.strings[i].len()
+        string_bytes = string_bytes + slen
+        if slen > mcfg_max_string() or string_bytes > mcfg_max_string_bytes() {
+            mvf_err(errors, "string budget exceeded")
+        }
+        i = i + 1
+    }
+
+    if fns.len() > 0 and prog.entry < fns.len() {
+        if fns[prog.entry].params != 0 {
+            mvf_err(errors, "entry must take no parameters")
+        }
+    }
+
+    let blocks_total = 0
+    let insts_total = 0
+    let names = []
+    let fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        let fname = f.name
+        string_bytes = string_bytes + fname.len()
+        if string_bytes > mcfg_max_string_bytes() {
+            mvf_err(errors, "string/name budget exceeded")
+        }
+        if fname.len() == 0 or fname.len() > mcfg_max_string() or mvf_has(names, fname) {
+            mvf_err(errors, "empty, duplicate or oversized function name")
+        }
+        mvf_push_unique(names, fname)
+
+        if f.slots.len() == 0 or f.slots.len() > mcfg_max_slots() {
+            mvf_err(errors, "invalid slots/parameters/blocks (" + fname + ")")
+        }
+        if f.params > mcfg_max_params() or f.params > f.slots.len() {
+            mvf_err(errors, "invalid slots/parameters/blocks (" + fname + ")")
+        }
+        if f.blocks.len() == 0 {
+            mvf_err(errors, "invalid slots/parameters/blocks (" + fname + ")")
+        }
+        let pi = 0
+        while pi < f.params {
+            if f.slots[pi] != "Number" {
+                mvf_err(errors, "parameters must be Number (" + fname + ")")
+            }
+            pi = pi + 1
+        }
+        blocks_total = blocks_total + f.blocks.len()
+        if blocks_total > mcfg_max_blocks() {
+            mvf_err(errors, "block budget exceeded")
+        }
+
+        mvf_function(prog, f, errors)
+
+        fi = fi + 1
+    }
+    if insts_total > mcfg_max_insts() { mvf_err(errors, "instruction budget exceeded") }
+
+    let total_insts = 0
+    let fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        let bi = 0
+        while bi < f.blocks.len() {
+            total_insts = total_insts + f.blocks[bi].instructions.len()
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    if total_insts > mcfg_max_insts() {
+        mvf_err(errors, "instruction budget exceeded")
+    }
+
+    return { ok: errors.len() == 0, errors: errors }
+}
+
+# Per-function checks: slot typing, edges, reachability, must-init.
+fn mvf_function(prog, f, errors) {
+    let fname = f.name
+    let bi = 0
+    while bi < f.blocks.len() {
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            let inst = b.instructions[ii]
+            mvf_inst(prog, f, bi, inst, errors)
+            ii = ii + 1
+        }
+        let term = b.term
+        # edge bounds
+        let ei = 0
+        let edges = mop_term_edges(term)
+        while ei < edges.len() {
+            if edges[ei] >= f.blocks.len() {
+                mvf_err(errors, "branch outside function (" + fname + ")")
+            }
+            ei = ei + 1
+        }
+        if term.op == "return" {
+            if f.slots[term.slot] != "Number" {
+                mvf_err(errors, "return must be Number (" + fname + ")")
+            }
+        }
+        if term.op == "branch" {
+            if f.slots[term.cond] != "Bool" {
+                mvf_err(errors, "branch must be Bool (" + fname + ")")
+            }
+        }
+        bi = bi + 1
+    }
+
+    mvf_reachability(f, errors)
+    mvf_must_init(f, errors)
+}
+
+fn mvf_inst(prog, f, bi, inst, errors) {
+    let op = inst.op
+    if op == "const" {
+        if inst.dst >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        }
+        let tag = mop_const_tag(inst.value)
+        if tag == "unknown" {
+            mvf_err(errors, "bad constant tag")
+        }
+        if tag == "string" and inst.value.string >= prog.strings.len() {
+            mvf_err(errors, "bad string index")
+        }
+        if mop_const_type(inst.value) != f.slots[inst.dst] {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "copy" {
+        if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        } else if f.slots[inst.dst] != f.slots[inst.src] {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if mop_is_bin(op) {
+        if inst.dst >= f.slots.len() or inst.lhs >= f.slots.len() or inst.rhs >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+            return
+        }
+        if f.slots[inst.lhs] != "Number" or f.slots[inst.rhs] != "Number" {
+            mvf_err(errors, "instruction type/signature mismatch")
+            return
+        }
+        let want = "Number"
+        if mop_bin_is_cmp(op) { want = "Bool" }
+        if f.slots[inst.dst] != want {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "truthy" {
+        if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        } else if f.slots[inst.dst] != "Bool" {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "not" {
+        if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        } else if f.slots[inst.dst] != "Bool" or f.slots[inst.src] != "Bool" {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "neg" {
+        if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        } else if f.slots[inst.dst] != "Number" or f.slots[inst.src] != "Number" {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "print" {
+        if inst.src >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        }
+        return
+    }
+    if op == "call" {
+        if inst.dst >= f.slots.len() {
+            mvf_err(errors, "slot out of bounds")
+        }
+        if inst.function >= prog.functions.len() {
+            mvf_err(errors, "bad function ID")
+            return
+        }
+        let callee = prog.functions[inst.function]
+        if f.slots[inst.dst] != "Number" {
+            mvf_err(errors, "instruction type/signature mismatch")
+        }
+        if inst.args.len() != callee.params {
+            mvf_err(errors, "instruction type/signature mismatch")
+            return
+        }
+        let ai = 0
+        while ai < inst.args.len() {
+            if inst.args[ai] >= f.slots.len() or f.slots[inst.args[ai]] != "Number" {
+                mvf_err(errors, "instruction type/signature mismatch")
+            }
+            ai = ai + 1
+        }
+        return
+    }
+    mvf_err(errors, "unknown instruction op '" + op + "'")
+}
+
+# Bounded worklist reachability: every block must be reachable from block 0.
+fn mvf_reachability(f, errors) {
+    let n = f.blocks.len()
+    let reach = []
+    let i = 0
+    while i < n { reach.push(false); i = i + 1 }
+    let queue = [0]
+    let qi = 0
+    while qi < queue.len() {
+        let b = queue[qi]
+        qi = qi + 1
+        if reach[b] { continue }
+        reach[b] = true
+        let edges = mop_term_edges(f.blocks[b].term)
+        let ei = 0
+        while ei < edges.len() {
+            if edges[ei] < n { queue.push(edges[ei]) }
+            ei = ei + 1
+        }
+    }
+    let i = 0
+    while i < n {
+        if !reach[i] {
+            mvf_err(errors, "unreachable block (" + f.name + ")")
+            return
+        }
+        i = i + 1
+    }
+}
+
+# Greatest fixed point of forward must-initialization. Facts are arrays of
+# initialized slot ids (unsorted; membership via mvf_has).
+fn mvf_must_init(f, errors) {
+    let n = f.blocks.len()
+    # gens[b] = slots defined in block b
+    let gens = []
+    # preds[b] = predecessor block indices
+    let preds = []
+    let i = 0
+    while i < n {
+        let g = []
+        let ii = 0
+        let b = f.blocks[i]
+        while ii < b.instructions.len() {
+            let d = mop_dst(b.instructions[ii])
+            if d >= 0 { mvf_push_unique(g, d) }
+            ii = ii + 1
+        }
+        gens.push(g)
+        preds.push([])
+        i = i + 1
+    }
+    let i = 0
+    while i < n {
+        let edges = mop_term_edges(f.blocks[i].term)
+        let ei = 0
+        while ei < edges.len() {
+            let e = edges[ei]
+            if e < n { mvf_push_unique(preds[e], i) }
+            ei = ei + 1
+        }
+        i = i + 1
+    }
+
+    # outs start as TOP (all slots); entry block input = params.
+    let entry_init = []
+    let pi = 0
+    while pi < f.params { entry_init.push(pi); pi = pi + 1 }
+    let all_slots = []
+    let si = 0
+    while si < f.slots.len() { all_slots.push(si); si = si + 1 }
+
+    let ins = []
+    let outs = []
+    let i = 0
+    while i < n {
+        ins.push(all_slots)
+        outs.push(all_slots)
+        i = i + 1
+    }
+
+    let queue = []
+    let queued = []
+    let i = 0
+    while i < n { queue.push(i); queued.push(true); i = i + 1 }
+
+    let guard = 0
+    let qi = 0
+    while qi < queue.len() and guard < 100000 {
+        guard = guard + 1
+        let bi = queue[qi]
+        qi = qi + 1
+        queued[bi] = false
+
+        let input = []
+        if bi == 0 {
+            input = entry_init
+        } else {
+            if preds[bi].len() == 0 {
+                input = all_slots
+            } else {
+                input = outs[preds[bi][0]]
+                let pi = 1
+                while pi < preds[bi].len() {
+                    input = mvf_intersect(input, outs[preds[bi][pi]])
+                    pi = pi + 1
+                }
+            }
+        }
+        let output = mvf_union(input, gens[bi])
+        ins[bi] = input
+        if !mvf_arrays_equal(outs[bi], output) {
+            outs[bi] = output
+            let edges = mop_term_edges(f.blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                let nx = edges[ei]
+                if nx < n and !queued[nx] {
+                    queued[nx] = true
+                    queue.push(nx)
+                }
+                ei = ei + 1
+            }
+        }
+    }
+
+    # Final pass: every read must be defined on the path so far.
+    let bi = 0
+    while bi < n {
+        let defined = []
+        let di = 0
+        while di < ins[bi].len() { defined.push(ins[bi][di]); di = di + 1 }
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            let inst = b.instructions[ii]
+            let uses = mop_uses(inst)
+            let ui = 0
+            while ui < uses.len() {
+                if !mvf_has(defined, uses[ui]) {
+                    mvf_err(errors, "read before initialization (" + f.name + ")")
+                    return
+                }
+                ui = ui + 1
+            }
+            let d = mop_dst(inst)
+            if d >= 0 { mvf_push_unique(defined, d) }
+            ii = ii + 1
+        }
+        let tuses = mop_term_uses(b.term)
+        let ui = 0
+        while ui < tuses.len() {
+            if !mvf_has(defined, tuses[ui]) {
+                mvf_err(errors, "uninitialized terminator value (" + f.name + ")")
+                return
+            }
+            ui = ui + 1
+        }
+        bi = bi + 1
+    }
+}
+
+fn mvf_arrays_equal(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if !mvf_has(b, a[i]) { return false }
+        i = i + 1
+    }
+    return true
+}

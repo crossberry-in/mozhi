@@ -1,0 +1,74 @@
+# Mz Universal Backend — optimization pass dispatcher (optimizer/passes.mz).
+#
+# Level semantics (spec section 5):
+#   O0 — no optional optimization.
+#   O1 — safe local simplifications (constant fold, strength reduce, DCE).
+#   O2 — O1 + CFG simplification (constant branches, unreachable blocks).
+#   O3 — O2 iterated to a bounded fixpoint.
+# After every level the module is re-verified; a failing pass is rolled back
+# to the last verified snapshot (the backend never emits code from an invalid
+# module). The passes are functional, so "rollback" simply means keeping the
+# previous module. Prefix: `ops_`.
+
+import config
+import mir_verify
+import opt_constant_fold
+import opt_dead_code
+import opt_strength_reduce
+import opt_loop
+
+fn ops_run(prog, level, report) {
+    let rank = mcfg_opt_rank(level)
+    report.folds = 0
+    report.strength = 0
+    report.dead = 0
+    report.cfg = 0
+    report.iters = 0
+    report.rollback = false
+    if rank <= 0 {
+        report.ok = true
+        report.prog = prog
+        return report
+    }
+
+    let current = prog
+    let max_iters = 1
+    if rank >= 3 { max_iters = 8 }
+
+    let iter = 0
+    while iter < max_iters {
+        report.iters = report.iters + 1
+
+        let r1 = ocf_module(current)
+        let r2 = osr_module(r1.prog)
+        let r3 = odc_module(r2.prog)
+        let r4 = { prog: r3.prog, changed: 0 }
+        if rank >= 2 {
+            r4 = olp_module(r3.prog)
+        }
+
+        # Re-verify the transformed module; refuse on any violation.
+        let v = mvf_module(r4.prog)
+        if !v.ok {
+            report.rollback = true
+            report.prog = current
+            report.ok = true
+            return report
+        }
+
+        report.folds = report.folds + r1.folded
+        report.strength = report.strength + r2.rewritten
+        report.dead = report.dead + r3.removed
+        report.cfg = report.cfg + r4.changed
+        current = r4.prog
+
+        if (r1.folded + r2.rewritten + r3.removed + r4.changed) == 0 {
+            break
+        }
+        iter = iter + 1
+    }
+
+    report.prog = current
+    report.ok = true
+    return report
+}

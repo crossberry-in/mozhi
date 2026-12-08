@@ -1,0 +1,76 @@
+# Mz Universal Backend — configuration and target registry.
+#
+# This module is the single source of truth for target names, ABI facts and
+# optimization levels of the Mozhi-written native backend (spec section 2/5).
+# All functions are prefixed `mcfg_` to stay collision-free under flat imports.
+
+fn mcfg_version() {
+    return "1.0.0"
+}
+
+fn mcfg_interchange_format() {
+    return "mozhi-mir-interchange"
+}
+
+fn mcfg_interchange_version() {
+    return 1
+}
+
+# Supported targets. Anything else must be refused with a diagnostic, never
+# guessed (spec: do not claim an architecture is supported until its
+# executable tests pass).
+fn mcfg_target_supported(name) {
+    if name == "arm64" { return true }
+    if name == "x86_64" { return true }
+    if name == "riscv64" { return true }
+    return false
+}
+
+fn mcfg_target_list() {
+    return ["arm64", "x86_64", "riscv64"]
+}
+
+# Optimization levels: O0 disables every optional transformation, O1 enables
+# safe local simplifications, O2 adds iterative peephole + liveness-based
+# cleanup, O3 adds stronger (still semantics-preserving) rewriting.
+# A level may not be enabled until its tests pass (spec section 5).
+fn mcfg_opt_supported(level) {
+    if level == "O0" { return true }
+    if level == "O1" { return true }
+    if level == "O2" { return true }
+    if level == "O3" { return true }
+    return false
+}
+
+fn mcfg_opt_rank(level) {
+    if level == "O0" { return 0 }
+    if level == "O1" { return 1 }
+    if level == "O2" { return 2 }
+    if level == "O3" { return 3 }
+    return -1
+}
+
+# --- MIR budgets, mirrored exactly from compiler/mir/src/lib.rs -------------
+
+fn mcfg_max_functions() { return 256 }
+fn mcfg_max_slots() { return 256 }
+fn mcfg_max_params() { return 32 }
+fn mcfg_max_blocks() { return 4096 }
+fn mcfg_max_insts() { return 100000 }
+fn mcfg_max_strings() { return 1024 }
+fn mcfg_max_string() { return 65536 }
+fn mcfg_max_string_bytes() { return 1048576 }
+
+# --- ABI facts --------------------------------------------------------------
+
+# Every MIR Number travels as one 64-bit two's complement integer in this
+# backend (integer subset v1). This is documented in docs/NATIVE_MZ_BACKEND.md
+# and enforced by the selector: float-tagged constants are refused instead of
+# being miscompiled.
+
+# Diagnostic prefixes used by the backend. The codes line up with the central
+# registry in interpreter/src/mz_errors.cpp (BLD001 build error family) plus
+# the backend-specific NAT0xx family for backend-internal refusals.
+fn mcfg_diag(code, message) {
+    return "[BLD001/" + code + "] " + message
+}

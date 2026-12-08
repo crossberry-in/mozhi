@@ -1,0 +1,39 @@
+# Mz Universal Backend — peephole rewrite driver
+# (adapted from asm/peephole/rewrite.mz).
+#
+# Applies rules until a bounded fixpoint. Deterministic (single forward scan
+# per iteration, fixed rule order) and idempotent (a second run over the
+# output is a no-op — asserted by tests). Prefix: `prw_`.
+
+import asm_instruction
+import reg_liveness
+import peephole_rules
+
+fn prw_fixpoint(program, starts, facts, terms, exit_live, max_iters) {
+    let removed = 0
+    let iters = 0
+    let iter = 0
+    while iter < max_iters {
+        iters = iters + 1
+        let before = program.len()
+        let r1 = prl_window_rules(program)
+        if r1 > 0 {
+            # Block boundaries shifted: the liveness facts must be recomputed
+            # BEFORE the dead-assignment pass reasons over them.
+            starts = lv_block_starts(program)
+            terms = lv_block_terms(program, starts)
+            facts = lv_compute(program, starts, terms, exit_live, true)
+        }
+        let r2 = prl_dead_assignments(program, starts, facts)
+        removed = removed + r1 + r2
+        if program.len() == before {
+            break
+        }
+        # Block boundaries moved after removals: recompute for the next sweep.
+        starts = lv_block_starts(program)
+        terms = lv_block_terms(program, starts)
+        facts = lv_compute(program, starts, terms, exit_live, true)
+        iter = iter + 1
+    }
+    return { removed: removed, iters: iters }
+}

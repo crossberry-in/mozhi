@@ -1,0 +1,40 @@
+# Mz Universal Backend — peephole entry point
+# (adapted from asm/peephole/main.mz).
+#
+# Level gating (spec section 5: do not enable a level until its tests pass):
+#   O0 — never runs.
+#   O1 — window rules only (no liveness dependency).
+#   O2 — window rules + liveness-based dead assignment removal.
+#   O3 — same as O2 iterated to a bounded fixpoint.
+# Prefix: `pph_`.
+
+import asm_instruction
+import reg_liveness
+import peephole_rewrite
+import reg_model
+
+# The CFG fed to liveness is always recovered from the label records of the
+# linear program itself (lv_block_terms): MIR block edges and label order can
+# drift during rewrites, and the recovered CFG is what stays true of the
+# actual record stream. There is therefore no separate `terms` input.
+fn pph_run(program, level, target) {
+    let rank = 0
+    if level == "O1" { rank = 1 }
+    if level == "O2" { rank = 2 }
+    if level == "O3" { rank = 3 }
+    if rank <= 0 {
+        return { removed: 0, iters: 0 }
+    }
+    let starts = lv_block_starts(program)
+    let terms = lv_block_terms(program, starts)
+    let exit_live = [reg_result_register(target)]
+    # Full-register dataflow: the dead-assignment pass must see physical
+    # register liveness (loadstr/xor_al ABI setups) crossing label blocks.
+    let facts = lv_compute(program, starts, terms, exit_live, true)
+    if rank == 1 {
+        return { removed: prl_window_rules(program), iters: 1 }
+    }
+    let max_iters = 1
+    if rank == 3 { max_iters = 8 }
+    return prw_fixpoint(program, starts, facts, terms, exit_live, max_iters)
+}

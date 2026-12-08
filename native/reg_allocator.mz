@@ -1,0 +1,152 @@
+# Mz Universal Backend — linear-scan register allocator
+# (adapted from registers/allocator.mz).
+#
+# Conservative linear scan over the liveness intervals built by reg_liveness:
+#   1. Liveness analysis (backward dataflow over the recovered block CFG).
+#   2. Live interval construction (block-granular, over-approximate).
+#   3. Register assignment from the target's callee-saved pool.
+#   4. Spill selection: the range that starts first is spilled to a stack
+#      slot (spec section 7, step 4).
+#   5. Stack-slot allocation: spill slots live at negative fp offsets.
+#   6. Call preservation: only callee-saved registers are allocated, so no
+#      caller-save sequences exist; the ABI result register is reserved.
+#
+# The allocator is deterministic (sorted by interval start, then vreg id) and
+# idempotent (same input, same output). A conservative fallback is always
+# available: more spills, never wrong code. Prefix: `ra_`.
+
+import util
+import reg_model
+import reg_liveness
+
+fn ra_allocate(program, target) {
+    let file = reg_file(target)
+    let pool = reg_allocatable(file)
+    let result_reg = reg_result_register(target)
+    # The ABI result register is excluded from the pool (used by call lowering).
+    let regs = []
+    let pi = 0
+    while pi < pool.len() {
+        if pool[pi] != result_reg { regs.push(pool[pi]) }
+        pi = pi + 1
+    }
+
+    let starts = lv_block_starts(program)
+    let terms = lv_block_terms(program, starts)
+    let exit_live = [reg_result_register(target)]
+    # vreg-only dataflow: the allocator colors exactly the vregs it owns;
+    # physical register facts belong to the peephole pass (lv_compute track_all).
+    let facts = lv_compute(program, starts, terms, exit_live, false)
+    let intervals = lv_intervals(program, starts, facts)
+
+    # Build the interval list sorted by (start, vreg id).
+    let items = []
+    let vs = intervals.keys()
+    let i = 0
+    while i < vs.len() {
+        let v = vs[i]
+        items.push({ vreg: v, start: intervals[v].start, end: intervals[v].end })
+        i = i + 1
+    }
+    items = u_sort_by_start(items)
+    # tie-break by vreg id for determinism
+    let i = 1
+    while i < items.len() {
+        let k = i
+        while k > 0 and items[k - 1].start == items[k].start and ra_vid(items[k - 1].vreg) > ra_vid(items[k].vreg) {
+            let tmp = items[k - 1]
+            items[k - 1] = items[k]
+            items[k] = tmp
+            k = k - 1
+        }
+        i = i + 1
+    }
+
+    # Linear scan.
+    let assign = {}      # vreg -> { where: "reg"|"spill", name: reg or slot id }
+    let free = []        # physical registers currently free
+    let i = 0
+    while i < regs.len() { free.push(regs[i]); i = i + 1 }
+    let active = []      # [{ vreg, end, where, name }]
+    let spill_count = 0
+
+    let ii = 0
+    while ii < items.len() {
+        let it = items[ii]
+
+        # Expire intervals that ended before this one starts.
+        let ai = 0
+        while ai < active.len() {
+            if active[ai].end <= it.start {
+                if active[ai].where == "reg" { free.push(active[ai].name) }
+                active = ra_remove_at(active, ai)
+            } else {
+                ai = ai + 1
+            }
+        }
+
+        if free.len() > 0 {
+            let name = free[0]
+            free = ra_remove_at(free, 0)
+            assign[it.vreg] = { where: "reg", name: name }
+            active.push({ vreg: it.vreg, end: it.end, where: "reg", name: name })
+        } else {
+            # Spill the range with the furthest end (spill-first heuristic,
+            # conservative and deterministic).
+            let victim_idx = -1
+            let victim_end = -1
+            let ai = 0
+            while ai < active.len() {
+                if active[ai].where == "reg" and active[ai].end > victim_end {
+                    victim_end = active[ai].end
+                    victim_idx = ai
+                }
+                ai = ai + 1
+            }
+            if victim_idx >= 0 and active[victim_idx].end > it.end {
+                let victim = active[victim_idx]
+                let victim_reg = victim.name
+                active = ra_remove_at(active, victim_idx)
+                let slot = spill_count
+                spill_count = spill_count + 1
+                assign[victim.vreg] = { where: "spill", name: slot }
+                active.push({ vreg: victim.vreg, end: victim.end, where: "spill", name: slot })
+                # The victim's register goes straight to the new interval.
+                assign[it.vreg] = { where: "reg", name: victim_reg }
+                active.push({ vreg: it.vreg, end: it.end, where: "reg", name: victim_reg })
+            } else {
+                let slot = spill_count
+                spill_count = spill_count + 1
+                assign[it.vreg] = { where: "spill", name: slot }
+                active.push({ vreg: it.vreg, end: it.end, where: "spill", name: slot })
+            }
+        }
+        ii = ii + 1
+    }
+
+    return {
+        assign: assign,
+        spill_count: spill_count,
+        live_in: facts.live_in,
+        live_out: facts.live_out,
+        pool: regs
+    }
+}
+
+# Arrays in the Mozhi runtime expose len/push/pop/reverse only, so removal
+# is a plain rebuild (inputs are tiny).
+fn ra_remove_at(arr, idx) {
+    let out = []
+    let i = 0
+    while i < arr.len() {
+        if i != idx { out.push(arr[i]) }
+        i = i + 1
+    }
+    return out
+}
+
+fn ra_vid(v) {
+    # "v12" -> 12 ; -1 if not a virtual register
+    if !v.starts_with("v") { return -1 }
+    return u_parse_int(u_slice(v, 1, v.len()))
+}

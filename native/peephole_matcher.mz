@@ -1,0 +1,74 @@
+# Mz Universal Backend — peephole matchers
+# (adapted from asm/peephole/matcher.mz).
+#
+# Small, total pattern predicates over the structured record list. A matcher
+# returns either null (no match) or a rewrite descriptor consumed by
+# peephole_rewrite. Matchers never mutate; they only observe.
+# Prefix: `pmt_`.
+
+import asm_instruction
+import peephole_effects
+
+# mov a, b where a == b (physical registers): no-op.
+fn pmt_redundant_move(program, idx) {
+    let t = program[idx]
+    if t.op != "mov" or t.kind != asm_kind_data() { return null }
+    if t.ops.len() < 2 { return null }
+    if t.ops[0] != t.ops[1] { return null }
+    return { rule: "redundant_move", at: idx, action: "remove" }
+}
+
+# An unconditional jump immediately followed by another anchor (label/call/
+# ret): records between them are unreachable.
+fn pmt_unreachable_after_jump(program, idx) {
+    let t = program[idx]
+    if !pef_is_unconditional_jump(t) { return null }
+    let j = idx + 1
+    let dead = []
+    while j < program.len() and !pef_is_anchor(program[j]) {
+        dead.push(j)
+        j = j + 1
+    }
+    if dead.len() == 0 { return null }
+    return { rule: "unreachable_after_jump", at: idx, action: "remove_list", list: dead }
+}
+
+# Jump to the very next label: the jump itself is a no-op when the label
+# immediately follows and no other anchor sits between.
+fn pmt_jump_to_next_label(program, idx) {
+    let t = program[idx]
+    if !pef_is_unconditional_jump(t) { return null }
+    if t.targets.len() != 1 { return null }
+    let j = idx + 1
+    while j < program.len() {
+        let n = program[j]
+        if n.kind == asm_kind_label() {
+            if n.ops[0] == t.targets[0] {
+                return { rule: "jump_to_next_label", at: idx, action: "remove" }
+            }
+            return null
+        }
+        if pef_is_anchor(n) { return null }
+        j = j + 1
+    }
+    return null
+}
+
+# Adjacent pair the effect model proves commutes and where the second record
+# fully shadows the first (same op, same operands, both pure data): duplicate.
+fn pmt_duplicate_data(program, idx) {
+    if idx + 1 >= program.len() { return null }
+    let a = program[idx]
+    let b = program[idx + 1]
+    if a.kind != asm_kind_data() or b.kind != asm_kind_data() { return null }
+    if a.op != b.op { return null }
+    if a.ops.len() != b.ops.len() { return null }
+    if a.defs.len() == 0 { return null }
+    let i = 0
+    while i < a.ops.len() {
+        if a.ops[i] != b.ops[i] { return null }
+        i = i + 1
+    }
+    if !pef_swappable(a, b) { return null }
+    return { rule: "duplicate_data", at: idx + 1, action: "remove" }
+}

@@ -1,5 +1,6 @@
 //! Typed, bounded, non-SSA MIR. No host addresses or executable source payloads.
 use std::collections::VecDeque;
+pub mod interchange;
 pub const MAX_FUNCTIONS: usize = 256;
 pub const MAX_SLOTS: usize = 256;
 pub const MAX_PARAMS: usize = 32;

@@ -1,0 +1,119 @@
+# Mz Universal Backend — MIR instruction model (adapted from mir/instruction.mz).
+#
+# The interchange JSON is parsed by the runtime `json` module; the resulting
+# nested maps/arrays ARE the in-memory MIR model (documented adaptation: the
+# Mozhi runtime's dynamic objects replace the Rust structs one-to-one, field
+# for field). This module provides the structural queries the Rust side
+# implements as Inst::reads()/Inst::dst()/Term::edges(), so every consumer
+# (verifier, optimizer, register allocator, selectors) sees identical facts.
+# Prefix: `mop_`.
+
+# --- instruction opcode names (interchange v1) ------------------------------
+
+fn mop_const() { return "const" }
+fn mop_copy() { return "copy" }
+fn mop_binary() { return "binary" }
+fn mop_truthy() { return "truthy" }
+fn mop_not() { return "not" }
+fn mop_neg() { return "neg" }
+fn mop_call() { return "call" }
+fn mop_print() { return "print" }
+
+fn mop_is_bin(op) {
+    if op == "add" { return true }
+    if op == "sub" { return true }
+    if op == "mul" { return true }
+    if op == "div" { return true }
+    if op == "rem" { return true }
+    if op == "eq" { return true }
+    if op == "ne" { return true }
+    if op == "lt" { return true }
+    if op == "le" { return true }
+    if op == "gt" { return true }
+    if op == "ge" { return true }
+    return false
+}
+
+fn mop_bin_is_cmp(op) {
+    if op == "eq" { return true }
+    if op == "ne" { return true }
+    if op == "lt" { return true }
+    if op == "le" { return true }
+    if op == "gt" { return true }
+    if op == "ge" { return true }
+    return false
+}
+
+# Commutativity is needed by the peephole matcher and constant folder; it is
+# safe for + and * on the integer subset (no float NaN ordering involved).
+fn mop_bin_is_commutative(op) {
+    if op == "add" { return true }
+    if op == "mul" { return true }
+    if op == "eq" { return true }
+    if op == "ne" { return true }
+    return false
+}
+
+# --- structural queries ------------------------------------------------------
+
+fn mop_dst(inst) {
+    if inst.op == "print" { return -1 }
+    return inst.dst
+}
+
+# Slots read by the instruction (order: lhs before rhs, args in call order).
+fn mop_uses(inst) {
+    if inst.op == "copy" { return [inst.src] }
+    if inst.op == "truthy" { return [inst.src] }
+    if inst.op == "not" { return [inst.src] }
+    if inst.op == "neg" { return [inst.src] }
+    if inst.op == "print" { return [inst.src] }
+    # Comparison ops travel as their own names ("lt", "eq", ...) — the
+    # mop_is_bin guard covers arithmetic and comparisons alike.
+    if inst.op == "binary" { return [inst.lhs, inst.rhs] }
+    if mop_is_bin(inst.op) { return [inst.lhs, inst.rhs] }
+    if inst.op == "call" { return inst.args }
+    return []
+}
+
+fn mop_term_uses(term) {
+    if term.op == "return" { return [term.slot] }
+    if term.op == "branch" { return [term.cond] }
+    return []
+}
+
+fn mop_term_edges(term) {
+    if term.op == "jump" { return [term.block] }
+    if term.op == "branch" { return [term.yes, term.no] }
+    return []
+}
+
+# Constant tags (see compiler/mir/src/interchange.rs).
+fn mop_const_tag(value) {
+    if value.has("int") { return "int" }
+    if value.has("int_str") { return "int_str" }
+    if value.has("float_bits") { return "float_bits" }
+    if value.has("bool") { return "bool" }
+    if value.has("string") { return "string" }
+    return "unknown"
+}
+
+# The |v| < 2^53 guard: integers above the f64-exact range must never be
+# folded in the Mozhi backend (its arithmetic is f64-based), only materialized.
+fn mop_const_safe_int(value) {
+    if mop_const_tag(value) != "int" { return false }
+    let v = value.int
+    let limit = 9007199254740992
+    if v < 0 { v = -v }
+    return v < limit
+}
+
+fn mop_const_type(value) {
+    let tag = mop_const_tag(value)
+    if tag == "int" { return "Number" }
+    if tag == "int_str" { return "Number" }
+    if tag == "float_bits" { return "Number" }
+    if tag == "bool" { return "Bool" }
+    if tag == "string" { return "String" }
+    return "invalid"
+}

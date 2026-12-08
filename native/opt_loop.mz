@@ -1,0 +1,177 @@
+# Mz Universal Backend — loop analysis + CFG simplification
+# (optimizer/loop.mz).
+#
+# Two real, exactly behavior-preserving transformations:
+#   1. Branch-to-jump: a Branch whose condition is a locally-defined constant
+#      becomes an unconditional Jump to the taken side.
+#   2. Unreachable block removal with full edge renumbering (a pass may make
+#      blocks unreachable; MIR verify() rejects unreachable blocks, so the
+#      cleanup is mandatory, not cosmetic).
+# Natural-loop detection (back edges) is provided for the roadmap and for
+# tests that assert loop shapes are recognized.
+# Functional pass: returns a transformed copy. Prefix: `olp_`.
+
+import mir_model
+
+# --- natural loops (back edges: target precedes source in BFS order) --------
+
+fn olp_back_edges(f) {
+    let n = f.blocks.len()
+    let order = []
+    let seen = []
+    let i = 0
+    while i < n { seen.push(false); i = i + 1 }
+    let queue = [0]
+    let qi = 0
+    while qi < queue.len() {
+        let b = queue[qi]
+        qi = qi + 1
+        if seen[b] { continue }
+        seen[b] = true
+        order.push(b)
+        let edges = mop_term_edges(f.blocks[b].term)
+        let ei = 0
+        while ei < edges.len() {
+            let e = edges[ei]
+            if e < n and !seen[e] { queue.push(e) }
+            ei = ei + 1
+        }
+    }
+    let pos = []
+    let i = 0
+    while i < n { pos.push(-1); i = i + 1 }
+    let i = 0
+    while i < order.len() {
+        pos[order[i]] = i
+        i = i + 1
+    }
+    let back = []
+    let bi = 0
+    while bi < n {
+        if pos[bi] >= 0 {
+            let edges = mop_term_edges(f.blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if e < n and pos[e] >= 0 and pos[e] <= pos[bi] {
+                    back.push([bi, e])
+                }
+                ei = ei + 1
+            }
+        }
+        bi = bi + 1
+    }
+    return back
+}
+
+# --- branch-to-jump on locally constant conditions --------------------------
+
+fn olp_prev_const(insts, upto, slot) {
+    let i = upto - 1
+    while i >= 0 {
+        let prev = insts[i]
+        if prev.op == "const" and prev.dst == slot {
+            return prev.value
+        }
+        if mop_dst(prev) == slot {
+            return null
+        }
+        i = i - 1
+    }
+    return null
+}
+
+# Whole-module CFG simplification. Returns { prog, changed }.
+fn olp_module(prog) {
+    let changed = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+
+        # 1. constant branches -> jumps (rebuild blocks)
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let term = b.term
+            if term.op == "branch" {
+                let cv = olp_prev_const(b.instructions, b.instructions.len(), term.cond)
+                if cv != null {
+                    let truth = false
+                    let tag = mop_const_tag(cv)
+                    if tag == "int" { truth = cv.int != 0 }
+                    if tag == "bool" { truth = cv.bool }
+                    let target = term.no
+                    if truth { target = term.yes }
+                    term = { op: "jump", block: target }
+                    changed = changed + 1
+                }
+            }
+            blocks.push({ instructions: b.instructions, term: term })
+            bi = bi + 1
+        }
+        let fb = { name: f.name, params: f.params, slots: f.slots, blocks: blocks }
+
+        # 2. drop unreachable blocks with edge renumbering
+        let n = fb.blocks.len()
+        let reach = []
+        let i = 0
+        while i < n { reach.push(false); i = i + 1 }
+        let queue = [0]
+        let qi = 0
+        while qi < queue.len() {
+            let b = queue[qi]
+            qi = qi + 1
+            if reach[b] { continue }
+            reach[b] = true
+            let edges = mop_term_edges(fb.blocks[b].term)
+            let ei = 0
+            while ei < edges.len() {
+                if edges[ei] < n { queue.push(edges[ei]) }
+                ei = ei + 1
+            }
+        }
+        let unreachable = 0
+        let i = 0
+        while i < n {
+            if !reach[i] { unreachable = unreachable + 1 }
+            i = i + 1
+        }
+        if unreachable > 0 {
+            changed = changed + unreachable
+            let map = []
+            let next = 0
+            let i = 0
+            while i < n {
+                if reach[i] {
+                    map.push(next)
+                    next = next + 1
+                } else {
+                    map.push(-1)
+                }
+                i = i + 1
+            }
+            let kept = []
+            let i = 0
+            while i < n {
+                if reach[i] {
+                    let b = fb.blocks[i]
+                    let term = b.term
+                    if term.op == "jump" {
+                        term = { op: "jump", block: map[term.block] }
+                    } else if term.op == "branch" {
+                        term = { op: "branch", cond: term.cond, yes: map[term.yes], no: map[term.no] }
+                    }
+                    kept.push({ instructions: b.instructions, term: term })
+                }
+                i = i + 1
+            }
+            fb.blocks = kept
+        }
+
+        fns.push(fb)
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, changed: changed }
+}

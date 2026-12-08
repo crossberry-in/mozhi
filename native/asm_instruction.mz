@@ -1,0 +1,137 @@
+# Mz Universal Backend — structured assembly instruction model
+# (adapted from asm/instruction.mz).
+#
+# Spec section 4: every instruction describes opcode, operands, register
+# reads, register writes, memory reads/writes, condition flag effects,
+# control-flow effects and side effects. Plain-text rewriting is never the
+# optimizer's representation — the peephole passes reason over these facts.
+# Unknown instructions are preserved conservatively (treated as potentially
+# touching everything). Prefix: `asm_`.
+
+# --- instruction kinds -------------------------------------------------------
+
+fn asm_kind_data() { return "data" }        # mov/ldr/str/arith — rewriteable
+fn asm_kind_branch() { return "branch" }    # b/b.cond/cbz — control flow
+fn asm_kind_call() { return "call" }        # bl — clobbers caller state
+fn asm_kind_ret() { return "ret" }          # ret — terminates block
+fn asm_kind_label() { return "label" }      # local anchor, no encoding
+fn asm_kind_directive() { return "directive" }  # .text/.global/...
+fn asm_kind_unknown() { return "unknown" }  # preserved conservatively
+
+# --- flag effects ------------------------------------------------------------
+
+fn asm_flag_none() { return "none" }
+fn asm_flag_write() { return "write" }      # instruction writes NZCV
+fn asm_flag_read() { return "read" }        # instruction reads NZCV
+fn asm_flag_rw() { return "rw" }
+
+# --- constructors ------------------------------------------------------------
+# Common shape:
+#   { kind, op, ops: [operand strings], defs: [reg names written],
+#     uses: [reg names read], mem_read: bool, mem_write: bool,
+#     flags: none|write|read|rw, cf: "fallthrough"|"jump"|"branch"|"call"|"ret",
+#     targets: [label names], side_effect: bool, removable: bool }
+
+fn asm_inst(op, kind) {
+    return {
+        op: op, kind: kind, ops: [],
+        defs: [], uses: [],
+        mem_read: false, mem_write: false,
+        flags: asm_flag_none(),
+        cf: "fallthrough",
+        targets: [],
+        side_effect: kind == asm_kind_call() or kind == asm_kind_ret(),
+        removable: kind == asm_kind_data()
+    }
+}
+
+fn asm_with_defs(i, defs) { i.defs = defs; return i }
+fn asm_with_uses(i, uses) { i.uses = uses; return i }
+fn asm_with_ops(i, ops) { i.ops = ops; return i }
+fn asm_with_mem(i, read, write) {
+    i.mem_read = read
+    i.mem_write = write
+    if read or write { i.side_effect = true; i.removable = false }
+    return i
+}
+fn asm_with_flags(i, f) {
+    i.flags = f
+    if f != asm_flag_none() { i.side_effect = true; i.removable = false }
+    return i
+}
+fn asm_with_cf(i, cf, targets) {
+    i.cf = cf
+    i.targets = targets
+    if cf != "fallthrough" { i.side_effect = true; i.removable = false }
+    return i
+}
+
+# A conservative "unknown" record: never rewritten, never removed, assumed
+# to read and write everything (spec: unknown instructions must be preserved
+# conservatively).
+fn asm_unknown(op_text) {
+    let i = asm_inst(op_text, asm_kind_unknown())
+    i.side_effect = true
+    i.removable = false
+    return i
+}
+
+# --- queries -----------------------------------------------------------------
+
+fn asm_is_control(i) {
+    return i.kind == asm_kind_branch() or i.kind == asm_kind_call() or i.kind == asm_kind_ret()
+}
+
+fn asm_clobbers(i, reg) {
+    let di = 0
+    while di < i.defs.len() {
+        if i.defs[di] == reg { return true }
+        di = di + 1
+    }
+    if i.kind == asm_kind_unknown() { return true }
+    return false
+}
+
+fn asm_reads_reg(i, reg) {
+    let ui = 0
+    while ui < i.uses.len() {
+        if i.uses[ui] == reg { return true }
+        ui = ui + 1
+    }
+    if i.kind == asm_kind_unknown() { return true }
+    return false
+}
+
+# Can this instruction be deleted without changing behavior, given `live`
+# (array of register names live immediately after it)? A data instruction is
+# dead when nothing live depends on it and it has no side effects.
+fn asm_dead(i, live) {
+    if !i.removable { return false }
+    if i.side_effect { return false }
+    let di = 0
+    while di < i.defs.len() {
+        if reg_live_contains(live, i.defs[di]) { return false }
+        di = di + 1
+    }
+    return i.defs.len() > 0
+}
+
+# Flag interposition safety: may `a` be moved/replaced across `b`?
+# Safe only when neither instruction interacts with the other's effects.
+fn asm_commutes(a, b) {
+    if a.kind == asm_kind_unknown() or b.kind == asm_kind_unknown() { return false }
+    if a.kind == asm_kind_branch() or b.kind == asm_kind_branch() { return false }
+    if a.kind == asm_kind_call() or b.kind == asm_kind_call() { return false }
+    if a.kind == asm_kind_ret() or b.kind == asm_kind_ret() { return false }
+    # flag interactions
+    let aw = a.flags == asm_flag_write() or a.flags == asm_flag_rw()
+    let br = b.flags == asm_flag_read() or b.flags == asm_flag_rw()
+    if aw and br { return false }
+    let bw = b.flags == asm_flag_write() or b.flags == asm_flag_rw()
+    let ar = a.flags == asm_flag_read() or a.flags == asm_flag_rw()
+    if bw and ar { return false }
+    # memory interactions
+    if a.mem_write and (b.mem_read or b.mem_write) { return false }
+    if b.mem_write and (a.mem_read or a.mem_write) { return false }
+    return true
+}

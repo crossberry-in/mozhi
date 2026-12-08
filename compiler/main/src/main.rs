@@ -26,10 +26,24 @@ fn load(path: &Path) -> Result<Module, String> {
     let b = read_bounded(path, mozhi_mzx::MAX_FILE)?;
     if path.extension().is_some_and(|x| x == "mzx") || b.starts_with(b"MZX\0") {
         mozhi_mzx::decode_program(&b)
+    } else if is_interchange(path, &b) {
+        let s = std::str::from_utf8(&b).map_err(|_| "MIR002: interchange is not UTF-8")?;
+        mozhi_mir::interchange::from_interchange(s)
     } else {
         let s = std::str::from_utf8(&b).map_err(|_| "SRC001: invalid UTF-8 source")?;
         mozhi_frontend::compile(s)
     }
+}
+/// Interchange inputs are recognized by the documented extension or by
+/// content sniffing, so `mz run program.mir.json` works without flags.
+fn is_interchange(path: &Path, b: &[u8]) -> bool {
+    let by_ext = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".mir.json"));
+    let by_magic = b.starts_with(b"{\"format\":\"mozhi-mir-interchange\"")
+        || b.trim_ascii_start().starts_with(b"{\"format\":\"mozhi-mir-interchange\"");
+    by_ext || by_magic
 }
 fn output(path: &Path, input: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
     if let (Ok(a), Ok(b)) = (fs::canonicalize(path), fs::canonicalize(input)) {
@@ -101,6 +115,10 @@ Usage: mz [--json] <command> <file> [options]\n\
   run [file.mz|file.mzx|-] [--fuel N] [--deny-output] [--stats]\n\
   build [file.mz|file.mzx|-] [-o output.mzx] [--standalone]\n\
   check <file.mz>    compile and verify, without executing\n\
+  export <file> [-o out.mir.json]  write the versioned MIR interchange v1\n\
+  build <file> --backend=mozhi|rust|both --target=arm64|x86_64 --mode=native\n\
+                     drive the Mozhi-written backend (native/); rust stays\n\
+                     the default and the fallback\n\
   verify <file.mzx>  validate the MZX format and MIR, without executing\n\
   inspect <file.mzx> bounded non-executable format/MIR summary\n\
   build [file] --format mzx --mode portable [-o app.mzx]  package 2.0, scalar MIR only\n\
@@ -153,12 +171,27 @@ fn cli(args: &[String]) -> Result<(), String> {
     let command = &args[0];
     if !matches!(
         command.as_str(),
-        "run" | "build" | "check" | "verify" | "inspect"
+        "run" | "build" | "check" | "verify" | "inspect" | "export"
     ) {
         return Err(format!("CLI003: unknown command '{command}'"));
     }
+    // Spec-style `--flag=value` is accepted for the backend build options,
+    // alongside the space-separated form (`--backend mozhi`). Splitting is
+    // purely syntactic; validation below is unchanged.
+    let norm: Vec<String> = args
+        .iter()
+        .flat_map(|a| {
+            let split = ["--backend=", "--target=", "--mode=", "--format="]
+                .iter()
+                .find_map(|pfx| a.strip_prefix(pfx).map(|v| (&pfx[..pfx.len() - 1], v)));
+            match split {
+                Some((flag, value)) => vec![flag.to_string(), value.to_string()],
+                None => vec![a.clone()],
+            }
+        })
+        .collect();
     let from_stdin = args.get(1).is_some_and(|s| s == "-");
-    if from_stdin && !matches!(command.as_str(), "run" | "build" | "check") {
+    if from_stdin && !matches!(command.as_str(), "run" | "build" | "check" | "export") {
         return Err("CLI003: stdin is source-only; verify/inspect require an MZX file".into());
     }
     let explicit = args
@@ -184,26 +217,27 @@ fn cli(args: &[String]) -> Result<(), String> {
     let mut format: Option<String> = None;
     let mut mode: Option<String> = None;
     let mut target: Option<String> = None;
-    while p < args.len() {
-        match args[p].as_str() {
+    let mut backend: Option<String> = None;
+    while p < norm.len() {
+        match norm[p].as_str() {
             "-O0" if matches!(command.as_str(), "build" | "run" | "check") => optimize = false,
             "-O1" if matches!(command.as_str(), "build" | "run" | "check") => optimize = true,
             "--format" | "--mode" | "--target" if command == "build" => {
-                let flag = args[p].as_str();
+                let flag = norm[p].as_str();
                 p += 1;
-                let value = args.get(p).ok_or_else(|| format!("CLI003: {flag} requires a value"))?;
+                let value = norm.get(p).ok_or_else(|| format!("CLI003: {flag} requires a value"))?;
                 let slot = match flag { "--format" => &mut format, "--mode" => &mut mode, _ => &mut target };
                 if slot.is_some() { return Err(format!("CLI003: duplicate {flag}")); }
                 *slot = Some(value.clone());
             }
-            "-o" if command == "build" => {
+            "-o" if matches!(command.as_str(), "build" | "export") => {
                 p += 1;
                 if output_flag {
                     return Err("CLI003: duplicate output option".into());
                 }
                 output_flag = true;
                 out = Some(PathBuf::from(
-                    args.get(p).ok_or("CLI003: -o requires a path")?,
+                    norm.get(p).ok_or("CLI003: -o requires a path")?,
                 ));
             }
             "--standalone" if command == "build" => {
@@ -214,11 +248,22 @@ fn cli(args: &[String]) -> Result<(), String> {
             }
             "--fuel" if command == "run" => {
                 p += 1;
-                limits.fuel = args
+                limits.fuel = norm
                     .get(p)
                     .ok_or("CLI003: missing fuel")?
                     .parse()
                     .map_err(|_| "CLI003: invalid fuel")?;
+            }
+            "--backend" if command == "build" => {
+                p += 1;
+                let value = norm.get(p).ok_or("CLI003: --backend requires a value")?;
+                if backend.is_some() {
+                    return Err("CLI003: duplicate --backend".into());
+                }
+                if !matches!(value.as_str(), "rust" | "mozhi" | "both") {
+                    return Err("CLI003: --backend must be rust, mozhi or both".into());
+                }
+                backend = Some(value.clone());
             }
             "--deny-output" if command == "run" => limits.allow_output = false,
             "--stats" if command == "run" => stats = true,
@@ -232,8 +277,28 @@ fn cli(args: &[String]) -> Result<(), String> {
         p += 1;
     }
     let package_output = format.as_deref() == Some("mzx");
-    if format.is_none() && (mode.is_some() || target.is_some()) {
+    if backend.is_none() && format.is_none() && (mode.is_some() || target.is_some()) {
         return Err("CLI003: --mode/--target require explicit --format".into());
+    }
+    if backend.is_some() && command != "build" {
+        return Err("CLI003: --backend requires 'mz build'".into());
+    }
+    if backend.is_some() {
+        // Backend builds are native executables; --mode=native is accepted for
+        // spec compatibility, anything else (or --format) does not apply.
+        if let Some(md) = mode.as_deref() {
+            if md != "native" {
+                return Err(format!("CLI003: backend builds support --mode native only (got '{md}')"));
+            }
+        }
+        if format.is_some() {
+            return Err("CLI003: --format does not apply to backend builds".into());
+        }
+    }
+    if let Some(b) = backend.as_deref() {
+        if b != "rust" && !matches!(target.as_deref(), Some("arm64") | Some("x86_64") | Some("riscv64") | None) {
+            return Err(format!("CLI003: backend '{b}' does not support target '{}'", target.as_deref().unwrap_or("")));
+        }
     }
     if let Some(kind) = format.as_deref() {
         if standalone { return Err("CLI003: do not combine standalone project/flag mode with --format; use an explicit input or a mzx project mode".into()); }
@@ -330,7 +395,30 @@ fn cli(args: &[String]) -> Result<(), String> {
             println!("checked (experimental scalar profile)");
             Ok(())
         }
+        "export" => {
+            // Versioned interchange for the Mozhi-written backend (native/).
+            m.verify()?;
+            let output_path = out.unwrap_or_else(|| {
+                let mut s = path.to_path_buf().into_os_string();
+                s.push(".mir.json");
+                PathBuf::from(s)
+            });
+            let text = mozhi_mir::interchange::to_interchange(&m);
+            output(&output_path, path, text.as_bytes(), false)?;
+            println!("exported {} (interchange v{})", output_path.display(), mozhi_mir::interchange::FORMAT_VERSION);
+            Ok(())
+        }
         "build" => {
+            if backend.is_some() && !from_stdin {
+                return native_backend::build(
+                    path,
+                    &m,
+                    backend.as_deref().unwrap(),
+                    target.as_deref().unwrap_or(host_target()),
+                    optimize,
+                    out.as_deref(),
+                );
+            }
             let data = if package_output {
                 // A bounded canonical name, not a filesystem path in the package.
                 let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| *s != "-").unwrap_or("app");
@@ -355,6 +443,309 @@ fn cli(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => unreachable!(),
+    }
+}
+/// Host target name used when --target is omitted.
+fn host_target() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    }
+}
+/// Bridge between the Rust toolchain and the Mozhi-written backend (native/).
+/// The backend itself is .mz code executed by the interpreter; from here it is
+/// driven as a deterministic, sandboxed subprocess. The Rust backend stays the
+/// default and the fallback for every failure path.
+mod native_backend {
+    use super::{output, read_bounded};
+    use mozhi_mir::Module;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    struct Toolchain {
+        interpreter: Option<PathBuf>,
+        backend_dir: PathBuf,
+    }
+
+    fn discover() -> Result<Toolchain, String> {
+        // native/ lives at the repository root, three levels above compiler/main.
+        let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../native");
+        let backend_dir = backend_dir.canonicalize().unwrap_or(backend_dir);
+        let interpreter = std::env::var_os("MOZHI_INTERPRETER")
+            .map(PathBuf::from)
+            .or_else(|| which("mozhi"))
+            .or_else(|| which("mz"))
+            .or_else(|| {
+                let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../interpreter/build/mozhi");
+                repo.canonicalize().ok()
+            });
+        Ok(Toolchain { interpreter, backend_dir })
+    }
+
+    fn which(name: &str) -> Option<PathBuf> {
+        let paths = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn run_mozhi_backend(
+        tool: &Toolchain,
+        interchange: &Path,
+        target: &str,
+        opt: &str,
+        out_s: &Path,
+        workdir: &Path,
+    ) -> Result<String, String> {
+        let interpreter = tool
+            .interpreter
+            .as_ref()
+            .ok_or("BLD001: backend=mozhi needs the Mozhi interpreter (set MOZHI_INTERPRETER or put 'mozhi' on PATH)")?;
+        let main_mz = tool.backend_dir.join("main.mz");
+        if !main_mz.is_file() {
+            return Err(format!("BLD001: Mozhi backend entry not found: {}", main_mz.display()));
+        }
+        let out_str = out_s.to_str().ok_or("BLD001: output path must be UTF-8")?;
+        let in_str = interchange.to_str().ok_or("BLD001: interchange path must be UTF-8")?;
+        // The interpreter resolves `import` against its working directory, so
+        // the backend is driven from native/ exactly like the test runner;
+        // --cwd re-roots the fs sandbox at the user's build directory, which
+        // must contain the interchange and receive the assembly output.
+        let out_run = Command::new(interpreter)
+            .arg(&main_mz)
+            .args([
+                "build",
+                in_str,
+                "--cwd",
+                workdir.to_str().ok_or("BLD001: workdir path must be UTF-8")?,
+                "--target",
+                target,
+                "--opt",
+                opt,
+                "--out",
+                out_str,
+            ])
+            .current_dir(&tool.backend_dir)
+            .env_remove("MOZHI_FUEL")
+            .output()
+            .map_err(|e| format!("BLD001: cannot run Mozhi backend: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out_run.stdout).to_string();
+        if !out_run.status.success() {
+            let stderr = String::from_utf8_lossy(&out_run.stderr);
+            let detail = stdout.trim();
+            return Err(format!(
+                "BLD001: Mozhi backend failed: {}{}",
+                if detail.is_empty() { stderr.trim() } else { detail },
+                ""
+            ));
+        }
+        Ok(stdout)
+    }
+
+    fn assemble_and_link(
+        asm: &Path,
+        exe: &Path,
+        target: &str,
+    ) -> Result<(), String> {
+        // Cross gcc when installed; zig cc is the portable fallback that
+        // assembles .s for every supported triple from one toolchain.
+        let (gcc, triple): (&str, &str) = match target {
+            "arm64" => ("aarch64-linux-gnu-gcc", "aarch64-linux-musl"),
+            "riscv64" => ("riscv64-linux-gnu-gcc", "riscv64-linux-musl"),
+            "x86_64" => ("cc", ""),
+            other => return Err(format!("BLD001: no assembler driver for target '{other}'")),
+        };
+        if triple.is_empty() || which(gcc).is_some() {
+            let extra: &[&str] = if triple.is_empty() { &["-O2"] } else { &["-static", "-O2"] };
+            let status = Command::new(gcc)
+                .args(extra)
+                .arg(asm)
+                .arg("-o")
+                .arg(exe)
+                .status()
+                .map_err(|e| format!("BLD001: cannot run '{gcc}' ({e}); install the target C toolchain"))?;
+            if !status.success() {
+                return Err(format!("BLD001: '{gcc}' failed to assemble {}", asm.display()));
+            }
+            return Ok(());
+        }
+        let zig = std::env::var_os("MOZHI_ZIG")
+            .map(PathBuf::from)
+            .or_else(|| which("zig"))
+            .ok_or_else(|| format!("BLD001: no cross assembler for target '{target}'; install the target gcc or zig"))?;
+        let status = Command::new(zig)
+            .args(["cc", "-target", triple, "-O2"])
+            .arg(asm)
+            .arg("-o")
+            .arg(exe)
+            .status()
+            .map_err(|e| format!("BLD001: cannot run zig cc ({e})"))?;
+        if !status.success() {
+            return Err(format!("BLD001: zig cc failed to assemble {}", asm.display()));
+        }
+        Ok(())
+    }
+
+    fn run_and_capture(exe: &Path, workdir: &Path) -> Result<(i32, String, String), String> {
+        let out = Command::new(exe)
+            .current_dir(workdir)
+            .output()
+            .map_err(|e| format!("BLD001: cannot execute {}: {e}", exe.display()))?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    }
+
+    /// Cross-target differential runs go through qemu-user; the emulator is
+    /// discovered from MOZHI_QEMU_<ARCH> or PATH. None found -> Ok(None), so
+    /// the caller reports execution as skipped instead of failing the build
+    /// (assembly + link already verified the target pipeline).
+    fn run_target_capture(
+        exe: &Path,
+        workdir: &Path,
+        target: &str,
+    ) -> Result<Option<(i32, String, String)>, String> {
+        let host_matches = (target == "x86_64" && !cfg!(target_arch = "aarch64"))
+            || (target == "arm64" && cfg!(target_arch = "aarch64"));
+        if host_matches {
+            return Ok(Some(run_and_capture(exe, workdir)?));
+        }
+        let qemu = match target {
+            "arm64" => std::env::var_os("MOZHI_QEMU_AARCH64").map(PathBuf::from),
+            "riscv64" => std::env::var_os("MOZHI_QEMU_RISCV64").map(PathBuf::from),
+            _ => None,
+        }
+        .or_else(|| which(match target {
+            "arm64" => "qemu-aarch64",
+            "riscv64" => "qemu-riscv64",
+            _ => "qemu-x86_64",
+        }));
+        let Some(qemu) = qemu else { return Ok(None) };
+        let out = Command::new(qemu.clone())
+            .arg(exe)
+            .current_dir(workdir)
+            .output()
+            .map_err(|e| format!("BLD001: cannot execute {} under {}: {e}", exe.display(), qemu.display()))?;
+        Ok(Some((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )))
+    }
+
+    pub fn build(
+        input: &Path,
+        m: &Module,
+        backend: &str,
+        target: &str,
+        optimize: bool,
+        out_flag: Option<&Path>,
+    ) -> Result<(), String> {
+        let tool = discover()?;
+        let workdir = std::env::current_dir().map_err(|e| format!("BLD001: {e}"))?;
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| *s != "-")
+            .unwrap_or("app")
+            .to_string();
+        let opt = if optimize { "O1" } else { "O0" };
+
+        // 1. Verified interchange export (the single Rust → Mozhi channel).
+        m.verify()?;
+        let interchange_path = workdir.join(format!(".{stem}.mir.json"));
+        output(
+            &interchange_path,
+            input,
+            mozhi_mir::interchange::to_interchange(m).as_bytes(),
+            false,
+        )?;
+
+        let mozhi_out = match out_flag {
+            Some(p) => p.to_path_buf(),
+            None => workdir.join(format!("{stem}-{target}")),
+        };
+        let rust_out = workdir.join(format!("{stem}-rust"));
+
+        match backend {
+            "mozhi" => {
+                let asm = workdir.join(format!("{stem}-{target}.s"));
+                let log = run_mozhi_backend(&tool, &interchange_path, target, opt, &asm, &workdir)?;
+                if !log.trim().is_empty() {
+                    print!("{log}");
+                }
+                assemble_and_link(&asm, &mozhi_out, target)?;
+                println!("built {} (backend=mozhi, target={target}, {opt})", mozhi_out.display());
+                Ok(())
+            }
+            "rust" => {
+                let rust_target = match out_flag {
+                    Some(p) => p.to_path_buf(),
+                    None => rust_out,
+                };
+                build_rust(&rust_target, input, m)?;
+                println!("built {} (backend=rust)", rust_target.display());
+                Ok(())
+            }
+            "both" => {
+                // Differential build: same interchange through both backends,
+                // then behavioral comparison of the two executables. Cross
+                // targets run under qemu-user when an emulator is available;
+                // otherwise execution is skipped and reported honestly.
+                build_rust(&rust_out, input, m)?;
+                let asm = workdir.join(format!("{stem}-{target}.s"));
+                run_mozhi_backend(&tool, &interchange_path, target, opt, &asm, &workdir)?;
+                assemble_and_link(&asm, &mozhi_out, target)?;
+                // The Rust output is always a host binary (lazy JIT image);
+                // only the Mozhi side needs target-aware execution.
+                let r = run_and_capture(&rust_out, &workdir)?;
+                let z = run_target_capture(&mozhi_out, &workdir, target)?;
+                match z {
+                    Some(z) => {
+                        let (match_status, match_stdout, match_stderr) =
+                            (r.0 == z.0, r.1 == z.1, r.2 == z.2);
+                        println!(
+                            "differential: exit {} stdout {} stderr {}",
+                            if match_status { "match" } else { "MISMATCH" },
+                            if match_stdout { "match" } else { "MISMATCH" },
+                            if match_stderr { "match" } else { "MISMATCH" }
+                        );
+                        if !(match_status && match_stdout && match_stderr) {
+                            return Err(format!(
+                                "BLD001: differential mismatch rust={} mozhi={}",
+                                rust_out.display(),
+                                mozhi_out.display()
+                            ));
+                        }
+                        println!("built {} (backend=both, outputs equivalent)", mozhi_out.display());
+                        Ok(())
+                    }
+                    _ => {
+                        println!(
+                            "differential: execution skipped (no emulator for {target}; assembly verified)"
+                        );
+                        println!("built {} (backend=both, target={target}, {opt})", mozhi_out.display());
+                        Ok(())
+                    }
+                }
+            }
+            _ => Err("CLI003: unreachable backend".into()),
+        }
+    }
+
+    fn build_rust(out: &Path, input: &Path, m: &Module) -> Result<(), String> {
+        // The existing Rust path: MZX package + standalone image with the lazy JIT.
+        let data = mozhi_mzx::encode(m)?;
+        let mz_cli = std::env::current_exe().map_err(|e| e.to_string())?;
+        let image = super::standalone::build(read_bounded(&mz_cli, 128 << 20)?, &data)?;
+        output(out, input, &image, true)
     }
 }
 fn json_escape(s: &str) -> String {

@@ -1,0 +1,32 @@
+# Mz Universal Backend — MIR type helpers (adapted from mir/types.mz).
+#
+# MIR types arrive from the interchange as the strings "Number" | "Bool" |
+# "String". These helpers keep every other module honest about which type it
+# is holding. Prefix: `mty_`.
+
+fn mty_is_number(t) { return t == "Number" }
+fn mty_is_bool(t) { return t == "Bool" }
+fn mty_is_string(t) { return t == "String" }
+
+fn mty_is_known(t) {
+    if mty_is_number(t) { return true }
+    if mty_is_bool(t) { return true }
+    if mty_is_string(t) { return true }
+    return false
+}
+
+# Comparison binops produce Bool; arithmetic binops produce Number.
+fn mty_bin_result_is_bool(op) {
+    if op == "eq" { return true }
+    if op == "ne" { return true }
+    if op == "lt" { return true }
+    if op == "le" { return true }
+    if op == "gt" { return true }
+    if op == "ge" { return true }
+    return false
+}
+
+# Slot-name used by diagnostics: human readable, zero-based.
+fn mty_slot_label(idx) {
+    return "slot " + string(idx)
+}

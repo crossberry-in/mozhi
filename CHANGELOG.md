@@ -4,6 +4,48 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.13.1] — 2026-12-08 — Self-implemented native backend
+
+### Mozhi-written native backend (`native/`)
+
+- New backend for the MIR interchange **implemented in Mozhi itself**
+  (`native/*.mz`, ~4.8k lines): MIR verifier, integer-profile optimizer
+  (constant folding, strength reduction, dead code elimination, CFG
+  simplification), structured peephole optimizer (7 rule families, deterministic
+  and idempotent, full effect model for flags/memory/control flow), backward
+  liveness + linear-scan register allocator with spilling, and instruction
+  selection/assembly emission for **AArch64, x86-64 and RISC-V (RV64)**.
+- The Rust toolchain exports a versioned MIR interchange
+  (`mozhi-mir-interchange` v1, `mz export`) — the single verified channel into
+  the Mozhi backend; malformed, wrong-version or semantically invalid input is
+  refused with structured diagnostics and never miscompiled.
+- CLI: `mz build app.mz --backend=mozhi|rust|both --target=arm64|x86_64|riscv64
+  --mode=native`. `both` is a differential build that runs both executables and
+  compares exit status/stdout/stderr (qemu-user aware for cross targets).
+  `--backend=value` and `--backend value` both accepted; `rust` remains the
+  default and the fallback; all existing commands unchanged.
+- Levels O0 (no optional opts) / O1 (local) / O2 (+CFG, liveness-based dead
+  assignment removal) / O3 (iterated fixpoint); every pass re-verified, failing
+  passes roll back (`NAT004`).
+- Tests: `tests/native_mz_backend_test.py` — differential matrix (5 programs ×
+  3 targets × 4 levels, arm64/riscv64 under qemu), negative interchange tests,
+  `verify`/`selftest` commands, and byte-identical determinism per
+  (target, level). Wired into `make -C interpreter test`.
+- Benchmarks: `bench/native_backend_compare.py` (repeated-run medians; Rust JIT
+  image vs Mozhi backend O0–O3: run time, compile time, size, RSS).
+- Docs: `docs/BACKEND_MOZHI_NATIVE.md` (architecture, CLI, testing, honest
+  limitations — integer profile only, full bootstrap still on the roadmap).
+
+### Fixes
+
+- Interpreter `return` no longer swallows the statement after `if c { return }`
+  (block-boundary token handling).
+- Backend liveness tracks physical-register facts for the peephole pass
+  (vreg-only block dataflow misjudged the `loadstr→puts` and variadic
+  `xor_al→printf` ABI setups dead at O2/O3 and miscompiled bool/number prints).
+
+---
+
 ## [3.13.0] — 2026-12-06 — Public distribution release
 
 ### Distribution

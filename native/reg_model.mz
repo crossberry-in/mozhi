@@ -1,0 +1,190 @@
+# Mz Universal Backend — virtual/physical register model
+# (adapted from registers/model.mz).
+#
+# The allocator assigns virtual slots to physical registers. Each target
+# publishes its ABI facts here through a uniform shape so the generic
+# allocator and peephole passes stay target-independent. Prefix: `reg_`.
+
+fn reg_live_contains(live, name) {
+    let i = 0
+    while i < live.len() {
+        if live[i] == name { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn reg_live_add(live, name) {
+    if !reg_live_contains(live, name) { live.push(name) }
+    return live
+}
+
+# Register record: { name, class, reserved, callee_saved, arg_index }
+#   class        "gpr" (all our values are 64-bit integers)
+#   reserved     never allocated (sp/fp/lr/xzr/zero...)
+#   callee_saved survives calls — safe allocation target
+#   arg_index    ABI argument register order (or -1)
+
+fn reg_make(name, reserved, callee_saved, arg_index) {
+    return {
+        name: name, class: "gpr",
+        reserved: reserved,
+        callee_saved: callee_saved,
+        arg_index: arg_index
+    }
+}
+
+# --- target register files (callee-saved only are allocatable) ---------------
+# The v1 allocator assigns exclusively callee-saved registers, which removes
+# caller-save sequences around calls entirely; arg registers stay free for
+# call lowering.
+
+fn reg_file_arm64() {
+    let f = []
+    # x29(fp) x30(lr) sp xzr are reserved; x0-x7 are ABI arg registers
+    f.push(reg_make("x0", false, false, 0))
+    f.push(reg_make("x1", false, false, 1))
+    f.push(reg_make("x2", false, false, 2))
+    f.push(reg_make("x3", false, false, 3))
+    f.push(reg_make("x4", false, false, 4))
+    f.push(reg_make("x5", false, false, 5))
+    f.push(reg_make("x6", false, false, 6))
+    f.push(reg_make("x7", false, false, 7))
+    f.push(reg_make("x8", false, false, -1))
+    f.push(reg_make("x9", false, false, -1))
+    f.push(reg_make("x10", false, false, -1))
+    f.push(reg_make("x11", false, false, -1))
+    f.push(reg_make("x12", false, false, -1))
+    f.push(reg_make("x13", false, false, -1))
+    f.push(reg_make("x14", false, false, -1))
+    f.push(reg_make("x15", false, false, -1))
+    f.push(reg_make("x16", true, false, -1))   # IP0, linker
+    f.push(reg_make("x17", true, false, -1))   # IP1, linker
+    f.push(reg_make("x18", true, false, -1))   # platform
+    f.push(reg_make("x19", false, true, -1))
+    f.push(reg_make("x20", false, true, -1))
+    f.push(reg_make("x21", false, true, -1))
+    f.push(reg_make("x22", false, true, -1))
+    f.push(reg_make("x23", false, true, -1))
+    f.push(reg_make("x24", false, true, -1))
+    f.push(reg_make("x25", false, true, -1))
+    f.push(reg_make("x26", false, true, -1))
+    f.push(reg_make("x27", false, true, -1))
+    f.push(reg_make("x28", false, true, -1))
+    f.push(reg_make("x29", true, true, -1))    # fp
+    f.push(reg_make("x30", true, true, -1))    # lr
+    f.push(reg_make("sp", true, true, -1))
+    f.push(reg_make("xzr", true, false, -1))
+    return f
+}
+
+fn reg_file_x86_64() {
+    let f = []
+    f.push(reg_make("rax", false, false, -1))  # also ABI arg 0 (hidden use)
+    f.push(reg_make("rbx", false, true, -1))
+    f.push(reg_make("rcx", false, false, 3))
+    f.push(reg_make("rdx", false, false, 2))
+    f.push(reg_make("rsi", false, false, 1))
+    f.push(reg_make("rdi", false, false, 0))
+    f.push(reg_make("rbp", true, true, -1))    # frame pointer
+    f.push(reg_make("rsp", true, true, -1))
+    f.push(reg_make("r8", false, false, 4))
+    f.push(reg_make("r9", false, false, 5))
+    f.push(reg_make("r10", false, false, -1))
+    f.push(reg_make("r11", false, false, -1))
+    f.push(reg_make("r12", false, true, -1))
+    f.push(reg_make("r13", false, true, -1))
+    f.push(reg_make("r14", false, true, -1))
+    f.push(reg_make("r15", false, true, -1))
+    return f
+}
+
+fn reg_file_riscv64() {
+    # ABI names: zero, ra, sp, gp, tp, t0-t2, s0/fp, s1, a0-a7, s2-s11, t3-t6
+    let names = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0",
+                 "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+                 "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10",
+                 "s11", "t3", "t4", "t5", "t6"]
+    let f = []
+    let i = 0
+    while i < 32 {
+        let reserved = i == 0 or i == 2 or i == 3 or i == 4 or i == 8
+        # zero, sp, gp, tp, s0/fp (frame pointer)
+        let arg = -1
+        if i >= 10 and i <= 17 { arg = i - 10 }        # a0-a7
+        let callee = (i >= 8 and i <= 9) or (i >= 18 and i <= 27)
+        # s0/fp(x8, reserved), s1(x9), s2-s11
+        f.push(reg_make(names[i], reserved, callee, arg))
+        i = i + 1
+    }
+    return f
+}
+
+fn reg_file(target) {
+    if target == "arm64" { return reg_file_arm64() }
+    if target == "x86_64" { return reg_file_x86_64() }
+    if target == "riscv64" { return reg_file_riscv64() }
+    return []
+}
+
+# Allocatable = callee-saved and not reserved. Order matters: the allocator
+# hands these out linearly, so keep the ABI-stable order here.
+fn reg_allocatable(file) {
+    let out = []
+    let i = 0
+    while i < file.len() {
+        if file[i].callee_saved and !file[i].reserved {
+            out.push(file[i].name)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn reg_arg_registers(file) {
+    let out = []
+    let i = 0
+    while i < file.len() {
+        if file[i].arg_index >= 0 { out.push(file[i]) }
+        i = i + 1
+    }
+    # sort by arg_index (insertion sort over a tiny array)
+    let i = 1
+    while i < out.len() {
+        let k = i
+        while k > 0 and out[k - 1].arg_index > out[k].arg_index {
+            let tmp = out[k - 1]
+            out[k - 1] = out[k]
+            out[k] = tmp
+            k = k - 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn reg_result_register(target) {
+    if target == "arm64" { return "x0" }
+    if target == "x86_64" { return "rax" }
+    if target == "riscv64" { return "a0" }
+    return ""
+}
+
+fn reg_frame_pointer(target) {
+    if target == "arm64" { return "x29" }
+    if target == "x86_64" { return "rbp" }
+    if target == "riscv64" { return "s0" }
+    return ""
+}
+
+fn reg_stack_pointer(target) {
+    if target == "arm64" { return "sp" }
+    if target == "x86_64" { return "rsp" }
+    if target == "riscv64" { return "sp" }
+    return ""
+}
+
+# The one register holding the call result (must never be allocated).
+fn reg_call_clobber_target(target) {
+    return reg_result_register(target)
+}

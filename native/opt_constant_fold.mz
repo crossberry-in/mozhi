@@ -1,0 +1,99 @@
+# Mz Universal Backend — MIR-level constant folding
+# (optimizer/constant_fold.mz).
+#
+# Folds Binary instructions whose operands are both constants and whose
+# result stays inside the f64-exact integer range. Anything that could lose
+# precision is left untouched (the backend never guesses). The pass is
+# FUNCTIONAL: the Mozhi runtime copies nested reads, so a transformed copy
+# of the module is returned (verified again by the dispatcher).
+# Prefix: `ocf_`.
+
+import util
+import mir_model
+
+fn ocf_safe(v) {
+    if v < 0 { v = -v }
+    return v < 9007199254740992
+}
+
+# Returns a constant value-map for the folded op, or null when unfolded.
+fn ocf_fold(op, a, b) {
+    if !mop_const_safe_int(a) or !mop_const_safe_int(b) { return null }
+    let x = a.int
+    let y = b.int
+    if op == "add" {
+        let r = x + y
+        if ocf_safe(r) { return { int: r } }
+        return null
+    }
+    if op == "sub" {
+        let r = x - y
+        if ocf_safe(r) { return { int: r } }
+        return null
+    }
+    if op == "mul" {
+        let r = x * y
+        if ocf_safe(r) { return { int: r } }
+        return null
+    }
+    if op == "eq" { return { bool: x == y } }
+    if op == "ne" { return { bool: x != y } }
+    if op == "lt" { return { bool: x < y } }
+    if op == "le" { return { bool: x <= y } }
+    if op == "gt" { return { bool: x > y } }
+    if op == "ge" { return { bool: x >= y } }
+    return null
+}
+
+# Finds the Const defining `slot` among the instructions before index `ii`
+# in the same block, with no intervening redefinition.
+fn ocf_prev_const(insts, ii, slot) {
+    let i = ii - 1
+    while i >= 0 {
+        let inst = insts[i]
+        if inst.op == "const" and inst.dst == slot {
+            return inst.value
+        }
+        if mop_dst(inst) == slot {
+            return null
+        }
+        i = i - 1
+    }
+    return null
+}
+
+# Whole-module fold. Returns { prog, folded }.
+fn ocf_module(prog) {
+    let folded = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let insts = f.blocks[bi].instructions
+            let ii = 0
+            while ii < insts.len() {
+                let inst = insts[ii]
+                if mop_is_bin(inst.op) {
+                    let la = ocf_prev_const(insts, ii, inst.lhs)
+                    let lb = ocf_prev_const(insts, ii, inst.rhs)
+                    if la != null and lb != null {
+                        let v = ocf_fold(inst.op, la, lb)
+                        if v != null {
+                            insts[ii] = { op: "const", dst: inst.dst, value: v }
+                            folded = folded + 1
+                        }
+                    }
+                }
+                ii = ii + 1
+            }
+            blocks.push({ instructions: insts, term: f.blocks[bi].term })
+            bi = bi + 1
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, folded: folded }
+}

@@ -1,0 +1,354 @@
+# Mz Universal Backend — command line driver (native/main.mz).
+#
+# Usage (via the interpreter; the Rust CLI wraps this exact interface):
+#   mozhi native/main.mz build <interchange.mir.json> --target arm64 --opt O2 --out app.s
+#   mozhi native/main.mz verify <interchange.mir.json>
+#   mozhi native/main.mz selftest
+#   mozhi native/main.mz explain <CODE>
+#   mozhi native/main.mz help
+#
+# Exit codes: 0 success, 1 diagnostic failure (message carries a BLD001/NAT0xx
+# code from the central registry families). Diagnostics never print garbage on
+# failure paths; every refusal is explicit (spec section 13).
+# Prefix: `mzb_`.
+
+import config
+import util
+import mir_model
+import mir_verify
+import pipeline
+import object_elf
+import asm_instruction
+import peephole_main
+
+fn mzb_main() {
+    let a = args()
+    if a.len() == 0 {
+        echo("Mz Universal Backend " + mcfg_version() + " — usage: build|verify|explain|help")
+        return 1
+    }
+    let cmd = a[0]
+    if cmd == "help" or cmd == "--help" {
+        mzb_help()
+        return 0
+    }
+    if cmd == "explain" {
+        return mzb_explain(a)
+    }
+    if cmd == "verify" {
+        return mzb_verify(a)
+    }
+    if cmd == "selftest" {
+        return mzb_selftest()
+    }
+    if cmd == "build" {
+        return mzb_build(a)
+    }
+    echo(mcfg_diag("USG001", "unknown command '" + cmd + "' — run 'help'"))
+    return 1
+}
+
+fn mzb_help() {
+    echo("Mz Universal Backend " + mcfg_version() + " (Mozhi-written native backend)")
+    echo("")
+    echo("Commands:")
+    echo("  build <file.mir.json> --target arm64|x86_64|riscv64 --opt O0|O1|O2|O3 --out <file.s>")
+    echo("      Verify the interchange, optimize, select, allocate, emit assembly.")
+    echo("  verify <file.mir.json>")
+    echo("      Validate the interchange and re-run the full MIR verifier.")
+    echo("  selftest")
+    echo("      Peephole idempotency, build determinism and verifier-refusal checks.")
+    echo("  explain <CODE>")
+    echo("      Explain a backend diagnostic code (NAT001..NAT004, MIR002).")
+    echo("  help")
+    echo("      This text.")
+    echo("")
+    echo("Interchange: " + mcfg_interchange_format() + " v" + string(mcfg_interchange_version()))
+    echo("Targets: " + mcfg_target_list().join(", "))
+    echo("Levels: O0 (no optional opts) O1 (local) O2 (+CFG) O3 (iterated)")
+}
+
+# --- selftest -----------------------------------------------------------------
+# Structural checks that need no external fixtures (spec section 5/10):
+#   1. window + liveness rules fire once, then are IDEMPOTENT (a second run
+#      removes nothing and leaves the record stream byte-identical),
+#   2. builds are DETERMINISTIC (independent builds of the same input produce
+#      identical record streams and identical pipeline artifacts),
+#   3. the verifier REFUSES malformed interchanges instead of compiling them.
+
+fn mzb_st_render(program) {
+    let out = ""
+    let i = 0
+    while i < program.len() {
+        let t = program[i]
+        out = out + t.op + "(" + t.ops.join(",") + ") defs[" + t.defs.join(",") + "] uses[" + t.uses.join(",") + "]\n"
+        i = i + 1
+    }
+    return out
+}
+
+# Synthetic x86_64 program covering the rule shapes: a kept constant/copy
+# chain, a redundant self-move, the protected loadstr->call_puts print pair
+# across a label boundary, an unreachable record after a jump, and result
+# plumbing into the ABI result register.
+fn mzb_st_program() {
+    let p = []
+    let l = asm_inst("label", asm_kind_label())
+    asm_with_ops(l, [".Lb0_0"])
+    p.push(l)
+    let c = asm_inst("mov", asm_kind_data())
+    asm_with_ops(c, ["v0", "$5"])
+    asm_with_defs(c, ["v0"])
+    p.push(c)
+    let cp = asm_inst("mov", asm_kind_data())
+    asm_with_ops(cp, ["v1", "v0"])
+    asm_with_defs(cp, ["v1"])
+    asm_with_uses(cp, ["v0"])
+    p.push(cp)
+    let rm = asm_inst("mov", asm_kind_data())
+    asm_with_ops(rm, ["v2", "v2"])
+    asm_with_defs(rm, ["v2"])
+    p.push(rm)
+    let ls = asm_inst("loadstr", asm_kind_data())
+    asm_with_ops(ls, ["%rdi", ".LCtrue"])
+    asm_with_defs(ls, ["rdi"])
+    p.push(ls)
+    let jp = asm_inst("jmp", asm_kind_branch())
+    asm_with_ops(jp, [".Lst_end"])
+    asm_with_cf(jp, "jump", [".Lst_end"])
+    p.push(jp)
+    let du = asm_inst("mov", asm_kind_data())
+    asm_with_ops(du, ["v9", "v9"])
+    asm_with_defs(du, ["v9"])
+    p.push(du)
+    let le = asm_inst("label", asm_kind_label())
+    asm_with_ops(le, [".Lst_end"])
+    p.push(le)
+    let ca = asm_inst("call_puts", asm_kind_call())
+    asm_with_uses(ca, ["rdi"])
+    asm_with_defs(ca, ["rax"])
+    asm_with_cf(ca, "call", ["puts"])
+    p.push(ca)
+    let rt = asm_inst("mov", asm_kind_data())
+    asm_with_ops(rt, ["%rax", "v1"])
+    asm_with_defs(rt, ["rax"])
+    asm_with_uses(rt, ["v1"])
+    p.push(rt)
+    return p
+}
+
+fn mzb_selftest() {
+    let fails = 0
+    let checks = 0
+
+    # 1. rules fire once, then idempotent. Expected removals:
+    #    the redundant self-move (v2,v2), the jump to the very next label
+    #    (the unreachable record between them is itself a self-move and is
+    #    removed in the same scan), i.e. 3 in total.
+    let p1 = mzb_st_program()
+    let r1 = pph_run(p1, "O2", "x86_64")
+    checks = checks + 1
+    if r1.removed != 3 {
+        echo(mcfg_diag("ST001", "expected exactly 3 removals (2 redundant moves, 1 jump-to-next-label), got " + string(r1.removed)))
+        fails = fails + 1
+    }
+    let snap1 = mzb_st_render(p1)
+    let r2 = pph_run(p1, "O2", "x86_64")
+    let snap2 = mzb_st_render(p1)
+    checks = checks + 1
+    if r2.removed != 0 or snap1 != snap2 {
+        echo(mcfg_diag("ST001", "peephole is not idempotent: second run removed " + string(r2.removed)))
+        fails = fails + 1
+    }
+    # the protected ABI pair must survive: loadstr + call_puts both present
+    checks = checks + 1
+    if !snap1.contains("loadstr(%rdi,.LCtrue)") or !snap1.contains("call_puts()") {
+        echo(mcfg_diag("ST002", "ABI print pair was not preserved by the optimizer"))
+        fails = fails + 1
+    }
+
+    # 2. determinism: an independent rebuild optimizes to the same stream
+    let p3 = mzb_st_program()
+    pph_run(p3, "O2", "x86_64")
+    checks = checks + 1
+    if mzb_st_render(p3) != snap1 {
+        echo(mcfg_diag("ST003", "peephole result differs between identical builds"))
+        fails = fails + 1
+    }
+
+    # 3. pipeline determinism: two full builds of one interchange are equal
+    let mir = "{\"format\":\"mozhi-mir-interchange\",\"version\":1,\"entry\":0,\"strings\":[],\"functions\":[{\"name\":\"main\",\"params\":0,\"slots\":[\"Number\",\"Number\"],\"blocks\":[{\"instructions\":[{\"op\":\"const\",\"dst\":0,\"value\":{\"int\":6}},{\"op\":\"const\",\"dst\":1,\"value\":{\"int\":7}},{\"op\":\"mul\",\"dst\":1,\"lhs\":0,\"rhs\":1},{\"op\":\"print\",\"src\":1}],\"term\":{\"op\":\"return\",\"slot\":1}}]}]}"
+    let b1 = pipe_build(mir, "x86_64", "O2", "", false)
+    let b2 = pipe_build(mir, "x86_64", "O2", "", false)
+    checks = checks + 1
+    if !b1.ok or !b2.ok {
+        echo(mcfg_diag("ST004", "pipeline build failed during selftest"))
+        fails = fails + 1
+    } else if b1.artifact != b2.artifact {
+        echo(mcfg_diag("ST004", "pipeline builds of the same input differ (determinism broken)"))
+        fails = fails + 1
+    }
+
+    # 4. verifier refuses a dangling edge instead of compiling it
+    let bad = json.parse("{\"format\":\"mozhi-mir-interchange\",\"version\":1,\"entry\":0,\"strings\":[],\"functions\":[{\"name\":\"main\",\"params\":0,\"slots\":[\"Number\"],\"blocks\":[{\"instructions\":[{\"op\":\"const\",\"dst\":0,\"value\":{\"int\":1}}],\"term\":{\"op\":\"jump\",\"block\":9}}]}]}")
+    let v = mvf_module(bad)
+    checks = checks + 1
+    if v.ok {
+        echo(mcfg_diag("ST005", "verifier accepted an interchange with a dangling block edge"))
+        fails = fails + 1
+    }
+
+    echo("selftest: " + string(checks - fails) + " passed, " + string(fails) + " failed (" + string(checks) + " checks)")
+    if fails > 0 { return 1 }
+    return 0
+}
+
+fn mzb_explain(a) {
+    if a.len() < 2 {
+        echo(mcfg_diag("USG001", "explain needs a code"))
+        return 1
+    }
+    let code = a[1]
+    if code == "NAT001" {
+        echo("NAT001: unsupported target. The backend only ships arm64, x86_64 and riscv64.")
+        echo("fix: pass --target arm64 (or x86_64)")
+        return 0
+    }
+    if code == "NAT002" {
+        echo("NAT002: unsupported optimization level. Levels are O0, O1, O2, O3.")
+        echo("fix: pass --opt O2")
+        return 0
+    }
+    if code == "NAT003" {
+        echo("NAT003: float constants are outside the integer subset. The backend refuses")
+        echo("instead of miscompiling. fix: keep the program in the numeric integer profile")
+        return 0
+    }
+    if code == "NAT004" {
+        echo("NAT004: an optimizer pass produced an invalid module; it was rolled back.")
+        echo("fix: report this — it is a backend bug, not a source problem")
+        return 0
+    }
+    if code == "MIR002" {
+        echo("MIR002: interchange problem. The backend never trusts malformed input.")
+        echo("fix: regenerate with 'mz export <file.mz> -o file.mir.json'")
+        return 0
+    }
+    echo("unknown backend code '" + code + "'")
+    return 1
+}
+
+fn mzb_verify(a) {
+    if a.len() < 2 {
+        echo(mcfg_diag("USG001", "verify needs an interchange file"))
+        return 1
+    }
+    let i = 1
+    while i < a.len() {
+        if a[i] == "--cwd" {
+            fs.set_root(a[i + 1])
+        }
+        i = i + 1
+    }
+    let text = fs.read(a[1])
+    let prog = json.parse(text)
+    if prog == null {
+        echo(mcfg_diag("MIR002", "not valid JSON"))
+        return 1
+    }
+    if prog.format != mcfg_interchange_format() {
+        echo(mcfg_diag("MIR002", "unknown format '" + string(prog.format) + "'"))
+        return 1
+    }
+    if prog.version != mcfg_interchange_version() {
+        echo(mcfg_diag("MIR002", "unsupported version " + string(prog.version)))
+        return 1
+    }
+    let v = mvf_module(prog)
+    if !v.ok {
+        let i = 0
+        while i < v.errors.len() {
+            echo(mcfg_diag("MIR002", v.errors[i]))
+            i = i + 1
+        }
+        return 1
+    }
+    let fns = prog.functions.len()
+    let insts = 0
+    let fi = 0
+    while fi < fns {
+        let bi = 0
+        while bi < prog.functions[fi].blocks.len() {
+            insts = insts + prog.functions[fi].blocks[bi].instructions.len()
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    echo("verified: interchange v" + string(mcfg_interchange_version()) + "; functions " + string(fns) + "; instructions " + string(insts))
+    return 0
+}
+
+fn mzb_build(a) {
+    let input = ""
+    let target = "arm64"
+    let opt = "O2"
+    let out = ""
+    let dump = ""
+    let cwd = ""
+    let i = 1
+    while i < a.len() {
+        let t = a[i]
+        if t == "--cwd" {
+            cwd = a[i + 1]
+            i = i + 2
+        } else if t == "--target" {
+            target = a[i + 1]
+            i = i + 2
+        } else if t == "--opt" {
+            opt = a[i + 1]
+            i = i + 2
+        } else if t == "--out" {
+            out = a[i + 1]
+            i = i + 2
+        } else if t == "--dump" {
+            dump = a[i + 1]
+            i = i + 2
+        } else if t.starts_with("--") {
+            echo(mcfg_diag("USG001", "unknown option '" + t + "'"))
+            return 1
+        } else {
+            input = t
+            i = i + 1
+        }
+    }
+    if input == "" {
+        echo(mcfg_diag("USG001", "build needs an interchange file (.mir.json)"))
+        return 1
+    }
+    # The fs sandbox roots at the process cwd; the Rust CLI drives this file
+    # from the backend directory, so it hands the real workdir over here.
+    if cwd != "" {
+        fs.set_root(cwd)
+    }
+    if out == "" and dump == "" {
+        echo(mcfg_diag("USG001", "build needs --out <file.s> (or --dump <n> for a record view)"))
+        return 1
+    }
+
+    let text = fs.read(input)
+    if dump != "" {
+        let view = pipe_dump_records(text, target, u_parse_int(dump))
+        echo(view)
+        return 0
+    }
+    let r = pipe_build(text, target, opt, out, false)
+    if !r.ok {
+        return 1
+    }
+    echo("backend: wrote " + out + " (" + target + ", " + opt + ")")
+    echo("summary: functions " + string(r.summary.functions) + "; spills " + string(r.summary.spill_slots) + "; regs " + string(r.summary.regs_used) + "; opt(folds=" + string(r.summary.opt_folds) + " strength=" + string(r.summary.opt_strength) + " dead=" + string(r.summary.opt_dead) + " cfg=" + string(r.summary.opt_cfg) + ")")
+    return 0
+}
+
+let mzb_exit_code = mzb_main()
+exit(mzb_exit_code)

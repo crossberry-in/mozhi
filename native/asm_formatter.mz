@@ -1,0 +1,75 @@
+# Mz Universal Backend — assembly text formatter
+# (adapted from asm/formatter.mz).
+#
+# Renders the structured record list to GNU-as text for diagnostics and the
+# --dump-asm view. Emission itself is target-specific (the emitters own the
+# final syntax); this formatter is the target-independent structural view and
+# is what the unit tests assert against. Prefix: `pfm_`.
+
+import asm_instruction
+
+fn pfm_operand_list(ops) {
+    let s = ""
+    let i = 0
+    while i < ops.len() {
+        if i > 0 { s = s + ", " }
+        s = s + ops[i]
+        i = i + 1
+    }
+    return s
+}
+
+fn pfm_record(t) {
+    if t.kind == asm_kind_label() {
+        return t.ops[0] + ":"
+    }
+    if t.kind == asm_kind_unknown() {
+        return "    # preserved: " + t.op
+    }
+    let opname = t.op
+    if opname == "call_puts" { opname = "call puts" }
+    if opname == "call_printf" { opname = "call printf" }
+    let s = "    " + opname
+    if t.ops.len() > 0 {
+        s = s + " " + pfm_operand_list(t.ops)
+    }
+    let notes = []
+    if t.mem_read { notes.push("mem-r") }
+    if t.mem_write { notes.push("mem-w") }
+    if t.flags == asm_flag_write() or t.flags == asm_flag_rw() { notes.push("flags") }
+    if t.cf != "fallthrough" { notes.push(t.cf) }
+    if notes.len() > 0 {
+        s = s + "    ; " + pfm_operand_list(notes)
+    }
+    return s
+}
+
+fn pfm_program(program) {
+    let out = []
+    let i = 0
+    while i < program.len() {
+        out.push(pfm_record(program[i]))
+        i = i + 1
+    }
+    return out.join("\n")
+}
+
+# Statistics line for --stats output.
+fn pfm_stats(program) {
+    let data = 0
+    let branches = 0
+    let calls = 0
+    let labels = 0
+    let unknown = 0
+    let i = 0
+    while i < program.len() {
+        let t = program[i]
+        if t.kind == asm_kind_data() { data = data + 1 }
+        else if t.kind == asm_kind_branch() { branches = branches + 1 }
+        else if t.kind == asm_kind_call() { calls = calls + 1 }
+        else if t.kind == asm_kind_label() { labels = labels + 1 }
+        else if t.kind == asm_kind_unknown() { unknown = unknown + 1 }
+        i = i + 1
+    }
+    return "data=" + string(data) + " branch=" + string(branches) + " call=" + string(calls) + " labels=" + string(labels) + " unknown=" + string(unknown)
+}

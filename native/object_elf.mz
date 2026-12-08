@@ -1,0 +1,73 @@
+# Mz Universal Backend — ELF64 layout planning + external driver contract
+# (merges object/elf.mz and linker/driver.mz).
+#
+# The .mz runtime cannot spawn processes, so object generation and linking
+# are split cleanly:
+#   - elf.mz (here): the ELF64 constants and the exact rodata/text layout
+#     math the artifacts follow, used by tests to validate emitted sizes and
+#     alignment; full ELF emission from .mz is on the roadmap.
+#   - driver.mz (here): the deterministic cc command lines per target that
+#     the Rust CLI executes. The contract is versioned and documented.
+# Prefix: `elf_` / `drv_`.
+
+import util
+import object_writer
+
+# --- ELF64 constants (System V AMD64 / AArch64 Linux) ------------------------
+
+fn elf_magic() { return [127, 69, 76, 70] }        # \x7fELF
+fn elf_class64() { return 2 }
+fn elf_little_endian() { return 1 }
+fn elf_et_exec() { return 2 }
+fn elf_machine_x86_64() { return 62 }
+fn elf_machine_aarch64() { return 183 }
+fn elf_machine_riscv64() { return 243 }
+fn elf_pt_load() { return 1 }
+
+# rodata pool layout: every string gets [offset, byte length]; the math is
+# exact (UTF-8 byte counting) and shared by the tests.
+fn elf_layout_strings(strings, base_offset) {
+    let table = []
+    let off = base_offset
+    let i = 0
+    while i < strings.len() {
+        let nbytes = obj_string_bytes(strings[i]) + 1
+        table.push({ index: i, offset: off, bytes: nbytes })
+        off = off + nbytes
+        i = i + 1
+    }
+    return { table: table, end: off }
+}
+
+fn elf_align8(n) {
+    while n % 8 != 0 { n = n + 1 }
+    return n
+}
+
+# --- linker driver contract ---------------------------------------------------
+# The Rust CLI executes these verbatim (argv arrays, no shell).
+fn drv_assemble_link(target, asm_path, out_path) {
+    if target == "arm64" {
+        return {
+            program: "aarch64-linux-gnu-gcc",
+            args: ["-static", "-O2", asm_path, "-o", out_path]
+        }
+    }
+    if target == "x86_64" {
+        return {
+            program: "cc",
+            args: ["-O2", asm_path, "-o", out_path]
+        }
+    }
+    if target == "riscv64" {
+        return {
+            program: "riscv64-linux-gnu-gcc",
+            args: ["-static", "-O2", asm_path, "-o", out_path]
+        }
+    }
+    return { program: "", args: [] }
+}
+
+fn drv_supported(target) {
+    return drv_assemble_link(target, "a", "b").program != ""
+}

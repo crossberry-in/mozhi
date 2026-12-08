@@ -1,0 +1,263 @@
+# Mz Universal Backend — liveness analysis and live intervals
+# (adapted from registers/liveness.mz).
+#
+# Operates on the linear assembly list produced by instruction selection:
+#   program = [ { kind: "label", op: ".Lb<n>" } , AsmInst..., ... ]
+# where every MIR block B_i starts at label ".Lb<i>". Liveness is computed
+# with the standard backward dataflow over the block CFG (recovered from
+# branch targets), and live intervals are derived from it conservatively:
+# a virtual register occupies [first block where it is mentioned, last
+# such block], so sharing a physical register is only possible when the
+# two ranges are strictly disjoint — under-approximation is impossible.
+#
+# NOTE on Mozhi runtime semantics: reading a nested array/map element yields
+# a copy, so every mutation here goes through local arrays that are written
+# back with a single top-level index assignment.
+# Prefix: `lv_`.
+
+import util
+
+# Recover block boundaries: EVERY label record is a block boundary. Labels
+# carry per-function prefixes (".Lb<fid>_<n>", ".LP<fid>_<id>") so they are
+# file-unique; the ORDER alone defines the mapping. Treating all labels as
+# boundaries is what makes the print-bool diamonds visible to the dataflow.
+fn lv_block_starts(program) {
+    let starts = []
+    let i = 0
+    while i < program.len() {
+        let t = program[i]
+        if t.kind == "label" and t.ops.len() > 0 {
+            starts.push(i)
+        }
+        i = i + 1
+    }
+    return starts
+}
+
+# Successor blocks of MIR block b (from the original MIR terminator facts).
+fn lv_successors(terms, b) {
+    if b >= terms.len() { return [] }
+    return terms[b]
+}
+
+# Backward liveness per block. Returns { live_in, live_out, defs, uses }.
+#
+# `track_all` selects the name universe:
+#   false — virtual registers only ("v<n>"); used by the register allocator,
+#           whose intervals must cover exactly the vregs it colors.
+#   true  — every register name, physical included. The peephole dead-
+#           assignment pass REQUIRES this: fixed ABI sequences (loadstr into
+#           %rdi feeding puts, xor_al feeding the variadic printf ABI) use
+#           caller-saved physical registers whose liveness crosses label
+#           boundaries. A vreg-only block dataflow drops that fact and would
+#           misjudge those setups dead (miscompiled bool/number prints).
+fn lv_compute(program, starts, terms, exit_live, track_all) {
+    let nb = starts.len()
+    let defs = []
+    let uses = []
+    let bi = 0
+    while bi < nb {
+        let darr = []
+        let uarr = []
+        let start = starts[bi]
+        let end = program.len()
+        if bi + 1 < nb { end = starts[bi + 1] }
+        let i = start
+        while i < end {
+            let t = program[i]
+            if t.kind == "data" or t.kind == "branch" or t.kind == "call" {
+                let di = 0
+                while di < t.defs.len() {
+                    if track_all or t.defs[di].starts_with("v") { lv_push(darr, t.defs[di]) }
+                    di = di + 1
+                }
+                let ui = 0
+                while ui < t.uses.len() {
+                    if track_all or t.uses[ui].starts_with("v") { lv_push(uarr, t.uses[ui]) }
+                    ui = ui + 1
+                }
+            }
+            i = i + 1
+        }
+        defs.push(darr)
+        uses.push(uarr)
+        bi = bi + 1
+    }
+
+    let live_in = []
+    let live_out = []
+    let bi = 0
+    while bi < nb {
+        live_in.push([])
+        live_out.push([])
+        bi = bi + 1
+    }
+
+    let changed = true
+    let guard = 0
+    while changed and guard < 10000 {
+        changed = false
+        guard = guard + 1
+        let bi = nb - 1
+        while bi >= 0 {
+            # out = union of in(succ); return blocks keep the ABI result
+            # register live (the epilogue ret returns it).
+            let out = []
+            let succs = lv_successors(terms, bi)
+            if succs.len() == 0 {
+                let xi = 0
+                while xi < exit_live.len() {
+                    lv_push(out, exit_live[xi])
+                    xi = xi + 1
+                }
+            }
+            let si = 0
+            while si < succs.len() {
+                let s = succs[si]
+                if s < nb {
+                    let lin = live_in[s]
+                    let ii = 0
+                    while ii < lin.len() {
+                        lv_push(out, lin[ii])
+                        ii = ii + 1
+                    }
+                }
+                si = si + 1
+            }
+            # in = uses ∪ (out − defs)
+            let inn = []
+            let ii = 0
+            while ii < uses[bi].len() {
+                lv_push(inn, uses[bi][ii])
+                ii = ii + 1
+            }
+            let ii = 0
+            while ii < out.len() {
+                if !lv_in_list(defs[bi], out[ii]) { lv_push(inn, out[ii]) }
+                ii = ii + 1
+            }
+            if !lv_same(live_out[bi], out) {
+                live_out[bi] = out
+                changed = true
+            }
+            if !lv_same(live_in[bi], inn) {
+                live_in[bi] = inn
+                changed = true
+            }
+            bi = bi - 1
+        }
+    }
+    return { live_in: live_in, live_out: live_out, defs: defs, uses: uses }
+}
+
+fn lv_in_list(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn lv_push(arr, v) {
+    if !lv_in_list(arr, v) { arr.push(v) }
+}
+
+fn lv_same(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if !lv_in_list(b, a[i]) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# Recover the block CFG from the record stream (branch targets + fallthrough).
+# This is the single source of successor facts for liveness — the print-bool
+# diamonds the selectors lower into labels are real CFG edges and must be
+# visible to the dataflow, or intra-block DCE would be unsound.
+fn lv_block_terms(program, starts) {
+    let nb = starts.len()
+    let label_block = {}
+    let bi = 0
+    while bi < nb {
+        let t = program[starts[bi]]
+        label_block[t.ops[0]] = bi
+        bi = bi + 1
+    }
+    let terms = []
+    let bi = 0
+    while bi < nb {
+        let end = program.len()
+        if bi + 1 < nb { end = starts[bi + 1] }
+        let succs = []
+        let cf_kind = "none"
+        let targets = []
+        let i = starts[bi]
+        while i < end {
+            let t = program[i]
+            if t.kind == "branch" {
+                cf_kind = t.cf
+                targets = t.targets
+            }
+            i = i + 1
+        }
+        if cf_kind == "jump" {
+            if targets.len() > 0 and label_block.has(targets[0]) {
+                lv_push(succs, label_block[targets[0]])
+            }
+        } else if cf_kind == "branch" {
+            let ti = 0
+            while ti < targets.len() {
+                if label_block.has(targets[ti]) {
+                    lv_push(succs, label_block[targets[ti]])
+                }
+                ti = ti + 1
+            }
+            if bi + 1 < nb { lv_push(succs, bi + 1) }
+        } else {
+            if bi + 1 < nb { lv_push(succs, bi + 1) }
+        }
+        terms.push(succs)
+        bi = bi + 1
+    }
+    return terms
+}
+
+# Conservative live intervals: { vreg: { start, end } } in linear indices.
+# A vreg mentioned anywhere in a block occupies that whole block's range.
+fn lv_intervals(program, starts, facts) {
+    let nb = starts.len()
+    let intervals = {}
+    let bi = 0
+    while bi < nb {
+        let start = starts[bi]
+        let end = program.len()
+        if bi + 1 < nb { end = starts[bi + 1] }
+        let mentioned = []
+        let ii = 0
+        while ii < facts.live_in[bi].len() { lv_push(mentioned, facts.live_in[bi][ii]); ii = ii + 1 }
+        ii = 0
+        while ii < facts.live_out[bi].len() { lv_push(mentioned, facts.live_out[bi][ii]); ii = ii + 1 }
+        ii = 0
+        while ii < facts.defs[bi].len() { lv_push(mentioned, facts.defs[bi][ii]); ii = ii + 1 }
+        ii = 0
+        while ii < facts.uses[bi].len() { lv_push(mentioned, facts.uses[bi][ii]); ii = ii + 1 }
+        let mi = 0
+        while mi < mentioned.len() {
+            let v = mentioned[mi]
+            if !intervals.has(v) {
+                intervals[v] = { start: start, end: end }
+            } else {
+                let iv = intervals[v]
+                if start < iv.start { iv.start = start }
+                if end > iv.end { iv.end = end }
+                intervals[v] = iv
+            }
+            mi = mi + 1
+        }
+        bi = bi + 1
+    }
+    return intervals
+}
