@@ -66,6 +66,9 @@ jobs:
         run: |
           cargo test --manifest-path mozhi-fast/Cargo.toml
           cargo build --release --manifest-path mozhi-fast/Cargo.toml
+          # `make test` runs tests/native_mz_backend_test.py, which drives the
+          # Rust `mz` CLI from the workspace root (target/debug/mz).
+          cargo build -p mozhi
 
       - name: Build (release)
         run: make -C interpreter

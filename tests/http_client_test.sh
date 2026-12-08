@@ -212,7 +212,7 @@ root:/pathinfo" "$OUT"
 # ---------- Section 6: native HTTPS (live; SKIP when offline) ----------
 cat > hc_tls.mz <<'EOF'
 import http
-let r = http.request({ url: "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/mozhi-registry.json", timeout: 20 })
+let r = http.request({ url: "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main/install.sh", timeout: 20 })
 print(r.ok)
 print(r.status)
 EOF
@@ -223,7 +223,7 @@ else
     run hc_tls.mz
     if [ $RC -eq 0 ] && [ -n "$OUT" ]; then
         check "https: native TLS + cert verification (live)" "true
-    200" "$OUT"
+200" "$OUT"
     else
         SKIP=$((SKIP + 1))
         echo "SKIP: https live check (no network or endpoint unreachable)"

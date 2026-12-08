@@ -1,5 +1,5 @@
 /*
- * py_frontend.c — Python-subset language frontend (conversion to Mozhi).
+ * py_frontend.cpp — Python-subset language frontend (conversion to Mozhi).
  *
  * Real parser: tokenizer (indentation-aware) + recursive-descent parser +
  * direct emitter of Mozhi source text. No regex translation, no Python
@@ -38,7 +38,7 @@ static int sb_grow(SB* sb, size_t need) {
     if (sb->len + need + 1 <= sb->cap) return 1;
     size_t ncap = sb->cap ? sb->cap : 256;
     while (ncap < sb->len + need + 1) ncap *= 2;
-    char* nb = realloc(sb->buf, ncap);
+    char* nb = (char*)realloc(sb->buf, ncap);
     if (!nb) return 0;
     sb->buf = nb;
     sb->cap = ncap;
@@ -155,7 +155,7 @@ static void py_diag(PyCtx* c, const char* code, int line, int col,
 static int py_tok_push(PyCtx* c, PyTok t) {
     if (c->tok_count >= c->tok_cap) {
         int ncap = c->tok_cap ? c->tok_cap * 2 : 1024;
-        PyTok* nt = realloc(c->toks, (size_t)ncap * sizeof(PyTok));
+        PyTok* nt = (PyTok*)realloc(c->toks, (size_t)ncap * sizeof(PyTok));
         if (!nt) return 0;
         c->toks = nt;
         c->tok_cap = ncap;
@@ -1561,7 +1561,7 @@ static int py_parse_term(PyCtx* c, int depth) {
             char* right = py_capture(c, depth, py_parse_unary);
             PY_FAIL(c);
             size_t need = strlen(left) + strlen(right) + 8;
-            char* joined = malloc(need);
+            char* joined = (char*)malloc(need);
             if (!joined) { free(left); free(right); return 0; }
             snprintf(joined, need, "%s%s%s", left, op, right);
             free(left);
@@ -1575,7 +1575,7 @@ static int py_parse_term(PyCtx* c, int depth) {
             PY_FAIL(c);
             c->used_math = 1;
             size_t need = strlen(left) + strlen(right) + 48;
-            char* joined = malloc(need);
+            char* joined = (char*)malloc(need);
             if (!joined) { free(left); free(right); return 0; }
             snprintf(joined, need, "math.floor(float(%s) / float(%s))", left, right);
             free(left);
@@ -1588,7 +1588,7 @@ static int py_parse_term(PyCtx* c, int depth) {
             char* right = py_capture(c, depth, py_parse_unary);
             PY_FAIL(c);
             size_t need = strlen(left) + 3 * strlen(right) + 32;
-            char* joined = malloc(need);
+            char* joined = (char*)malloc(need);
             if (!joined) { free(left); free(right); return 0; }
             /* python floored modulo reproduced from Mozhi's C-style modulo */
             snprintf(joined, need, "((%s %% %s) + %s) %% %s", left, right, right, right);
