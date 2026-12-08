@@ -260,6 +260,43 @@ vs color, stdout purity. All pre-existing suites
 | `mz-error-codes.png` | unified registry badge grid |
 | `mz-error-severity.png` | the five severity levels |
 | `mz-doctor.png` | `mz doctor` health-check mockup |
+| `mz-background.png` | the MZ crest wallpaper (`mz bg`) |
+
+### 13.1 Pixel-art background (MZ crest, C++ + Go)
+
+The error UI draws a shared pixel-art background: a 42x12 "MZ" crest
+(Sweetie-16 inspired palette) rendered by one implementation per
+language, from one identical logical pixel map:
+
+- C++: `interpreter/include/mz_bg.h` + `interpreter/src/mz_bg.cpp`
+  (compiled into every interpreter target; the Makefile picks the
+  source up automatically)
+- Go: `cmd/mozhi-tui/internal/bg` (TUI package with unit tests)
+
+Rendering rules (identical in both languages):
+
+- color mode: one ANSI 24-bit background escape per run of
+  same-colored pixels, two terminal cells per logical pixel
+- plain mode (`--no-color`): ASCII density art (`@` letters, `#`
+  frame, `.` panel, spaces for transparent), **zero** escape
+  sequences — safe for logs, CI and redirects
+- JSON mode (`--json`): machine descriptor
+  `{"type": "mz-bg", "schema": "mozhi.pixel-art.v1", ...}`
+
+Where it appears:
+
+| Surface | Default | Behavior |
+| --- | --- | --- |
+| `mz bg` | on | full crest preview (the dedicated command) |
+| `mz doctor` | on (text mode only) | crest above the health checks |
+| `mz errors` / `mz explain` | off | opt-in with `MOZHI_BG=1` |
+| `mozhi-tui bg` | on | TUI mirror of `mz bg` (`--json` supported) |
+| `mozhi-tui help` / interpreter-not-found box | on | crest above the panel |
+
+Environment: `MOZHI_BG=0` disables the crest everywhere;
+`MOZHI_BG=1` opts the error views in. JSON output is never decorated.
+Compatibility: no existing command output changes unless the crest
+hook fires, and every hook is env-gated.
 
 ## 14. Documentation
 

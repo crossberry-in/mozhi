@@ -31,6 +31,7 @@
 #include "mz_diag.h"
 #include "mz_diag_ai.h"
 #include "mz_errors.h"
+#include "mz_bg.h"
 #include "mz_history.h"
 #include "mz_fix.h"
 #include "mz_pkg.h"
@@ -1384,6 +1385,14 @@ static void record_to_diag(const MzHistoryRecord* r, MZDiagnostic* it) {
 
 static int cmd_errors(int argc, char** argv) {
     g_current_cmd = "errors";
+    /* opt-in pixel-art crest (MOZHI_BG=1), never in JSON mode */
+    if (!g_diag_opts.json_mode && mz_bg_env_on()) {
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        mz_bg_render(stdout, tmp.color);
+        mz_diag_free(&tmp);
+    }
     int last = 0, history = 0, clear = 0;
     const char* code_filter = NULL;
     for (int i = 0; i < argc; i++) {
@@ -1538,6 +1547,14 @@ static int cmd_explain(int argc, char** argv) {
         printf("usage: mozhi explain <CODE>   e.g. mozhi explain RT002\n");
         return 1;
     }
+    /* opt-in pixel-art crest (MOZHI_BG=1), never in JSON mode */
+    if (!g_diag_opts.json_mode && mz_bg_env_on()) {
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        mz_bg_render(stdout, tmp.color);
+        mz_diag_free(&tmp);
+    }
 
     const MzErrorInfo* kb = mz_errors_lookup(code);
     if (!kb) {
@@ -1685,6 +1702,37 @@ static int cmd_check(int argc, char** argv) {
     return errors > 0 ? 1 : 0;
 }
 
+/* mz bg — pixel-art error UI background preview (see mz_bg.h).
+ * Flags: --json (machine descriptor), --no-color (ASCII art).
+ * MOZHI_BG=0 turns the crest off everywhere. */
+static int cmd_bg(int argc, char** argv) {
+    g_current_cmd = "bg";
+    (void)argc; (void)argv;
+    if (g_diag_opts.json_mode) {
+        mz_bg_render_json(stdout);
+        return 0;
+    }
+    if (mz_bg_env_off()) {
+        printf("mz bg: pixel-art background disabled (MOZHI_BG=0)\n");
+        return 0;
+    }
+    int color = -1;
+    {
+        /* resolve color exactly like the central engine does */
+        MZDiagnostics tmp;
+        mz_diag_init(&tmp);
+        mz_diag_set_output_mode(&tmp, 0, g_diag_opts.color_mode, 0);
+        color = tmp.color;
+        mz_diag_free(&tmp);
+    }
+    mz_bg_render(stdout, color);
+    printf("%s MZ crest %dx%d px — pixel-art error UI background%s\n",
+           color ? "\x1b[2m" : "", mz_bg_pixel_width(), mz_bg_pixel_height(),
+           color ? "\x1b[0m" : "");
+    printf("disable with MOZHI_BG=0 — docs: errors/RT002 style pages under /errors\n");
+    return 0;
+}
+
 static int cmd_doctor(int argc, char** argv) {
     g_current_cmd = "doctor";
     (void)argc; (void)argv;
@@ -1692,7 +1740,12 @@ static int cmd_doctor(int argc, char** argv) {
     int json = g_diag_opts.json_mode;
     char buf[1024];
 
-    if (!json) printf("Mozhi doctor — environment health check\n\n");
+    if (!json) {
+        printf("Mozhi doctor — environment health check\n\n");
+        if (!mz_bg_env_off())
+            mz_bg_render(stdout, g_diag_opts.color_mode != 0);
+        printf("\n");
+    }
     else printf("{\"checks\": [\n");
 
     const char* comma = "";
@@ -2009,6 +2062,7 @@ static void print_usage(void) {
     printf("  mozhi doctor                environment health check\n");
     printf("  mozhi fix <file> [--preview|--apply]\n");
     printf("                              safe automatic fixes (never modifies without --apply)\n");
+    printf("  mozhi bg                    pixel-art error UI background (MZ crest)\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
@@ -2113,6 +2167,7 @@ int main(int argc, char* argv[]) {
     if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
     if (strcmp(cmd, "doctor") == 0) return cmd_doctor(argc - 2, argv + 2);
     if (strcmp(cmd, "fix") == 0) return cmd_fix(argc - 2, argv + 2);
+    if (strcmp(cmd, "bg") == 0) return cmd_bg(argc - 2, argv + 2);
 
     /* Unknown word that is not an existing file: report it as an unknown
      * command instead of a confusing "cannot open file". Legacy behavior

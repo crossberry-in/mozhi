@@ -197,6 +197,40 @@ check "color output has ANSI escapes" "$(echo "$OUT" | grep -qP '\x1b\['; echo $
 STDOUT="$("$BIN" run "$TMP/good.mz" 2>/dev/null)"
 check "successful run stdout unchanged" "$([ "$STDOUT" = "ok" ]; echo $?)"
 
+# --- 21. pixel-art error UI background (mz bg, MZ crest) ---
+# color mode: ANSI truecolor background cells present, 12 crest rows
+OUT="$("$BIN" --color bg 2>&1)"
+check "bg: truecolor crest in --color" "$(echo "$OUT" | grep -qP '\x1b\[48;2;'; echo $?)"
+check "bg: crest renders 12 rows" "$([ "$(echo "$OUT" | wc -l)" -ge 12 ]; echo $?)"
+# plain mode: ASCII art, zero escape sequences
+OUT="$("$BIN" --no-color bg 2>&1)"
+check "bg plain: no ANSI escapes" "$(echo "$OUT" | grep -qP '\x1b\['; [ $? -eq 1 ]; echo $?)"
+check "bg plain: MZ letters visible" "$(echo "$OUT" | grep -q '@'; echo $?)"
+# every crest row is exactly 42 logical pixels wide (plain mode)
+check "bg plain: uniform 42-char rows" "$([ "$(echo "$OUT" | sed -n '1,12p' | awk '{print length($0)}' | sort -u | wc -l)" -eq 1 ] && [ "$(echo "$OUT" | sed -n '1p' | awk '{print length($0)}')" -eq 42 ]; echo $?)"
+# JSON descriptor
+OUT="$("$BIN" --json bg 2>/dev/null)"
+check "bg --json descriptor type" "$(echo "$OUT" | grep -q '"type": "mz-bg"'; echo $?)"
+check "bg --json schema field" "$(echo "$OUT" | grep -q 'mozhi.pixel-art.v1'; echo $?)"
+# MOZHI_BG=0 turns the crest off everywhere
+OUT="$(MOZHI_BG=0 "$BIN" --no-color doctor 2>&1)"
+check "doctor: MOZHI_BG=0 disables crest" "$(if echo "$OUT" | grep -q '@'; then echo 1; else echo 0; fi)"
+# doctor shows the crest by default (plain ASCII, greps above stay intact)
+OUT="$("$BIN" --no-color doctor 2>&1)"
+check "doctor: ascii crest shown" "$(echo "$OUT" | grep -q '@'; echo $?)"
+OUT="$("$BIN" --json doctor 2>/dev/null)"
+check "doctor --json has no crest" "$(if echo "$OUT" | grep -q '@@@'; then echo 1; else echo 0; fi)"
+# opt-in crest for error views (MOZHI_BG=1), never in JSON mode
+OUT="$(MOZHI_BG=1 "$BIN" --color explain RT002 2>&1)"
+check "explain: MOZHI_BG=1 opt-in crest" "$(echo "$OUT" | grep -qP '\x1b\[48;2;'; echo $?)"
+OUT="$("$BIN" --no-color explain RT002 2>&1)"
+check "compat: explain default has no crest" "$(if echo "$OUT" | grep -q '@'; then echo 1; else echo 0; fi)"
+OUT="$(MOZHI_BG=1 "$BIN" --no-color errors --last 2>&1)"
+check "errors: MOZHI_BG=1 opt-in crest" "$(echo "$OUT" | grep -q '@'; echo $?)"
+# crest helper API sanity through the registry command surface
+OUT="$("$BIN" --no-color bg 2>&1)"
+check "bg: footer mentions MOZHI_BG=0" "$(echo "$OUT" | grep -q 'MOZHI_BG=0'; echo $?)"
+
 echo ""
 echo "error_engine_test: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

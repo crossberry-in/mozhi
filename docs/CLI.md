@@ -201,11 +201,18 @@ bounds the output width (default 100, terminal width if smaller).
 | `mozhi check <file...>` | static verification (parse + warnings), no execution |
 | `mozhi doctor` | environment health check (`--json` supported) |
 | `mozhi fix <file>` | preview safe automatic fixes (diff); writes only with `--apply` |
+| `mozhi bg` | pixel-art error UI background (MZ crest); `--json` descriptor |
 
 History store: `$MOZHI_ERROR_LOG` > `$XDG_CACHE_HOME/mozhi/errors.jsonl`
 > `~/.cache/mozhi/errors.jsonl`. Disable with `MOZHI_NO_ERROR_HISTORY=1`
 or `MOZHI_ERROR_LOG=off`. Pruned to 500 records; nothing is written on
 success. Full details: `docs/ERROR_ENGINE.md`.
+
+Pixel-art background: `mozhi bg` renders the 42x12 MZ crest (ANSI
+truecolor cells, plain ASCII with `--no-color`, JSON with `--json`).
+`mozhi doctor` shows the crest by default; `MOZHI_BG=0` disables it
+everywhere and `MOZHI_BG=1` opts the `errors`/`explain` views in.
+The Go TUI mirrors it via `mozhi-tui bg`.
 
 ## Diagnostics
 

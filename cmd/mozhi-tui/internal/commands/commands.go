@@ -9,12 +9,44 @@ import (
         "strings"
         "time"
 
+        "github.com/crossberry-in/mozhi/cmd/mozhi-tui/internal/bg"
         "github.com/crossberry-in/mozhi/cmd/mozhi-tui/internal/spinner"
         "github.com/crossberry-in/mozhi/cmd/mozhi-tui/internal/theme"
         "github.com/charmbracelet/lipgloss"
 )
 
 const VERSION = "0.1.0"
+
+// showCrest prints the pixel-art error UI background (MZ crest).
+// Disabled with MOZHI_BG=0; color honors NO_COLOR/TERM like the
+// interpreter CLI does.
+func showCrest() {
+        if bg.Disabled() {
+                return
+        }
+        col := os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+        fmt.Print(bg.Render(col))
+}
+
+// ShowBG implements the TUI `mozhi-tui bg` preview: pixel-art crest
+// (or a machine descriptor with --json, mirroring `mz bg --json`).
+func ShowBG(args []string) {
+        for _, a := range args {
+                if a == "--json" {
+                        fmt.Print(bg.DescriptorJSON())
+                        return
+                }
+        }
+        if bg.Disabled() {
+                fmt.Println("mz bg: pixel-art background disabled (MOZHI_BG=0)")
+                return
+        }
+        col := os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+        fmt.Print(bg.Render(col))
+        fmt.Printf("%s MZ crest %dx%d px — pixel-art error UI background%s\n",
+                "", bg.Width(), bg.Height(), "")
+        fmt.Println("disable with MOZHI_BG=0")
+}
 
 // findInterpreter finds the mozhi-interpreter binary
 func findInterpreter() string {
@@ -179,6 +211,7 @@ func Run(args []string) {
         }
 
         // No interpreter found
+        showCrest()
         fmt.Println(theme.ErrorBoxStyle.Render(
                 "❌ Mozhi interpreter not found!\n\n" +
                         "📥 Install it with:\n\n" +
@@ -778,6 +811,7 @@ func Version() {
 
 // ShowHelp displays the help screen
 func ShowHelp() {
+        showCrest()
         help := `🧠 Mozhi — Programming Language CLI
 
 USAGE:
