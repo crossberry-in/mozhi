@@ -21,6 +21,7 @@ Environment:
     MOZHI_QEMU_RISCV64 qemu-riscv64 for riscv64 execution (optional)
 """
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,10 @@ def build_backend(workdir, name, target, opt):
 
 def assemble(out_s, target, exe):
     if target == "x86_64":
+        if platform.machine().lower() not in ("x86_64", "amd64"):
+            # The host assembler cannot process x86_64 mnemonics (e.g. running
+            # on ubuntu-24.04-arm). Assembly is cross-verified on x86_64 hosts.
+            return False
         cmd = ["cc", "-O2", str(out_s), "-o", str(exe)]
     else:
         zig = Path(ZIG)
@@ -167,7 +172,7 @@ class BackendDifferential:
                         have_cc = assemble(out_s, target, exe)
                         if not have_cc:
                             self.skipped += 1
-                            print(f"  SKIP {label} (no cross assembler)")
+                            print(f"  SKIP {label} (no assembler for this host/target pair)")
                             continue
                         r = execute(exe, target)
                         if r is None:

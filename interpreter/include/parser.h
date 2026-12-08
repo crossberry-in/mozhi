@@ -25,8 +25,10 @@ typedef enum {
     PREC_INDEX,
 } Precedence;
 
-typedef ASTNode* (*PrefixParseFn)(void* parser);
-typedef ASTNode* (*InfixParseFn)(void* parser, ASTNode* left);
+typedef struct Parser Parser;
+
+typedef ASTNode* (*PrefixParseFn)(Parser* parser);
+typedef ASTNode* (*InfixParseFn)(Parser* parser, ASTNode* left);
 
 typedef struct {
     PrefixParseFn prefix;
@@ -41,7 +43,7 @@ typedef struct {
 
 #define MZ_MAX_OPEN_DELIMS 64
 
-typedef struct {
+struct Parser {
     Lexer* lexer;
     Token* cur_token;
     Token* peek_token;
@@ -53,7 +55,7 @@ typedef struct {
     /* stack of currently-open ( [ { for precise "unbalanced" messages */
     MZOpenDelim open[MZ_MAX_OPEN_DELIMS];
     int open_count;
-} Parser;
+};
 
 Parser* parser_new(Lexer* lexer);
 void parser_free(Parser* parser);

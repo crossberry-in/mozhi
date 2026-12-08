@@ -1285,74 +1285,74 @@ static void parser_init_rules(Parser* parser) {
     memset(parser->rules, 0, sizeof(parser->rules));
 
     /* Prefix rules */
-    parser->rules[TOKEN_IDENT].prefix = (PrefixParseFn)parser_parse_identifier;
-    parser->rules[TOKEN_INT].prefix = (PrefixParseFn)parser_parse_integer;
-    parser->rules[TOKEN_FLOAT].prefix = (PrefixParseFn)parser_parse_float;
-    parser->rules[TOKEN_STRING].prefix = (PrefixParseFn)parser_parse_string;
-    parser->rules[TOKEN_TRUE].prefix = (PrefixParseFn)parser_parse_boolean;
-    parser->rules[TOKEN_FALSE].prefix = (PrefixParseFn)parser_parse_boolean;
-    parser->rules[TOKEN_NULL].prefix = (PrefixParseFn)parser_parse_null;
-    parser->rules[TOKEN_BANG].prefix = (PrefixParseFn)parser_parse_prefix;
-    parser->rules[TOKEN_MINUS].prefix = (PrefixParseFn)parser_parse_prefix;
-    parser->rules[TOKEN_LPAREN].prefix = (PrefixParseFn)parser_parse_grouped;
-    parser->rules[TOKEN_LBRACKET].prefix = (PrefixParseFn)parser_parse_array;
-    parser->rules[TOKEN_FN].prefix = (PrefixParseFn)parser_parse_fn_expr;
-    parser->rules[TOKEN_LBRACE].prefix = (PrefixParseFn)parser_parse_map_literal;
+    parser->rules[TOKEN_IDENT].prefix = parser_parse_identifier;
+    parser->rules[TOKEN_INT].prefix = parser_parse_integer;
+    parser->rules[TOKEN_FLOAT].prefix = parser_parse_float;
+    parser->rules[TOKEN_STRING].prefix = parser_parse_string;
+    parser->rules[TOKEN_TRUE].prefix = parser_parse_boolean;
+    parser->rules[TOKEN_FALSE].prefix = parser_parse_boolean;
+    parser->rules[TOKEN_NULL].prefix = parser_parse_null;
+    parser->rules[TOKEN_BANG].prefix = parser_parse_prefix;
+    parser->rules[TOKEN_MINUS].prefix = parser_parse_prefix;
+    parser->rules[TOKEN_LPAREN].prefix = parser_parse_grouped;
+    parser->rules[TOKEN_LBRACKET].prefix = parser_parse_array;
+    parser->rules[TOKEN_FN].prefix = parser_parse_fn_expr;
+    parser->rules[TOKEN_LBRACE].prefix = parser_parse_map_literal;
 
     /* Infix rules - arithmetic */
-    parser->rules[TOKEN_PLUS].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_PLUS].infix = parser_parse_infix;
     parser->rules[TOKEN_PLUS].precedence = PREC_SUM;
-    parser->rules[TOKEN_MINUS].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_MINUS].infix = parser_parse_infix;
     parser->rules[TOKEN_MINUS].precedence = PREC_SUM;
-    parser->rules[TOKEN_ASTERISK].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_ASTERISK].infix = parser_parse_infix;
     parser->rules[TOKEN_ASTERISK].precedence = PREC_PRODUCT;
-    parser->rules[TOKEN_SLASH].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_SLASH].infix = parser_parse_infix;
     parser->rules[TOKEN_SLASH].precedence = PREC_PRODUCT;
-    parser->rules[TOKEN_MODULO].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_MODULO].infix = parser_parse_infix;
     parser->rules[TOKEN_MODULO].precedence = PREC_PRODUCT;
-    parser->rules[TOKEN_POWER].infix = (InfixParseFn)parser_parse_power;
+    parser->rules[TOKEN_POWER].infix = parser_parse_power;
     parser->rules[TOKEN_POWER].precedence = PREC_POWER;
 
     /* Infix rules - comparison */
-    parser->rules[TOKEN_LT].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_LT].infix = parser_parse_infix;
     parser->rules[TOKEN_LT].precedence = PREC_COMPARISON;
-    parser->rules[TOKEN_GT].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_GT].infix = parser_parse_infix;
     parser->rules[TOKEN_GT].precedence = PREC_COMPARISON;
-    parser->rules[TOKEN_LTE].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_LTE].infix = parser_parse_infix;
     parser->rules[TOKEN_LTE].precedence = PREC_COMPARISON;
-    parser->rules[TOKEN_GTE].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_GTE].infix = parser_parse_infix;
     parser->rules[TOKEN_GTE].precedence = PREC_COMPARISON;
-    parser->rules[TOKEN_EQ].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_EQ].infix = parser_parse_infix;
     parser->rules[TOKEN_EQ].precedence = PREC_EQUALITY;
-    parser->rules[TOKEN_NEQ].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_NEQ].infix = parser_parse_infix;
     parser->rules[TOKEN_NEQ].precedence = PREC_EQUALITY;
 
     /* Infix rules - logical */
-    parser->rules[TOKEN_AND].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_AND].infix = parser_parse_infix;
     parser->rules[TOKEN_AND].precedence = PREC_AND;
-    parser->rules[TOKEN_OR].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_OR].infix = parser_parse_infix;
     parser->rules[TOKEN_OR].precedence = PREC_OR;
 
     /* Infix rules - assignment */
-    parser->rules[TOKEN_ASSIGN].infix = (InfixParseFn)parser_parse_assign;
+    parser->rules[TOKEN_ASSIGN].infix = parser_parse_assign;
     parser->rules[TOKEN_ASSIGN].precedence = PREC_ASSIGN;
-    parser->rules[TOKEN_PLUS_ASSIGN].infix = (InfixParseFn)parser_parse_compound_assign;
+    parser->rules[TOKEN_PLUS_ASSIGN].infix = parser_parse_compound_assign;
     parser->rules[TOKEN_PLUS_ASSIGN].precedence = PREC_ASSIGN;
-    parser->rules[TOKEN_MINUS_ASSIGN].infix = (InfixParseFn)parser_parse_compound_assign;
+    parser->rules[TOKEN_MINUS_ASSIGN].infix = parser_parse_compound_assign;
     parser->rules[TOKEN_MINUS_ASSIGN].precedence = PREC_ASSIGN;
-    parser->rules[TOKEN_ASTERISK_ASSIGN].infix = (InfixParseFn)parser_parse_compound_assign;
+    parser->rules[TOKEN_ASTERISK_ASSIGN].infix = parser_parse_compound_assign;
     parser->rules[TOKEN_ASTERISK_ASSIGN].precedence = PREC_ASSIGN;
-    parser->rules[TOKEN_SLASH_ASSIGN].infix = (InfixParseFn)parser_parse_compound_assign;
+    parser->rules[TOKEN_SLASH_ASSIGN].infix = parser_parse_compound_assign;
     parser->rules[TOKEN_SLASH_ASSIGN].precedence = PREC_ASSIGN;
-    parser->rules[TOKEN_MODULO_ASSIGN].infix = (InfixParseFn)parser_parse_compound_assign;
+    parser->rules[TOKEN_MODULO_ASSIGN].infix = parser_parse_compound_assign;
     parser->rules[TOKEN_MODULO_ASSIGN].precedence = PREC_ASSIGN;
 
     /* Infix rules - call, index, method */
-    parser->rules[TOKEN_LPAREN].infix = (InfixParseFn)parser_parse_call;
+    parser->rules[TOKEN_LPAREN].infix = parser_parse_call;
     parser->rules[TOKEN_LPAREN].precedence = PREC_CALL;
-    parser->rules[TOKEN_LBRACKET].infix = (InfixParseFn)parser_parse_index;
+    parser->rules[TOKEN_LBRACKET].infix = parser_parse_index;
     parser->rules[TOKEN_LBRACKET].precedence = PREC_INDEX;
-    parser->rules[TOKEN_DOT].infix = (InfixParseFn)parser_parse_method_call;
+    parser->rules[TOKEN_DOT].infix = parser_parse_method_call;
     parser->rules[TOKEN_DOT].precedence = PREC_CALL;
 
     /* Safe navigation and null coalescing:
@@ -1360,9 +1360,9 @@ static void parser_init_rules(Parser* parser) {
      *  - "??" binds at the same precedence as 'or' (left-associative);
      *    no existing operator precedence changes. Laziness is applied at
      *    evaluation time (see eval_infix). */
-    parser->rules[TOKEN_QUERY_DOT].infix = (InfixParseFn)parser_parse_safe_method_call;
+    parser->rules[TOKEN_QUERY_DOT].infix = parser_parse_safe_method_call;
     parser->rules[TOKEN_QUERY_DOT].precedence = PREC_CALL;
-    parser->rules[TOKEN_QUERY_QUERY].infix = (InfixParseFn)parser_parse_infix;
+    parser->rules[TOKEN_QUERY_QUERY].infix = parser_parse_infix;
     parser->rules[TOKEN_QUERY_QUERY].precedence = PREC_OR;
 }
 
