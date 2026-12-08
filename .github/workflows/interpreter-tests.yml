@@ -68,16 +68,16 @@ jobs:
           cargo build --release --manifest-path mozhi-fast/Cargo.toml
 
       - name: Build (release)
-        run: make -C++ interpreter
+        run: make -C interpreter
 
       - name: C/C++ headers, C linkage and local TLS verification
         run: python3 -B tests/cpp_migration_test.py
 
       - name: Unit + integration + hardening tests
-        run: make -C++ interpreter test
+        run: make -C interpreter test
 
       - name: Sanitizer build (ASan + UBSan, UB is fatal)
-        run: make -C++ interpreter debug
+        run: make -C interpreter debug
 
       - name: Unit suites under sanitizers
         env:
