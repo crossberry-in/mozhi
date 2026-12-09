@@ -307,14 +307,16 @@ jobs:
             ## What is in ${{ inputs.version }}
 
             - One `mozhi` CLI (interpreter with the embedded native compiler for
-              Linux/Alpine targets), version banner unified at 3.13.0.
+              Linux/Alpine targets), version banner unified at ${{ inputs.version }}.
             - Universal language import: `import python "module.py" as alias`
               and the `mozhi import <file> --to mz` command (3.11.0 language
               work — see CHANGELOG for the honest boundary list).
             - Public distribution pipeline: every future release is cut from the
               private repository by CI and published here automatically.
-            - Futures plan: docs/FUTURES_313.md and docs/GRAPHICS_SPEC.md in the
-              private repository (graphics engine roadmap targeting 3.14.0+).
+            - ${{ inputs.version }} is a patch release: interpreter CI build fixed
+              (duplicate `py_frontend.o` link error, shipped in v3.13.1) and the
+              documented release version on the docs site now matches the binary
+              banner exactly.
 
             ## Binaries
 
