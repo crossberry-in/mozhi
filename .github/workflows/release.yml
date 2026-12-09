@@ -151,9 +151,12 @@ jobs:
           # any other translation unit.
           EXTRA_DEFS="-D_GNU_SOURCE"
           NATIVE=0
-          # sha vendor C + the universal-import frontend (py_frontend.c provides
-          # the mz_frontend_* symbols the interpreter links against).
-          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c) interpreter/src/py_frontend.c"
+          # sha vendor C only. The universal-import frontend (py_frontend.cpp)
+          # is picked up by the Makefile's own src/*.cpp wildcard and provides
+          # the mz_frontend_* symbols the interpreter links against. Never list
+          # it in C_SRCS: C_SRCS maps to the same build/src/*.o paths and would
+          # duplicate py_frontend.o on the link line (duplicate symbol errors).
+          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c)"
           LINK_LIBS="-lm -lpthread"
           if [[ "${{ matrix.target }}" == *"macos"* ]]; then
             # SQLite's Darwin lock path needs LOCK_EX/LOCK_UN/fsctl, which strict
