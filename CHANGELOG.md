@@ -4,6 +4,49 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.14.1] — 2026-12-09 — Package manager defect repair (Phase A)
+
+Fixes the PKG002 defect class reported against 3.14.0: `mz update <name>`
+and `mz install -g github:<user>/<repo>` failed with
+`PKG002: no mozhi.toml manifest found` whenever the git cache directory
+existed but was not a usable clone. Root cause analysis, evidence matrix
+and design notes: [docs/PKG002_ROOT_CAUSE.md](docs/PKG002_ROOT_CAUSE.md).
+
+### Fixed
+
+- **Shared cache validation + repair** (`fetch_to_cache`): a cache entry
+  is now used only when git resolves its HEAD and the entry is a non-bare
+  clone with a checked-out worktree. Degraded states — partially
+  initialized directory, empty directory, bare clone, snapshot without
+  `.git`, even a regular file at the cache path — are repaired by
+  re-cloning that entry only. This makes install, global install and
+  update share one self-healing cache path (previously only update
+  "worked", by deleting the whole cache).
+- **Targeted cache invalidation** (`mz update`): update now removes only
+  the affected source's own cache entry instead of deleting every cache
+  entry, so unrelated packages' caches and offline re-installs survive an
+  update (spec requirement: cache repair must not delete unrelated data).
+- **Commit pinning for local installs**: installing from a local git
+  repository now records the resolved commit SHA in `pkg.json` and
+  `mozhi.lock`, matching git-sourced installs (previously local installs
+  recorded an empty commit).
+- **PKG002 message accuracy**: the manifest-not-found diagnostic now names
+  both accepted field spellings (`entry`, with `main` accepted as an
+  alias) and lists the searched manifest files (`mozhi.toml`,
+  `package.toml`); the help text matches the real schema instead of
+  mentioning only `main`.
+- Cache entries record their URL in a `.cache-url` marker for
+  debuggability.
+
+### Tests
+
+- `tests/pkg_native_test.sh`: 80 hermetic regression checks covering every
+  degraded cache state (partial/bare/snapshot/file/empty) for install,
+  global install and update; failed-update rollback; commit pinning;
+  manifest validation; scopes; uninstall fallback; pkg authoring; cache
+  commands. `MOZHI_PKG_LIVE=1` adds the live `github:crossberry-in/Random`
+  scenarios (85 checks total, all passing). Wired into `make test`.
+
 ## [3.14.0] — 2026-12-09 — Package manager & MZX library system (M1+M2)
 
 ### Install scopes, `mz i` alias, pkg.json registries

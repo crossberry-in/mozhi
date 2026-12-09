@@ -1,6 +1,6 @@
 {
   "name": "@crossberryweb/mozhi",
-  "version": "3.13.0",
+  "version": "3.14.1",
   "description": "Mozhi programming language: native web platform, mz package manager with NxMirror support, nx_modules imports, apps, and configurable numeric native builds.",
   "license": "MIT",
   "repository": {

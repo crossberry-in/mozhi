@@ -9,6 +9,75 @@
 
 The Mozhi package manager ships with the npm distribution (`@crossberryweb/mozhi`, commands `mozhi` / `mz`).
 
+## Native package manager (3.14+, standalone `mz` binary)
+
+Since 3.14.0 the standalone `mz` binary ships its own repository-native
+package manager (this is the surface behind the release notes; the npm
+launcher keeps routing to its own flows below). Fixes for the 3.14.0
+PKG002 defect class are in **3.14.1**; see
+[PKG002_ROOT_CAUSE.md](PKG002_ROOT_CAUSE.md).
+
+```bash
+mz install <source>...  [-g] [--force]      # aliases: mz i
+mz uninstall <name>...
+mz update <name>|--all                      # per-source cache invalidation
+mz list [--available]                       # both scopes by default
+mz search <query>                           # installed packages
+mz info [name]                              # registry table / one package
+mz pkg create|build|verify|inspect|info|list|clean
+mz cache info|clean
+```
+
+Install scopes and registries:
+
+| Scope | Destination | Registry |
+| --- | --- | --- |
+| default | `./.pkg/<name>/` | `./pkg.json` |
+| `-g` | `~/.mozhi/packages/<name>/` (`$MOZHI_PACKAGES` overrides) | `~/.mozhi/pkg.json` (+ `~/.mozhi/installed.toml` mirror) |
+
+Git sources are cloned shallowly into `~/.mozhi/cache/git/<key>/` (FNV-1a
+of url+ref; the URL is recorded in a readable `.cache-url` marker). Every
+install records the resolved **commit SHA** in the registry and in
+`./mozhi.lock` (written when the project has a `mozhi.toml`).
+
+### Manifest schema (`mozhi.toml`)
+
+```toml
+[package]
+name = "random"              # required: lowercase letters, digits, '-', '_'
+version = "0.1.0"            # required: semantic version (X[.Y[.Z]][-suffix])
+description = "..."          # optional
+main = "src/mod.mz"          # entry module — `entry` is accepted as an alias
+type = "library"             # optional: library | executable
+
+[dependencies]               # optional; resolved recursively, depth <= 16
+other = ">=1.2.0"
+```
+
+Validation is strict and identical on install, update and `mz pkg verify`:
+a missing or invalid `name`/`version`/`entry` is PKG002/PKG003 with the
+exact file path in the message; `main` and `entry` are accepted as aliases
+of each other; unknown `[package] type` values are rejected. The npm-era
+lenient manifests (`name`/`version`/`entry` without sections) keep working
+through the same parser.
+
+### Cache repair and safe updates
+
+A cache entry is used only when git can resolve its HEAD **and** the entry
+is a non-bare clone with a checked-out worktree. Degraded states — a
+partially initialized directory, an empty directory, a bare clone, a plain
+snapshot without `.git`, even a regular file at the cache path — are
+repaired by re-cloning **that entry only**; other cache entries and
+installed packages are never touched. `mz update` invalidates only the
+target source's own cache entry (it no longer deletes the whole cache) and
+installs through the same staging + atomic-rename transaction, so a failed
+update always preserves the previous installation. Registry metadata is
+written only after the install transaction commits.
+
+Regression tests: `tests/pkg_native_test.sh` (hermetic fixtures; set
+`MOZHI_PKG_LIVE=1` to include the live `github:crossberry-in/Random`
+scenarios).
+
 ## For users
 
 ```bash

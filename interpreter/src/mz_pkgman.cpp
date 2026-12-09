@@ -338,8 +338,9 @@ static Manifest load_manifest(const string& dir) {
     text = read_file(dir + "/package.toml"); /* legacy layout */
     if (!text.empty()) return parse_manifest_text(text, dir + "/package.toml");
     Manifest m;
-    m.error = dir + ": no mozhi.toml manifest found (a package needs a "
-              "[package] section with name, version and main)";
+    m.error = dir + ": no mozhi.toml manifest found (searched mozhi.toml and "
+              "package.toml; a package needs a [package] section with name, "
+              "version and entry — main accepted)";
     return m;
 }
 
@@ -672,6 +673,22 @@ static string github_url(const string& user, const string& repo) {
     return "https://github.com/" + user + "/" + repo + ".git";
 }
 
+/* cache key: FNV-1a of url + ref — stable, no external hash dep */
+static string git_cache_key(const PkgSource& src) {
+    unsigned long long h = 1469598103934665603ULL;
+    string key_src = src.repo_url + "|" + src.ref_kind + "|" + src.ref + "|v1";
+    for (unsigned char c : key_src) { h ^= c; h *= 1099511628211ULL; }
+    char hex[32];
+    snprintf(hex, sizeof(hex), "%016llx", h);
+    return string(hex);
+}
+
+/* The cache directory for one source. The URL is also recorded in a
+ * .cache-url marker file so humans can see what an entry belongs to. */
+static string git_cache_dir_for(const PkgSource& src) {
+    return git_cache_root() + "/" + git_cache_key(src);
+}
+
 static bool looks_like_commit(const string& s) {
     if (s.size() < 7 || s.size() > 40) return false;
     for (char c : s) {
@@ -870,16 +887,39 @@ static bool fetch_to_cache(const PkgSource& src, string* err, string* tree_out,
     }
 
     mkdirs(git_cache_root());
-    /* cache key: FNV-1a of url + ref — stable, no external hash dep */
-    unsigned long long h = 1469598103934665603ULL;
-    string key_src = src.repo_url + "|" + src.ref_kind + "|" + src.ref + "|v1";
-    for (unsigned char c : key_src) { h ^= c; h *= 1099511628211ULL; }
-    char hex[32];
-    snprintf(hex, sizeof(hex), "%016llx", h);
-    string cache_dir = git_cache_root() + "/" + hex;
+    string cache_dir = git_cache_dir_for(src);
 
-    if (!dir_exists(cache_dir)) {
-        string tmp = git_cache_root() + "/.tmp-" + hex + "-" +
+    /* A cache entry is usable only when git can resolve its HEAD AND the
+     * entry is a non-bare clone with a checked-out worktree (manifest
+     * discovery reads the worktree). A directory can exist yet be unusable
+     * (interrupted clone, empty or partially initialized directory, bare
+     * clone, deleted worktree, leftover file); such entries used to be
+     * trusted blindly, which made install read the manifest from an empty
+     * worktree and fail with PKG002. Repair by re-cloning THIS entry only
+     * — other cache entries and installed packages are never touched. */
+    bool cache_ok = false;
+    if (dir_exists(cache_dir) && dir_exists(cache_dir + "/.git")) {
+        string head = run_capture({"git", "-C", cache_dir,
+                                   "rev-parse", "--verify", "HEAD"});
+        if (!head.empty()) {
+            DIR* d = opendir(cache_dir.c_str());
+            if (d) {
+                struct dirent* de;
+                int entries = 0;
+                while ((de = readdir(d)) != NULL) {
+                    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") ||
+                        !strcmp(de->d_name, ".git") ||
+                        !strcmp(de->d_name, ".cache-url")) continue;
+                    entries++;
+                }
+                closedir(d);
+                cache_ok = entries > 0;
+            }
+        }
+    }
+    if (!cache_ok) {
+        if (dir_exists(cache_dir) || file_exists(cache_dir)) remove_tree(cache_dir);
+        string tmp = git_cache_root() + "/.tmp-" + git_cache_key(src) + "-" +
                      std::to_string((long)getpid());
         remove_tree(tmp);
         int rc = 1;
@@ -933,6 +973,7 @@ static bool fetch_to_cache(const PkgSource& src, string* err, string* tree_out,
             *err = "cannot finalize the Git cache entry";
             return false;
         }
+        write_file_atomic(cache_dir + "/.cache-url", safe_url(src.repo_url) + "\n");
     }
 
     string commit = run_capture({"git", "-C", cache_dir, "rev-parse", "HEAD"});
@@ -1017,6 +1058,14 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     if (src.is_local) {
         if (dir_exists(src.local_path)) {
             tree = src.local_path;
+            /* Track the source revision for local git trees too: installed
+             * metadata must record WHICH commit was installed, not just
+             * where it came from (Phase A requirement — commit pinning). */
+            if (git_available() && dir_exists(src.local_path + "/.git")) {
+                string head = run_capture({"git", "-C", src.local_path,
+                                           "rev-parse", "--verify", "HEAD"});
+                if (!head.empty()) commit = head;
+            }
         } else if (file_exists(src.local_path)) {
             if (!extract_archive(src.local_path, err, &tree)) return false;
         } else {
@@ -1032,7 +1081,7 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     if (!prepare_from_tree(tree, err, &m)) {
         pkg_diag("PKG002", *err,
                  "every package needs a [package] section with name, version "
-                 "and main in mozhi.toml");
+                 "and entry (main accepted) in mozhi.toml");
         return false;
     }
 
@@ -1390,17 +1439,15 @@ int cmd_pkg_update(int argc, char** argv) {
         ctx.global_scope = gs;
         ctx.root = gs ? packages_root() : string(local_packages_root());
         string err;
-        /* drop the cached clone so update really refreshes */
+        /* invalidate ONLY this source's cache entry so update really
+         * refreshes; other packages' cache entries stay intact (the cache
+         * is a shallow clone per url+ref, so a targeted removal forces a
+         * fresh clone of exactly this source) */
         if (!e.repo.empty()) {
-            string cache_dir_prefix = git_cache_root();
-            DIR* d = opendir(cache_dir_prefix.c_str());
-            if (d) {
-                struct dirent* de;
-                while ((de = readdir(d)) != NULL) {
-                    if (de->d_name[0] == '.') continue;
-                    remove_tree(cache_dir_prefix + "/" + de->d_name);
-                }
-                closedir(d);
+            PkgSource s;
+            string sperr;
+            if (parse_source(e.source, &s, &sperr) && !s.is_local) {
+                remove_tree(git_cache_dir_for(s));
             }
         }
         int count = 0;
