@@ -247,6 +247,12 @@ static int resolve_nx_ancestors(const char* start, const char* name,
             found = 1;
             break;
         }
+        /* project-local `mz install` roots along the ancestor chain */
+        n = snprintf(root, sizeof(root), "%s/.pkg", dir);
+        if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, name, alt, out)) {
+            found = 1;
+            break;
+        }
         char* slash = strrchr(dir, '/');
         if (!slash || !slash[1]) break;
         if (slash == dir) dir[1] = 0;
@@ -273,6 +279,9 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
         alt_name = alt;
     }
 
+    /* Project-local installs from `mz install <source>` (the default
+     * destination is the command directory's .pkg/; -g installs globally). */
+    if (resolve_in_root("./.pkg", pkg_name, alt_name, out)) return 1;
     if (resolve_in_root("./.mozhi/pkg", pkg_name, alt_name, out)) return 1;
     const char* context = mz_pkg_current_dir();
     if (context && resolve_nx_ancestors(context, pkg_name, alt_name, out)) return 1;

@@ -2065,13 +2065,14 @@ static void print_usage(void) {
     printf("                              safe automatic fixes (never modifies without --apply)\n");
     printf("  mozhi bg                    pixel-art error UI background (MZ crest)\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
-    printf("  mozhi install <source>...  install packages (github:<user>/<repo>, tags, local dirs)\n");
+    printf("  mozhi install <source>...  install packages into ./.pkg/ (alias: i)\n");
+    printf("                             add -g for the global ~/.mozhi/packages root\n");
     printf("  mozhi uninstall <name>...  remove installed packages\n");
     printf("  mozhi update <name>|--all  refresh installed packages\n");
     printf("  mozhi list [--available]   installed packages (or the registry index)\n");
     printf("  mozhi search <query>       search installed packages\n");
-    printf("  mozhi info <name>          manifest, source and exports of a package\n");
-    printf("  mozhi pkg create|build|verify|inspect|list|clean\n");
+    printf("  mozhi info [name]          pkg.json registry, or one package's detail\n");
+    printf("  mozhi pkg create|build|verify|inspect|info|list|clean\n");
     printf("                             package authoring and validation\n");
     printf("  mozhi cache info|clean     inspect or reclaim the package cache\n");
     printf("  mozhi version               print version\n");
@@ -2183,6 +2184,7 @@ int main(int argc, char* argv[]) {
 
     /* Package manager commands (3.14.0 cycle) */
     if (strcmp(cmd, "install") == 0) return cmd_install(argc - 2, argv + 2);
+    if (strcmp(cmd, "i") == 0) return cmd_install(argc - 2, argv + 2);
     if (strcmp(cmd, "uninstall") == 0) return cmd_uninstall(argc - 2, argv + 2);
     if (strcmp(cmd, "update") == 0) return cmd_pkg_update(argc - 2, argv + 2);
     if (strcmp(cmd, "list") == 0) return cmd_pkg_list(argc - 2, argv + 2);

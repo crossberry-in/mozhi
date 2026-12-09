@@ -311,14 +311,18 @@ jobs:
             - Universal language import: `import python "module.py" as alias`
               and the `mozhi import <file> --to mz` command (3.11.0 language
               work — see CHANGELOG for the honest boundary list).
-            - Package manager (3.14.0 cycle, M1+M2): `mz install` from Git
+            - Package manager (3.14.0): `mz install` / `mz i` from Git
               (`github:<user>/<repo>`, tags, branches, commits, HTTPS URLs,
-              local dirs), `mz uninstall/update/list/search/info`,
-              `mz pkg create/build/verify/inspect/clean`, `mz cache info/clean`,
-              `mozhi.toml` manifests, `mozhi.lock`, and package imports
-              (`import pkg`, `import pkg as alias`, `from pkg import fn`) with
-              `pub fn` export visibility (PKG001-PKG016 structured errors).
-              Library MZX artifact encoding ships in a later 3.14.0 alpha.
+              local dirs) — local installs land in `<cwd>/.pkg/` and register
+              the project's `pkg.json`; `-g` installs globally into
+              `~/.mozhi/packages` and registers `~/.mozhi/pkg.json`. Also:
+              `mz uninstall/update/list/search/info`,
+              `mz pkg create/build/verify/inspect/info/clean`,
+              `mz cache info/clean`, `mozhi.toml` manifests, `mozhi.lock`,
+              and package imports (`import pkg`, `import pkg as alias`,
+              `from pkg import fn`) with `pub fn` export visibility
+              (PKG001-PKG016 structured errors). Library MZX artifact
+              encoding ships in a later 3.14.x patch.
             - Public distribution pipeline: every future release is cut from the
               private repository by CI and published here automatically.
 
@@ -347,7 +351,7 @@ jobs:
             release-assets/*
           draft: false
           # alpha/beta builds are prereleases: 'releases/latest' (used by
-          # install.sh) keeps pointing at the stable line until 3.14.0 final.
+          # install.sh) keeps pointing at the stable line.
           prerelease: ${{ contains(inputs.version, 'alpha') || contains(inputs.version, 'beta') }}
         env:
           GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}

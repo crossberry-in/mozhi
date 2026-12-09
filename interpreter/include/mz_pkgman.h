@@ -4,20 +4,32 @@
  * Implements the 3.14.0 package-manager spec's command surface for the
  * interpreter CLI:
  *
- *   mz install <source>...        [--force] [--root DIR]
+ *   mz install <source>...        [-g] [--force] [--root DIR]   (alias: mz i)
  *   mz uninstall <name>...
  *   mz update <name> | --all
  *   mz list [--available]
  *   mz search <query>
- *   mz info <name>
- *   mz pkg create|build|verify|inspect|list|clean ...
+ *   mz info [name]
+ *   mz pkg create|build|verify|inspect|info|list|clean ...
  *   mz cache info|clean
  *
+ * Install scopes (mz install / mz i):
+ *   default          <cwd>/.pkg/<name>/   + registry <cwd>/pkg.json
+ *   -g | --global    $MOZHI_PACKAGES or ~/.mozhi/packages/<name>/
+ *                    + registry ~/.mozhi/pkg.json (legacy installed.toml
+ *                    mirrored)
+ *
+ * pkg.json is written automatically on every install/uninstall/update and
+ * registers name, version, source, ref, commit and install time; 'mz pkg
+ * info' and 'mz pkg list' read it.
+ *
  * Storage layout (spec §6, honoring MOZHI_PACKAGES and MOZHI_HOME overrides):
- *   $MOZHI_PACKAGES or ~/.mozhi/packages/<name>/   installed packages
+ *   <cwd>/.pkg/<name>/                             local installs (default)
+ *   $MOZHI_PACKAGES or ~/.mozhi/packages/<name>/   global installs (-g)
  *   ~/.mozhi/cache/git/                            Git clone cache
  *   ~/.mozhi/registry/registry.json                cached registry index
- *   ~/.mozhi/installed.toml                        install record
+ *   ./pkg.json | ~/.mozhi/pkg.json                 install registries
+ *   ~/.mozhi/installed.toml                        legacy global record
  *
  * Security: package source code, shell scripts, install hooks and
  * manifest-supplied commands are NEVER executed. Git is invoked through

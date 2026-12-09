@@ -4,6 +4,76 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.14.0] — 2026-12-09 — Package manager & MZX library system (M1+M2)
+
+### Install scopes, `mz i` alias, pkg.json registries
+
+- `mz install <source>...` gains the short alias **`mz i`** and an install
+  scope model: the **default** installs project-locally into
+  `<cwd>/.pkg/<name>/`; **`-g` / `--global`** installs into
+  `$MOZHI_PACKAGES` or `~/.mozhi/packages/<name>/`; `--root DIR` targets a
+  custom directory.
+- Every install **auto-writes a `pkg.json` registry** next to the packages
+  it manages (`<cwd>/pkg.json` locally, `~/.mozhi/pkg.json` globally),
+  registering each package's name, version, source, repo, ref, commit and
+  install time. Uninstall/update keep it in sync; the global scope still
+  mirrors entries into the legacy `~/.mozhi/installed.toml`.
+- `mz pkg info` (no name) prints the registry summary
+  (`NAME VERSION SCOPE SOURCE`); `mz pkg info <name>` / `mz info <name>`
+  show the full record (version, source, commit, scope, exports);
+  `mz list` shows local and global sections; `mz pkg info` is also a
+  `mz pkg` subcommand.
+- Import resolution gains `./.pkg/<name>` as the first-priority root
+  (also probed on every ancestor of the importing script's directory), so
+  local installs resolve ahead of global ones and the standard library.
+
+### Package infrastructure (M1, from 3.14.0-alpha.1)
+
+- `mz install` from `github:<user>/<repo>` shorthand, `@vX.Y.Z` tags,
+  `#branch`, `#<commit>`, `https://` Git URLs, `git+https://`, local
+  directories and `.tar.gz` archives; uninstall/update/list [--available]/
+  search/info; `mz pkg create/build/verify/inspect/list/clean`;
+  `mz cache info/clean`.
+- `mozhi.toml` manifest parser (`[package]` name/version/description/main/
+  type + `[dependencies]`, legacy `package.toml` accepted, structural
+  validation), Git clone cache `~/.mozhi/cache/git`, atomic installs
+  (staging + rename + rollback), `mozhi.lock` with resolved pins.
+- Safety: execvp-only Git (never a shell), https-only remote transports,
+  symlink rejection, 8 MiB file cap, credentials never echoed, and no
+  package script is ever executed.
+- PKG001–PKG016 registered in the diagnostics registry (`mz explain` works).
+- Dependency engine: recursive install in the parent's scope, 16-level cap,
+  cycle detection (PKG006), identity-normalized conflict detection (PKG015).
+
+### Source imports (M2, from 3.14.0-alpha.1)
+
+- `import pkg`, `import pkg as alias`, `from pkg import fn1, fn2`;
+  installed packages resolve ahead of the standard library, so a package
+  named `math` shadows the builtin until it is removed.
+- `pub fn` (and `public fn`) export visibility: package modules that declare
+  `pub` expose only public functions; private access is PKG011, missing
+  exports are PKG010.
+- Manifest `main` key + `src/main.mz` probe added to the import resolver.
+
+### Tests & release
+
+- `tests/pkg_manager_test.py` (32 checks, local Git repos only, no network)
+  now covers the scope model, `mz i` alias, pkg.json auto-setup/updates,
+  cross-scope coexistence and uninstall sync; `tests/pkg_resolve_test.py`
+  (23 checks) covers the new resolution order.
+- Reference package published: `github:crossberry-in/mz-math` (add/multiply).
+- Known boundary: library MZX artifact encoding (`--format mzx`) ships in a
+  later 3.14.x patch (structured BLD001 error today). Docs:
+  `docs/PACKAGE_MANAGER_314.md`.
+
+## [3.13.2] — 2026-12-08 — Release version unification
+
+- The interpreter version banner was pinned to the released version
+  (3.13.2) and the published release notes are interpolated from the
+  dispatched version input, so banner and release metadata can no longer
+  drift apart.
+- No language or CLI behavior changes.
+
 ## [3.13.1] — 2026-12-08 — Self-implemented native backend
 
 ### Mozhi-written native backend (`native/`)

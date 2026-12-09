@@ -4,6 +4,10 @@
 Every scenario uses temporary LOCAL Git repositories and a temporary HOME,
 so the suite never touches the network. Requires the interpreter binary
 (MOZHI_BIN) or builds it with the C++ toolchain.
+
+Install scopes (3.14.0-alpha.2):
+  default  -> <cwd>/.pkg/<name>/  + registry <cwd>/pkg.json
+  -g       -> <HOME>/.mozhi/packages/<name>/ + <HOME>/.mozhi/pkg.json
 """
 import os
 import subprocess
@@ -35,7 +39,9 @@ class PkgManagerTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.home = self.root / 'home'
         self.home.mkdir()
-        self.packages = self.home / '.mozhi' / 'packages'
+        # default (local) install destination of `mz install` / `mz i`
+        self.packages = self.root / '.pkg'
+        self.global_packages = self.home / '.mozhi' / 'packages'
         self.env = dict(os.environ, HOME=str(self.home), MOZHI_NO_AI='1')
         self.env.pop('MOZHI_PACKAGES', None)
         self.env.pop('MZ_LIB', None)
@@ -102,6 +108,12 @@ class PkgManagerTests(unittest.TestCase):
         self.assertTrue((self.packages / name / 'mozhi.toml').is_file(),
                         'package %s should be installed' % name)
 
+    def read_registry(self, global_scope=False):
+        path = (self.home / '.mozhi' / 'pkg.json') if global_scope \
+            else (self.root / 'pkg.json')
+        import json
+        return json.loads(path.read_text())
+
     # ---------- install sources ----------
 
     def test_install_from_local_directory(self):
@@ -109,6 +121,47 @@ class PkgManagerTests(unittest.TestCase):
         r = self.mz('install', str(self.root / 'math'))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_installed('math')
+        # default scope is the command directory's .pkg/, not the global home
+        self.assertFalse(self.global_packages.exists())
+        self.assertIn('local scope', r.stdout)
+
+    def test_global_flag_installs_to_mozhi_home(self):
+        self.make_pkg('math', fns=['add'])
+        r = self.mz('install', str(self.root / 'math'), '-g')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.global_packages / 'math' / 'mozhi.toml').is_file())
+        self.assertFalse(self.packages.exists())
+        self.assertIn('global scope', r.stdout)
+        reg = self.read_registry(global_scope=True)
+        self.assertEqual(reg['scope'], 'global')
+        self.assertEqual(reg['packages'][0]['name'], 'math')
+        self.assertEqual(reg['packages'][0]['version'], '1.0.0')
+
+    def test_i_alias_is_install(self):
+        self.make_pkg('math', fns=['add'])
+        r = self.mz('i', str(self.root / 'math'))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assert_installed('math')
+
+    def test_local_pkg_json_registry_auto_setup(self):
+        self.make_pkg('math', fns=['add'])
+        self.mz('install', str(self.root / 'math'))
+        reg = self.read_registry()
+        self.assertEqual(reg['scope'], 'local')
+        self.assertEqual(len(reg['packages']), 1)
+        entry = reg['packages'][0]
+        self.assertEqual(entry['name'], 'math')
+        self.assertEqual(entry['version'], '1.0.0')
+        self.assertIn('math', entry['source'])
+        self.assertTrue(entry.get('installed_at'))
+
+    def test_uninstall_updates_pkg_json(self):
+        self.make_pkg('math')
+        self.mz('i', str(self.root / 'math'))
+        self.assertEqual(self.mz('uninstall', 'math').returncode, 0)
+        reg = self.read_registry()
+        self.assertEqual(reg['packages'], [])
+        self.assertFalse((self.packages / 'math').exists())
 
     def test_install_from_local_git_repo_with_tag(self):
         repo, work = self.git_repo_with_tag('gitmath', tag='v2.5.0')
@@ -243,10 +296,32 @@ class PkgManagerTests(unittest.TestCase):
         self.mz('install', str(self.root / 'math'))
         r = self.mz('list')
         self.assertIn('math', r.stdout)
+        self.assertIn('local packages', r.stdout)
         r = self.mz('info', 'math')
         self.assertIn('version:       1.0.0', r.stdout)
+        self.assertIn('scope:         local', r.stdout)
         self.assertIn('pub', r.stdout.lower() + r.stdout)  # exports section present
         self.assertIn('fn value', r.stdout)
+        r = self.mz('pkg', 'info')  # registry summary (no name)
+        self.assertIn('math', r.stdout)
+        self.assertIn('1.0.0', r.stdout)
+        self.assertIn('local', r.stdout)
+
+    def test_local_and_global_scopes_coexist(self):
+        self.make_pkg('math', version='1.0.0', fns=['add'])
+        self.mz('install', str(self.root / 'math'))            # local
+        self.mz('install', str(self.root / 'math'), '-g')      # global
+        self.assertTrue((self.packages / 'math').is_dir())
+        self.assertTrue((self.global_packages / 'math').is_dir())
+        r = self.mz('list')
+        self.assertIn('local packages', r.stdout)
+        self.assertIn('global packages', r.stdout)
+        r = self.mz('pkg', 'info')
+        self.assertIn('local', r.stdout)
+        self.assertIn('global', r.stdout)
+        # the local scope wins for imports and named info
+        r = self.mz('info', 'math')
+        self.assertIn('scope:         local', r.stdout)
 
     def test_uninstall_and_dependent_protection(self):
         self.make_pkg('math', fns=['add'])
@@ -258,6 +333,18 @@ class PkgManagerTests(unittest.TestCase):
         self.assertEqual(self.mz('uninstall', 'appa').returncode, 0)
         self.assertEqual(self.mz('uninstall', 'math').returncode, 0)
         self.assertFalse((self.packages / 'math').exists())
+        reg = self.read_registry()
+        self.assertEqual(reg['packages'], [])
+
+    def test_uninstall_removes_from_global_scope(self):
+        self.make_pkg('math')
+        self.mz('install', str(self.root / 'math'), '-g')
+        r = self.mz('uninstall', 'math')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('global', r.stdout)
+        self.assertFalse((self.global_packages / 'math').exists())
+        reg = self.read_registry(global_scope=True)
+        self.assertEqual(reg['packages'], [])
 
     def test_update_and_update_all(self):
         self.make_pkg('math', version='1.0.0')
@@ -307,10 +394,12 @@ class PkgManagerTests(unittest.TestCase):
 
     def test_installed_toml_tracks_package(self):
         self.make_pkg('math')
-        self.mz('install', str(self.root / 'math'))
+        self.mz('install', str(self.root / 'math'), '-g')
         text = (self.home / '.mozhi' / 'installed.toml').read_text()
         self.assertIn('name = "math"', text)
         self.assertIn('version = "1.0.0"', text)
+        reg = self.read_registry(global_scope=True)
+        self.assertEqual(reg['packages'][0]['version'], '1.0.0')
 
     def test_help_lists_package_commands(self):
         r = self.mz('help')

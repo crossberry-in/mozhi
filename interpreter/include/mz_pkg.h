@@ -10,12 +10,18 @@
  *   <root>/pkg/<name>/tests/...         (optional)
  *
  * Search order (first match wins):
- *   1. ./.mozhi/pkg/<name>/          (project-local installs)
- *   2. nx_modules/<name>/            (nxc installs: nearest ancestor of
+ *   1. ./.pkg/<name>/                (project-local `mz install` default; also
+ *                                     probed on every ancestor of the script
+ *                                     context directory)
+ *   2. ./.mozhi/pkg/<name>/          (project-local installs, legacy)
+ *   3. nx_modules/<name>/            (nxc installs: nearest ancestor of
  *                                     script/package context, then cwd)
- *   3. $MZ_LIB/pkg/<name>/           (existing MZ_LIB override)
- *   4. $MZ_LIB/<name>/               (custom nxc install destination)
- *   5. ~/.mozhi/pkg/<name>/          (global installs)
+ *   4. $MOZHI_PACKAGES/<name>/       (explicit package-root override)
+ *   5. ./.mozhi/packages/<name>/     (spec-layout project installs)
+ *   6. $MZ_LIB/pkg/<name>/           (existing MZ_LIB override)
+ *   7. $MZ_LIB/<name>/               (custom nxc install destination)
+ *   8. ~/.mozhi/packages/<name>/     (global installs from `mz i -g`)
+ *   9. ~/.mozhi/pkg/<name>/          (global installs, legacy)
  *
  * The manifest is parsed leniently: any `key = "value"` line wins for the
  * keys name/version/entry/description regardless of section headers, so

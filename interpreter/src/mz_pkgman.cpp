@@ -16,6 +16,7 @@
 
 #include "mz_diag.h"
 #include "mz_errors.h"
+#include "mz_version.h"
 #include "lexer.h"
 #include "parser.h"
 
@@ -183,6 +184,18 @@ static string installed_file() { return mozhi_home() + "/installed.toml"; }
 static string git_cache_root() { return mozhi_home() + "/cache/git"; }
 static string registry_file() { return mozhi_home() + "/registry/registry.json"; }
 
+/* Project-local install root: the command directory's .pkg/ — the default
+ * destination of `mz install` / `mz i`. `-g` installs globally instead
+ * ($MOZHI_PACKAGES or ~/.mozhi/packages). */
+static string local_packages_root() { return ".pkg"; }
+
+/* pkg.json registry path per scope: the version record behind
+ * `mz pkg info` / `mz pkg list`, written automatically on every
+ * install/uninstall/update. */
+static string pkg_registry_file(bool global_scope) {
+    return global_scope ? mozhi_home() + "/pkg.json" : "./pkg.json";
+}
+
 /* ------------------------------------------------------------------ */
 /* manifest parsing (section-aware TOML subset)                        */
 /* ------------------------------------------------------------------ */
@@ -331,17 +344,156 @@ static Manifest load_manifest(const string& dir) {
 }
 
 /* ------------------------------------------------------------------ */
-/* installed.toml record                                               */
+/* install registry (pkg.json, both scopes)                            */
 /* ------------------------------------------------------------------ */
+/* Every install/uninstall/update registers the package in a pkg.json
+ * file that lives next to the packages it manages:
+ *
+ *   local  (default):  <cwd>/pkg.json      packages in <cwd>/.pkg/
+ *   global (-g):       ~/.mozhi/pkg.json   packages in ~/.mozhi/packages/
+ *                                          ($MOZHI_PACKAGES overrides)
+ *
+ * Format:
+ * {
+ *   "version": 1,
+ *   "scope": "local" | "global",
+ *   "generator": "mz install (Mozhi x.y.z)",
+ *   "packages": [
+ *     {"name":"math","version":"1.0.0","source":"github:...",
+ *      "repo":"https://...","ref":"v1.0.0","commit":"<sha>",
+ *      "installed_at":"2026-12-09T00:00:00Z"}
+ *   ]
+ * }
+ *
+ * Global scope additionally mirrors the entries into the legacy
+ * ~/.mozhi/installed.toml so older tooling keeps working. */
 
 struct InstalledEntry {
     string name, version, source, repo, ref, commit, installed_at;
 };
 
-static vector<InstalledEntry> load_installed() {
+/* Escape a string as a JSON string body (values written here come from
+ * validated names/semvers, but sources can be arbitrary local paths). */
+static string json_escape(const string& s) {
+    string out;
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if ((unsigned char)c < 0x20) {
+                    char b[8];
+                    snprintf(b, sizeof(b), "\\u%04x", (unsigned char)c);
+                    out += b;
+                } else {
+                    out += c;
+                }
+        }
+    }
+    return out;
+}
+
+/* Pull the string value of "key" out of a JSON object body (lenient
+ * scanner for the registry file we wrote ourselves). */
+static bool json_string_field(const string& obj, const string& key, string* out) {
+    string needle = "\"" + key + "\"";
+    size_t p = obj.find(needle);
+    if (p == string::npos) return false;
+    p = obj.find(':', p + needle.size());
+    if (p == string::npos) return false;
+    p++;
+    while (p < obj.size() && (obj[p] == ' ' || obj[p] == '\t')) p++;
+    if (p >= obj.size() || obj[p] != '"') return false;
+    size_t end = p + 1;
+    while (end < obj.size() && obj[end] != '"') {
+        if (obj[end] == '\\') end++;
+        end++;
+    }
+    if (end >= obj.size()) return false;
+    string val = obj.substr(p + 1, end - p - 1);
+    string un;
+    for (size_t i = 0; i < val.size(); i++) {
+        if (val[i] == '\\' && i + 1 < val.size()) {
+            char c = val[i + 1];
+            if (c == 'n') { un += '\n'; i++; continue; }
+            if (c == 't') { un += '\t'; i++; continue; }
+            if (c == 'r') { un += '\r'; i++; continue; }
+            un += c; i++; continue;
+        }
+        un += val[i];
+    }
+    *out = un;
+    return true;
+}
+
+static vector<InstalledEntry> parse_pkg_json(const string& text) {
     vector<InstalledEntry> out;
-    string text = read_file(installed_file());
-    if (text.empty()) return out;
+    size_t pk = text.find("\"packages\"");
+    if (pk == string::npos) return out;
+    size_t arr = text.find('[', pk);
+    if (arr == string::npos) return out;
+    size_t pos = arr + 1;
+    while (pos < text.size()) {
+        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\n' ||
+               text[pos] == '\r' || text[pos] == '\t' || text[pos] == ',')) pos++;
+        if (pos >= text.size() || text[pos] == ']') break;
+        if (text[pos] != '{') break;
+        int depth = 0;
+        bool in_str = false;
+        size_t end = pos;
+        for (; end < text.size(); end++) {
+            char c = text[end];
+            if (in_str) {
+                if (c == '\\') end++;
+                else if (c == '"') in_str = false;
+            } else if (c == '"') in_str = true;
+            else if (c == '{') depth++;
+            else if (c == '}') { depth--; if (depth == 0) break; }
+        }
+        string obj = text.substr(pos, end - pos + 1);
+        InstalledEntry e;
+        json_string_field(obj, "name", &e.name);
+        json_string_field(obj, "version", &e.version);
+        json_string_field(obj, "source", &e.source);
+        json_string_field(obj, "repo", &e.repo);
+        json_string_field(obj, "ref", &e.ref);
+        json_string_field(obj, "commit", &e.commit);
+        json_string_field(obj, "installed_at", &e.installed_at);
+        if (!e.name.empty()) out.push_back(e);
+        pos = end + 1;
+    }
+    return out;
+}
+
+static string render_pkg_json(const vector<InstalledEntry>& list, bool global_scope) {
+    string out;
+    out += "{\n";
+    out += "  \"version\": 1,\n";
+    out += "  \"scope\": \"" + string(global_scope ? "global" : "local") + "\",\n";
+    out += "  \"generator\": \"mz install (Mozhi " MOZHI_VERSION ")\",\n";
+    out += "  \"packages\": [\n";
+    for (size_t i = 0; i < list.size(); i++) {
+        const InstalledEntry& e = list[i];
+        out += "    {\"name\": \"" + json_escape(e.name) + "\", ";
+        out += "\"version\": \"" + json_escape(e.version) + "\", ";
+        out += "\"source\": \"" + json_escape(e.source) + "\"";
+        if (!e.repo.empty()) out += ", \"repo\": \"" + json_escape(e.repo) + "\"";
+        if (!e.ref.empty()) out += ", \"ref\": \"" + json_escape(e.ref) + "\"";
+        if (!e.commit.empty()) out += ", \"commit\": \"" + json_escape(e.commit) + "\"";
+        out += ", \"installed_at\": \"" + json_escape(e.installed_at) + "\"}";
+        if (i + 1 < list.size()) out += ",";
+        out += "\n";
+    }
+    out += "  ]\n}\n";
+    return out;
+}
+
+/* Legacy installed.toml parser (global scope fallback on upgrade). */
+static vector<InstalledEntry> parse_installed_toml(const string& text) {
+    vector<InstalledEntry> out;
     InstalledEntry cur;
     bool in_pkg = false;
     for (size_t pos = 0; pos <= text.size(); ) {
@@ -373,10 +525,28 @@ static vector<InstalledEntry> load_installed() {
     return out;
 }
 
-static bool save_installed(const vector<InstalledEntry>& list) {
+/* Load the registry of one scope. Global falls back to the legacy
+ * installed.toml when pkg.json does not exist yet (3.14.0-alpha.1
+ * installs), so pre-existing packages keep working after an upgrade. */
+static vector<InstalledEntry> load_records(bool global_scope) {
+    string text = read_file(pkg_registry_file(global_scope));
+    if (!text.empty()) return parse_pkg_json(text);
+    vector<InstalledEntry> out;
+    if (global_scope) {
+        string legacy = read_file(installed_file());
+        if (!legacy.empty()) out = parse_installed_toml(legacy);
+    }
+    return out;
+}
+
+static bool save_records(const vector<InstalledEntry>& list, bool global_scope) {
+    if (!write_file_atomic(pkg_registry_file(global_scope),
+                           render_pkg_json(list, global_scope))) return false;
+    if (!global_scope) return true;
+    /* legacy mirror so ~/.mozhi/installed.toml keeps working */
     string out;
     out += "# Mozhi installed packages — maintained by 'mz install'/'mz uninstall'.\n";
-    out += "# Do not edit while a package operation is running.\n";
+    out += "# Canonical registry: ~/.mozhi/pkg.json. Do not edit while a package operation runs.\n";
     for (auto& e : list) {
         out += "[[package]]\n";
         out += "name = \"" + e.name + "\"\n";
@@ -662,6 +832,8 @@ static bool remove_tree(const string& path) {
 struct InstallCtx {
     bool force = false;
     bool update_mode = false;
+    bool global_scope = false;          /* -g: ~/.mozhi/packages, else <cwd>/.pkg */
+    string root;                        /* install destination (packages root) */
     int depth = 0;
     vector<string> chain;               /* dependency chain for cycle detection */
     vector<std::pair<string, string>> requested; /* name -> source, conflict check */
@@ -893,8 +1065,9 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
         }
     }
 
-    string pkg_dir = packages_root() + "/" + m.name;
-    vector<InstalledEntry> installed = load_installed();
+    string root_dir = ctx->root.empty() ? packages_root() : ctx->root;
+    string pkg_dir = root_dir + "/" + m.name;
+    vector<InstalledEntry> installed = load_records(ctx->global_scope);
     bool already = false;
     for (auto& e : installed) if (e.name == m.name) already = true;
     if (already && dir_exists(pkg_dir) && !ctx->force && !ctx->update_mode) {
@@ -924,8 +1097,8 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     ctx->chain.pop_back();
 
     /* atomic install: stage + rename, previous version kept until rename */
-    mkdirs(packages_root());
-    string staging = packages_root() + "/.staging-" + m.name + "-" +
+    mkdirs(root_dir);
+    string staging = root_dir + "/.staging-" + m.name + "-" +
                      std::to_string((long)getpid());
     remove_tree(staging);
     int files = 0;
@@ -939,7 +1112,7 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
         return false;
     }
 
-    string backup = packages_root() + "/.backup-" + m.name + "-" +
+    string backup = root_dir + "/.backup-" + m.name + "-" +
                     std::to_string((long)getpid());
     if (dir_exists(pkg_dir)) {
         if (rename(pkg_dir.c_str(), backup.c_str()) != 0) {
@@ -968,11 +1141,11 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     e.commit = commit;
     e.installed_at = now_iso();
     vector<InstalledEntry> updated;
-    for (auto& old : load_installed()) {
+    for (auto& old : load_records(ctx->global_scope)) {
         if (old.name != m.name) updated.push_back(old);
     }
     updated.push_back(e);
-    save_installed(updated);
+    save_records(updated, ctx->global_scope);
 
     ctx->installed_count++;
     ctx->installed_names.push_back(m.name);
@@ -987,13 +1160,21 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
 int cmd_install(int argc, char** argv) {
     vector<string> sources;
     bool force = false;
+    bool global_scope = false;
     string root;
     for (int i = 0; i < argc; i++) {
         string a = argv[i];
         if (a == "--force" || a == "-f") force = true;
+        else if (a == "-g" || a == "--global") global_scope = true;
         else if (a == "--root" && i + 1 < argc) root = argv[++i];
         else if (a == "--help" || a == "-h") {
-            printf("usage: mz install <source>... [--force] [--root DIR]\n\n"
+            printf("usage: mz install <source>... [-g] [--force] [--root DIR]\n"
+                   "       (short alias: mz i <source>...)\n\n"
+                   "scopes:\n"
+                   "  (default)                  install into <cwd>/.pkg/ and register ./pkg.json\n"
+                   "  -g | --global              install into ~/.mozhi/packages and register\n"
+                   "                             ~/.mozhi/pkg.json ($MOZHI_PACKAGES overrides)\n"
+                   "  --root DIR                 install into DIR (registered in ./pkg.json)\n\n"
                    "sources:\n"
                    "  github:<user>/<repo>          GitHub repository (default branch)\n"
                    "  github:<user>/<repo>@v1.0.0   pinned release tag\n"
@@ -1001,7 +1182,9 @@ int cmd_install(int argc, char** argv) {
                    "  github:<user>/<repo>#<sha>    commit\n"
                    "  https://host/user/repo.git    any HTTPS Git URL\n"
                    "  ./my-package                  local directory\n"
-                   "  ./my-package.tar.gz           local archive\n");
+                   "  ./my-package.tar.gz           local archive\n\n"
+                   "Every install auto-writes a pkg.json registry (package, version,\n"
+                   "source, commit) that 'mz pkg info' and 'mz pkg list' read.\n");
             return 0;
         }
         else if (!a.empty() && a[0] == '-') {
@@ -1014,13 +1197,22 @@ int cmd_install(int argc, char** argv) {
     if (sources.empty()) {
         pkg_diag("CLI003", "'mz install' needs a package source argument",
                  "example: mz install github:crossberry-in/mz-math\n"
+                 "  or:    mz i -g github:crossberry-in/mz-math   (global ~/.mozhi)\n"
                  "  run 'mz install --help' for all source forms");
         return 1;
     }
-    if (!root.empty()) setenv("MOZHI_PACKAGES", root.c_str(), 1);
 
     InstallCtx ctx;
     ctx.force = force;
+    if (!root.empty()) {
+        ctx.root = root;
+        setenv("MOZHI_PACKAGES", root.c_str(), 1); /* imports resolve here too */
+    } else if (global_scope) {
+        ctx.root = packages_root();
+    } else {
+        ctx.root = local_packages_root();
+    }
+    ctx.global_scope = root.empty() ? global_scope : false;
     bool all_ok = true;
     for (auto& s : sources) {
         string err;
@@ -1038,7 +1230,7 @@ int cmd_install(int argc, char** argv) {
         string lock;
         lock += "# mozhi.lock — resolved package pins, generated by 'mz install'.\n";
         lock += "# Deterministic: same entries, same tree. Do not edit by hand.\n";
-        vector<InstalledEntry> all = load_installed();
+        vector<InstalledEntry> all = load_records(ctx.global_scope);
         for (auto& n : ctx.installed_names) {
             for (auto& e : all) {
                 if (e.name != n) continue;
@@ -1054,8 +1246,9 @@ int cmd_install(int argc, char** argv) {
     }
 
     for (auto& n : ctx.installed_names) printf("installed %s\n", n.c_str());
-    printf("%d package(s) installed into %s\n", ctx.installed_count,
-           packages_root().c_str());
+    printf("%d package(s) installed into %s (%s scope)\n", ctx.installed_count,
+           ctx.root.c_str(), ctx.global_scope ? "global" : "local");
+    printf("registry: %s\n", pkg_registry_file(ctx.global_scope).c_str());
     return 0;
 }
 
@@ -1064,7 +1257,9 @@ int cmd_uninstall(int argc, char** argv) {
     for (int i = 0; i < argc; i++) {
         string a = argv[i];
         if (a == "--help" || a == "-h") {
-            printf("usage: mz uninstall <name>...\n");
+            printf("usage: mz uninstall <name>...\n\n"
+                   "Removes the package from whichever scope owns it: the local\n"
+                   "./.pkg/ first, then the global ~/.mozhi/packages root.\n");
             return 0;
         }
         names.push_back(a);
@@ -1074,21 +1269,46 @@ int cmd_uninstall(int argc, char** argv) {
                  "run 'mz list' to see installed packages");
         return 1;
     }
-    vector<InstalledEntry> installed = load_installed();
     for (auto& name : names) {
         if (!valid_pkg_name(name)) {
             pkg_diag("PKG002", "'" + name + "' is not a valid package name", NULL);
             return 1;
         }
-        /* protect packages that others depend on */
+        /* find the scope that owns the package: local .pkg first */
+        bool global_scope = false;
+        bool found = false;
+        vector<InstalledEntry> installed = load_records(false);
+        for (auto& e : installed) if (e.name == name) { found = true; break; }
+        if (!found && dir_exists(string(local_packages_root()) + "/" + name)) found = true;
+        if (!found) {
+            installed = load_records(true);
+            for (auto& e : installed) if (e.name == name) { found = true; global_scope = true; break; }
+        }
+        if (!found && dir_exists(packages_root() + "/" + name)) {
+            found = true;
+            global_scope = true;
+        }
+        if (!found) {
+            pkg_diag("PKG003", "package '" + name + "' is not installed",
+                     "run 'mz list' to see installed packages");
+            return 1;
+        }
+        string root = global_scope ? packages_root() : string(local_packages_root());
+        /* protect packages that others depend on (both scopes) */
         string dependents;
-        for (auto& e : installed) {
-            if (e.name == name) continue;
-            string dir = packages_root() + "/" + e.name;
-            Manifest m = load_manifest(dir);
-            if (!m.ok) continue;
-            for (auto& dep : m.dependencies) {
-                if (dep.first == name) dependents += (dependents.empty() ? "" : ", ") + e.name;
+        vector<InstalledEntry> others = load_records(false);
+        vector<InstalledEntry> gothers = load_records(true);
+        for (int pass = 0; pass < 2; pass++) {
+            bool gs = pass == 1;
+            const vector<InstalledEntry>& list = gs ? gothers : others;
+            for (auto& e : list) {
+                if (e.name == name) continue;
+                string dir = (gs ? packages_root() : string(local_packages_root())) + "/" + e.name;
+                Manifest m = load_manifest(dir);
+                if (!m.ok) continue;
+                for (auto& dep : m.dependencies) {
+                    if (dep.first == name) dependents += (dependents.empty() ? "" : ", ") + e.name;
+                }
             }
         }
         if (!dependents.empty()) {
@@ -1097,7 +1317,7 @@ int cmd_uninstall(int argc, char** argv) {
                      "[dependencies] entries from their manifests");
             return 1;
         }
-        string pkg_dir = packages_root() + "/" + name;
+        string pkg_dir = root + "/" + name;
         if (!dir_exists(pkg_dir)) {
             pkg_diag("PKG003", "package '" + name + "' is not installed",
                      "run 'mz list' to see installed packages");
@@ -1107,14 +1327,14 @@ int cmd_uninstall(int argc, char** argv) {
             pkg_diag("PKG001", "cannot remove " + pkg_dir, NULL);
             return 1;
         }
-        /* reload after every removal: earlier names in the same run have
-         * already rewritten installed.toml */
-        installed = load_installed();
+        /* fresh re-read: earlier names in the same run may have rewritten
+         * the registry already */
+        vector<InstalledEntry> fresh = load_records(global_scope);
         vector<InstalledEntry> updated;
-        for (auto& e : installed) if (e.name != name) updated.push_back(e);
-        save_installed(updated);
-        installed = updated;
-        printf("uninstalled %s\n", name.c_str());
+        for (auto& e : fresh) if (e.name != name) updated.push_back(e);
+        save_records(updated, global_scope);
+        printf("uninstalled %s (%s)\n", name.c_str(),
+               global_scope ? "global" : "local .pkg");
     }
     return 0;
 }
@@ -1128,14 +1348,17 @@ int cmd_pkg_update(int argc, char** argv) {
         else if (a == "--help" || a == "-h") { printf("usage: mz update <name>|--all\n"); return 0; }
         else names.push_back(a);
     }
-    vector<InstalledEntry> installed = load_installed();
-    if (installed.empty()) {
+    vector<InstalledEntry> local = load_records(false);
+    vector<InstalledEntry> global = load_records(true);
+    if (local.empty() && global.empty()) {
         printf("no packages installed\n");
         return 0;
     }
-    vector<string> targets;
+    /* target = (record, scope that owns it) */
+    vector<std::pair<InstalledEntry, bool>> targets;
     if (all) {
-        for (auto& e : installed) targets.push_back(e.name);
+        for (auto& e : local) targets.push_back({e, false});
+        for (auto& e : global) targets.push_back({e, true});
     } else {
         if (names.empty()) {
             pkg_diag("CLI003", "'mz update' needs a package name or --all",
@@ -1144,46 +1367,48 @@ int cmd_pkg_update(int argc, char** argv) {
         }
         for (auto& n : names) {
             bool found = false;
-            for (auto& e : installed) if (e.name == n) found = true;
+            for (auto& e : local) {
+                if (e.name == n) { targets.push_back({e, false}); found = true; }
+            }
+            for (auto& e : global) {
+                if (e.name == n) { targets.push_back({e, true}); found = true; }
+            }
             if (!found) {
                 pkg_diag("PKG003", "package '" + n + "' is not installed", NULL);
                 return 1;
             }
-            targets.push_back(n);
         }
     }
     int rc = 0;
-    for (auto& n : targets) {
-        string source;
-        for (auto& e : installed) if (e.name == n) source = e.source;
-        if (source.empty()) { rc = 1; continue; }
+    for (auto& t : targets) {
+        const InstalledEntry& e = t.first;
+        bool gs = t.second;
+        if (e.source.empty()) { rc = 1; continue; }
         InstallCtx ctx;
         ctx.force = true;
         ctx.update_mode = true;
+        ctx.global_scope = gs;
+        ctx.root = gs ? packages_root() : string(local_packages_root());
         string err;
-        /* re-resolve from the recorded source (updating the cache entry) */
-        string cache_dir_prefix = git_cache_root();
         /* drop the cached clone so update really refreshes */
-        for (auto& e : installed) {
-            if (e.name == n && !e.repo.empty()) {
-                /* cache invalidation: remove entries; simple + correct */
-                DIR* d = opendir(cache_dir_prefix.c_str());
-                if (d) {
-                    struct dirent* de;
-                    while ((de = readdir(d)) != NULL) {
-                        if (de->d_name[0] == '.') continue;
-                        remove_tree(cache_dir_prefix + "/" + de->d_name);
-                    }
-                    closedir(d);
+        if (!e.repo.empty()) {
+            string cache_dir_prefix = git_cache_root();
+            DIR* d = opendir(cache_dir_prefix.c_str());
+            if (d) {
+                struct dirent* de;
+                while ((de = readdir(d)) != NULL) {
+                    if (de->d_name[0] == '.') continue;
+                    remove_tree(cache_dir_prefix + "/" + de->d_name);
                 }
+                closedir(d);
             }
         }
         int count = 0;
-        if (!install_one(source, &ctx, &err, &count)) {
-            fprintf(stderr, "update %s failed: %s\n", n.c_str(), err.c_str());
+        if (!install_one(e.source, &ctx, &err, &count)) {
+            fprintf(stderr, "update %s failed: %s\n", e.name.c_str(), err.c_str());
             rc = 1;
         } else {
-            printf("updated %s\n", n.c_str());
+            printf("updated %s (%s)\n", e.name.c_str(), gs ? "global" : "local .pkg");
         }
     }
     return rc;
@@ -1197,15 +1422,27 @@ int cmd_pkg_list(int argc, char** argv) {
         else if (a == "--help" || a == "-h") { printf("usage: mz list [--available]\n"); return 0; }
     }
     if (!available) {
-        vector<InstalledEntry> installed = load_installed();
-        if (installed.empty()) {
+        vector<InstalledEntry> local = load_records(false);
+        vector<InstalledEntry> global = load_records(true);
+        if (local.empty() && global.empty()) {
             printf("no packages installed\n");
             printf("try: mz install github:crossberry-in/mz-math\n");
             return 0;
         }
-        printf("%-20s %-10s %s\n", "NAME", "VERSION", "SOURCE");
-        for (auto& e : installed) {
-            printf("%-20s %-10s %s\n", e.name.c_str(), e.version.c_str(), e.source.c_str());
+        if (!local.empty()) {
+            printf("local packages (%s):\n", local_packages_root().c_str());
+            printf("%-20s %-10s %s\n", "NAME", "VERSION", "SOURCE");
+            for (auto& e : local) {
+                printf("%-20s %-10s %s\n", e.name.c_str(), e.version.c_str(), e.source.c_str());
+            }
+        }
+        if (!global.empty()) {
+            if (!local.empty()) printf("\n");
+            printf("global packages (%s):\n", packages_root().c_str());
+            printf("%-20s %-10s %s\n", "NAME", "VERSION", "SOURCE");
+            for (auto& e : global) {
+                printf("%-20s %-10s %s\n", e.name.c_str(), e.version.c_str(), e.source.c_str());
+            }
         }
         return 0;
     }
@@ -1264,13 +1501,16 @@ int cmd_pkg_search(int argc, char** argv) {
     }
     string q = argv[0];
     /* search installed packages first (offline, always works) */
-    vector<InstalledEntry> installed = load_installed();
+    vector<InstalledEntry> scopes[2] = { load_records(false), load_records(true) };
+    const char* scope_names[2] = { "local", "global" };
     int hits = 0;
-    for (auto& e : installed) {
-        if (e.name.find(q) != string::npos) {
-            printf("installed  %-16s %-10s %s\n", e.name.c_str(),
-                   e.version.c_str(), e.source.c_str());
-            hits++;
+    for (int s = 0; s < 2; s++) {
+        for (auto& e : scopes[s]) {
+            if (e.name.find(q) != string::npos) {
+                printf("%-8s %-16s %-10s %s\n", scope_names[s], e.name.c_str(),
+                       e.version.c_str(), e.source.c_str());
+                hits++;
+            }
         }
     }
     printf("%d installed package(s) matching '%s'\n", hits, q.c_str());
@@ -1338,44 +1578,68 @@ static bool list_exports(const string& dir, vector<string>* pub_fns,
     return true;
 }
 
-static int pkg_info_for_dir(const string& dir);
+static int pkg_info_for_dir(const string& dir, bool global_scope);
 
 int cmd_pkg_info(int argc, char** argv) {
     if (argc < 1) {
-        pkg_diag("CLI003", "'mz info' needs a package name",
-                 "run 'mz list' to see installed packages");
-        return 1;
+        /* no name: print the pkg.json registries (local, then global) —
+         * the version record 'mz install' maintains automatically */
+        vector<InstalledEntry> local = load_records(false);
+        vector<InstalledEntry> global = load_records(true);
+        if (local.empty() && global.empty()) {
+            printf("no packages registered yet — 'mz install <source>' creates pkg.json\n");
+            printf("example: mz install github:crossberry-in/mz-math\n");
+            return 0;
+        }
+        printf("%-20s %-10s %-8s %s\n", "NAME", "VERSION", "SCOPE", "SOURCE");
+        for (auto& e : local) {
+            printf("%-20s %-10s %-8s %s\n", e.name.c_str(), e.version.c_str(),
+                   "local", e.source.c_str());
+        }
+        for (auto& e : global) {
+            printf("%-20s %-10s %-8s %s\n", e.name.c_str(), e.version.c_str(),
+                   "global", e.source.c_str());
+        }
+        return 0;
     }
     string name = argv[0];
-    string dir = packages_root() + "/" + name;
-    if (!dir_exists(dir)) {
-        pkg_diag("PKG003", "package '" + name + "' is not installed",
-                 "run 'mz list' to see installed packages, or install it first; "
-                 "'mz pkg inspect ./dir' inspects a package directory");
+    if (!valid_pkg_name(name)) {
+        pkg_diag("PKG002", "'" + name + "' is not a valid package name", NULL);
         return 1;
     }
-    return pkg_info_for_dir(dir);
+    /* local .pkg installs win over the global root */
+    string dir = string(local_packages_root()) + "/" + name;
+    if (dir_exists(dir)) return pkg_info_for_dir(dir, false);
+    dir = packages_root() + "/" + name;
+    if (dir_exists(dir)) return pkg_info_for_dir(dir, true);
+    pkg_diag("PKG003", "package '" + name + "' is not installed",
+             "run 'mz list' to see installed packages, or install it first; "
+             "'mz pkg inspect ./dir' inspects a package directory");
+    return 1;
 }
 
 /* Print package details for a resolved directory (installed package or
- * a package directory on disk; used by 'mz info' and 'mz pkg inspect'). */
-static int pkg_info_for_dir(const string& dir) {
+ * a package directory on disk; used by 'mz info' and 'mz pkg inspect').
+ * Registry fields (version pin, source, commit, install time) come from
+ * the scope's pkg.json. */
+static int pkg_info_for_dir(const string& dir, bool global_scope) {
     Manifest m = load_manifest(dir);
     if (!m.ok) {
         pkg_diag("PKG002", m.error, "reinstall the package to repair the manifest");
         return 1;
     }
     /* match an installed record by manifest name for source/commit info;
-     * installed vector must outlive rec */
-    vector<InstalledEntry> installed_snapshot = load_installed();
+     * registry vector must outlive rec */
+    vector<InstalledEntry> registry_snapshot = load_records(global_scope);
     const InstalledEntry* rec = NULL;
-    for (auto& e : installed_snapshot) if (e.name == m.name) rec = &e;
+    for (auto& e : registry_snapshot) if (e.name == m.name) rec = &e;
     printf("name:          %s\n", m.name.c_str());
     printf("version:       %s\n", m.version.c_str());
     if (!m.description.empty()) printf("description:   %s\n", m.description.c_str());
     printf("type:          %s\n", m.type.empty() ? "library" : m.type.c_str());
     printf("entry:         %s\n", m.main.c_str());
     printf("location:      %s\n", dir.c_str());
+    printf("scope:         %s\n", global_scope ? "global" : "local");
     if (rec) {
         printf("source:        %s\n", rec->source.c_str());
         if (!rec->commit.empty()) printf("commit:        %s\n", rec->commit.c_str());
@@ -1399,12 +1663,22 @@ static int pkg_info_for_dir(const string& dir) {
     return 0;
 }
 
-/* resolve a package argument to a directory: path, installed name, or cwd */
-static string resolve_pkg_dir_arg(const string& arg, string* err) {
+/* resolve a package argument to a directory: path, installed name, or cwd.
+ * Reports the owning scope when the caller wants it. */
+static string resolve_pkg_dir_arg(const string& arg, string* err,
+                                  bool* global_scope = NULL) {
     if (dir_exists(arg)) return arg;
     if (arg == "." && file_exists("./mozhi.toml")) return ".";
-    string dir = packages_root() + "/" + arg;
-    if (dir_exists(dir)) return dir;
+    string dir = string(local_packages_root()) + "/" + arg;
+    if (dir_exists(dir)) {
+        if (global_scope) *global_scope = false;
+        return dir;
+    }
+    dir = packages_root() + "/" + arg;
+    if (dir_exists(dir)) {
+        if (global_scope) *global_scope = true;
+        return dir;
+    }
     *err = "package '" + arg + "' is neither a directory nor installed";
     return "";
 }
@@ -1535,7 +1809,8 @@ static int pkg_sub_verify(int argc, char** argv) {
         return 1;
     }
     string err;
-    string dir = resolve_pkg_dir_arg(argv[0], &err);
+    bool gs = false;
+    string dir = resolve_pkg_dir_arg(argv[0], &err, &gs);
     if (dir.empty()) {
         pkg_diag("PKG003", err, NULL);
         return 1;
@@ -1555,10 +1830,11 @@ static int pkg_sub_verify(int argc, char** argv) {
         pkg_diag("PKG014", err, NULL);
         return 1;
     }
-    /* dependency presence check (installed or local) */
+    /* dependency presence check (local .pkg, global root or project) */
     int missing_deps = 0;
     for (auto& dep : m.dependencies) {
-        if (!dir_exists(packages_root() + "/" + dep.first) &&
+        if (!dir_exists(string(local_packages_root()) + "/" + dep.first) &&
+            !dir_exists(packages_root() + "/" + dep.first) &&
             !dir_exists("./.mozhi/packages/" + dep.first)) {
             fprintf(stderr, "missing dependency: %s (from %s)\n",
                     dep.first.c_str(), dep.second.c_str());
@@ -1585,45 +1861,50 @@ static int pkg_sub_inspect(int argc, char** argv) {
     }
     string arg = argv[0];
     string err;
-    string dir = resolve_pkg_dir_arg(arg, &err);
+    bool gs = false;
+    string dir = resolve_pkg_dir_arg(arg, &err, &gs);
     if (dir.empty()) {
         /* fall back to 'mz info' semantics for installed names */
         char* argv2[1];
         argv2[0] = const_cast<char*>(arg.c_str());
         return cmd_pkg_info(1, argv2);
     }
-    return pkg_info_for_dir(dir);
+    return pkg_info_for_dir(dir, gs);
 }
 
 static int pkg_sub_clean(int argc, char** argv) {
     (void)argc; (void)argv;
-    string root = packages_root();
     int removed = 0;
-    DIR* d = opendir(root.c_str());
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != NULL) {
-            string n = e->d_name;
-            if (n.rfind(".staging-", 0) == 0 || n.rfind(".backup-", 0) == 0 ||
-                n.rfind(".tmp-", 0) == 0) {
-                if (remove_tree(root + "/" + n)) removed++;
+    string roots[2] = { string(local_packages_root()), packages_root() };
+    for (int r = 0; r < 2; r++) {
+        const string& root = roots[r];
+        DIR* d = opendir(root.c_str());
+        if (d) {
+            struct dirent* e;
+            while ((e = readdir(d)) != NULL) {
+                string n = e->d_name;
+                if (n.rfind(".staging-", 0) == 0 || n.rfind(".backup-", 0) == 0 ||
+                    n.rfind(".tmp-", 0) == 0) {
+                    if (remove_tree(root + "/" + n)) removed++;
+                }
             }
+            closedir(d);
         }
-        closedir(d);
     }
-    printf("pkg clean: removed %d leftover staging directory(ies) from %s\n",
-           removed, root.c_str());
+    printf("pkg clean: removed %d leftover staging directory(ies) from %s and %s\n",
+           removed, string(local_packages_root()).c_str(), packages_root().c_str());
     return 0;
 }
 
 int cmd_pkg(int argc, char** argv) {
     if (argc < 1) {
-        printf("usage: mz pkg <create|build|verify|inspect|list|clean> [args]\n\n"
+        printf("usage: mz pkg <create|build|verify|inspect|info|list|clean> [args]\n\n"
                "  mz pkg create <name>         scaffold a new package\n"
                "  mz pkg build <pkg> [--format source]\n"
                "                               validate the package and record exports\n"
                "  mz pkg verify <pkg>          manifest + sources + dependencies check\n"
                "  mz pkg inspect <pkg>         manifest, source, exports\n"
+               "  mz pkg info [name]           pkg.json registry (or one package's detail)\n"
                "  mz pkg list                  installed packages\n"
                "  mz pkg clean                 remove leftover staging directories\n");
         return 0;
@@ -1633,6 +1914,7 @@ int cmd_pkg(int argc, char** argv) {
     if (sub == "build") return pkg_sub_build(argc - 1, argv + 1);
     if (sub == "verify") return pkg_sub_verify(argc - 1, argv + 1);
     if (sub == "inspect") return pkg_sub_inspect(argc - 1, argv + 1);
+    if (sub == "info") return cmd_pkg_info(argc - 1, argv + 1);
     if (sub == "list") return cmd_pkg_list(argc - 1, argv + 1);
     if (sub == "clean") return pkg_sub_clean(argc - 1, argv + 1);
     pkg_diag("CLI002", "unknown pkg subcommand '" + sub + "'",
