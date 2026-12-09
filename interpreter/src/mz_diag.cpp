@@ -79,6 +79,23 @@ static const MZCodeInfo MZ_CODE_REGISTRY[] = {
     { "CLI002",     MZ_SEV_ERROR,   MZ_CAT_CLI,     "unknown command"                        },
     { "CLI003",     MZ_SEV_ERROR,   MZ_CAT_CLI,     "missing required argument"              },
     { "CLI004",     MZ_SEV_INFO,    MZ_CAT_CLI,     "diagnostic output truncated"            },
+    /* --- package manager ----------------------------------------------- */
+    { "PKG001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "installation failed"                    },
+    { "PKG002",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "invalid manifest"                       },
+    { "PKG003",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "package not found"                      },
+    { "PKG004",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "dependency resolution failed"           },
+    { "PKG005",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "version not found"                      },
+    { "PKG006",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "circular dependency"                    },
+    { "PKG007",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "git unavailable"                        },
+    { "PKG008",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "package already installed"              },
+    { "PKG009",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "package import failed"                  },
+    { "PKG010",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "exported symbol not found"              },
+    { "PKG011",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "private symbol access"                  },
+    { "PKG012",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "mzx verification failed"                },
+    { "PKG013",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "runtime abi mismatch"                   },
+    { "PKG014",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "invalid library package"                },
+    { "PKG015",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "dependency conflict"                    },
+    { "PKG016",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "package integrity failure"              },
 };
 
 #define MZ_CODE_REGISTRY_N ((int)(sizeof(MZ_CODE_REGISTRY) / sizeof(MZ_CODE_REGISTRY[0])))

@@ -216,7 +216,28 @@ Object* object_module_new(const char* name, struct Environment* env) {
     Object* obj = object_new(OBJ_MODULE);
     obj->as.module.name = strdup(name);
     obj->as.module.env = env;
+    obj->as.module.pub_names = NULL;
+    obj->as.module.pub_count = 0;
+    obj->as.module.strict_pub = 0;
     return obj;
+}
+
+Object* object_module_new_ex(const char* name, struct Environment* env,
+                             char** pub_names, int pub_count, int strict_pub) {
+    Object* obj = object_module_new(name, env);
+    obj->as.module.pub_names = pub_names;
+    obj->as.module.pub_count = pub_count;
+    obj->as.module.strict_pub = strict_pub;
+    return obj;
+}
+
+int object_module_is_public(Object* obj, const char* name) {
+    if (!obj || obj->type != OBJ_MODULE || !obj->as.module.strict_pub) return 1;
+    if (!obj->as.module.pub_names) return 0;
+    for (int i = 0; i < obj->as.module.pub_count; i++) {
+        if (strcmp(obj->as.module.pub_names[i], name) == 0) return 1;
+    }
+    return 0;
 }
 
 Object* object_clone(Object* obj) {
@@ -264,8 +285,17 @@ Object* object_clone(Object* obj) {
         }
         case OBJ_MODULE: {
             /* Fresh shell sharing the module env (env is owned by the
-             * original and never freed through the clone). */
-            return object_module_new(obj->as.module.name, obj->as.module.env);
+             * original and never freed through the clone). Export-list
+             * strings are shared the same way; free them only in the
+             * owning object (ref_count guards immutable shells). */
+            Object* c = object_module_new(obj->as.module.name, obj->as.module.env);
+            c->as.module.pub_names = obj->as.module.pub_names;
+            c->as.module.pub_count = obj->as.module.pub_count;
+            c->as.module.strict_pub = obj->as.module.strict_pub;
+            obj->as.module.pub_names = NULL;   /* ownership moves to the clone */
+            obj->as.module.pub_count = 0;
+            obj->as.module.strict_pub = 0;
+            return c;
         }
         case OBJ_MAP: {
             Object* m = object_map_new();
@@ -349,6 +379,12 @@ void object_free(Object* obj) {
         case OBJ_MODULE:
             /* Module env is shared — do not free here. */
             free(obj->as.module.name);
+            if (obj->as.module.pub_names) {
+                for (int i = 0; i < obj->as.module.pub_count; i++) {
+                    free(obj->as.module.pub_names[i]);
+                }
+                free(obj->as.module.pub_names);
+            }
             break;
         case OBJ_FUNCTION:
             /* Release the captured environment reference (env lifetime is

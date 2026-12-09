@@ -272,6 +272,10 @@ void ast_node_free(ASTNode* node) {
             free(imp->import_lang);
             free(imp->import_path);
             free(imp->import_alias);
+            if (imp->select_names) {
+                for (int i = 0; i < imp->select_count; i++) free(imp->select_names[i]);
+                free(imp->select_names);
+            }
             free_list(imp->sub_modules);
             break;
         }

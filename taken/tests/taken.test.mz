@@ -1,0 +1,2 @@
+# run with: mozhi test
+assert_eq(add(1, 2), 3, "add works")

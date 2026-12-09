@@ -158,7 +158,9 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
     memset(out, 0, sizeof(*out));
     out->name = manifest_get(text, "name");
     out->version = manifest_get(text, "version");
+    /* 'entry' is the legacy key; the 3.14.0 spec calls it 'main' */
     char* entry = manifest_get(text, "entry");
+    if (!entry) entry = manifest_get(text, "main");
 
     const char* name_for_probe = (out->name && out->name[0]) ? out->name : "mod";
     char cand[256];
@@ -176,9 +178,10 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
         const char* probes[8];
         int n = 0;
         probes[n++] = "src/mod.mz";
+        probes[n++] = "src/main.mz";   /* spec default entry layout */
         probes[n++] = named;
         probes[n++] = flat_named;
-        for (int i = 0; defaults[i] && n < 7; i++) probes[n++] = defaults[i];
+        for (int i = 0; defaults[i] && n < 8; i++) probes[n++] = defaults[i];
         probes[n] = NULL;
         for (int i = 0; probes[i]; i++) {
             if (!entry_path_ok(probes[i])) continue;
@@ -275,6 +278,13 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
     if (context && resolve_nx_ancestors(context, pkg_name, alt_name, out)) return 1;
     if (resolve_nx_ancestors(".", pkg_name, alt_name, out)) return 1;
 
+    /* Explicit package-root override (mz install --root, sandboxes). */
+    const char* pkgroot = getenv("MOZHI_PACKAGES");
+    if (pkgroot && pkgroot[0] && resolve_in_root(pkgroot, pkg_name, alt_name, out)) return 1;
+
+    /* Spec-layout project-local installs (.mozhi/packages/<name>). */
+    if (resolve_in_root("./.mozhi/packages", pkg_name, alt_name, out)) return 1;
+
     const char* mzlib = getenv("MZ_LIB");
     if (mzlib && mzlib[0]) {
         char root[2048];
@@ -286,7 +296,11 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
     const char* home = getenv("HOME");
     if (home && home[0]) {
         char root[2048];
-        int n = snprintf(root, sizeof(root), "%s/.mozhi/pkg", home);
+        /* Spec layout first (~/.mozhi/packages/<name>), then the legacy
+         * ~/.mozhi/pkg/<name> used by earlier installers. */
+        int n = snprintf(root, sizeof(root), "%s/.mozhi/packages", home);
+        if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
+        n = snprintf(root, sizeof(root), "%s/.mozhi/pkg", home);
         if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
     }
     return 0;

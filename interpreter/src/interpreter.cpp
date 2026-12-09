@@ -367,6 +367,252 @@ static Object* eval_foreign_import(Interpreter* interp, ImportStatement* imp,
     return result ? result : object_null_new();
 }
 
+/* ------------------------------------------------------------------ */
+/* Package export visibility helpers                                   */
+/* ------------------------------------------------------------------ */
+
+/* Collect the top-level `pub fn` names of a parsed module program.
+ * Returns a malloc'd array of malloc'd strings (NULL when the module
+ * declares no public functions — callers then keep legacy visibility). */
+static char** collect_public_fns(Program* prog, int* out_count) {
+    *out_count = 0;
+    if (!prog || !prog->statements) return NULL;
+    char** names = NULL;
+    int count = 0, cap = 0;
+    for (ASTNode* s = prog->statements; s; s = s->next) {
+        if (s->type != NODE_FUNC) continue;
+        FuncDeclaration* fd = (FuncDeclaration*)s;
+        if (!fd->is_public || !fd->name) continue;
+        if (count == cap) {
+            cap = cap ? cap * 2 : 8;
+            char** grown = static_cast<char**>(realloc(names, sizeof(char*) * cap));
+            if (!grown) break;
+            names = grown;
+        }
+        names[count++] = strdup(fd->name);
+    }
+    *out_count = count;
+    if (count > 0) return names;
+    free(names);
+    *out_count = 0;
+    return NULL;
+}
+
+/* Read a module source file (size-capped). malloc'd text or NULL. */
+static char* read_module_source(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 0 || size > (4L * 1024 * 1024)) { fclose(f); return NULL; }
+    char* source = static_cast<char*>(malloc((size_t)size + 1));
+    if (!source) { fclose(f); return NULL; }
+    size_t rd = fread(source, 1, (size_t)size, f);
+    fclose(f);
+    source[rd] = 0;
+    return source;
+}
+
+/* Evaluate a parsed module program in a child environment and bind the
+ * selected symbols into the importer's scope. Shared by the selective
+ * import path. When the module used `pub fn` anywhere, only public
+ * functions may be bound (PKG011); unknown symbols are PKG010. */
+static Object* bind_selected_symbols(Interpreter* interp, ImportStatement* imp,
+                                     const char* shown_name,
+                                     Program* prog, Environment* module_env,
+                                     int line, int col) {
+    /* did the module use pub anywhere? */
+    int pub_count = 0;
+    char** pub_names = collect_public_fns(prog, &pub_count);
+
+    for (int i = 0; i < imp->select_count; i++) {
+        const char* sym = imp->select_names[i];
+        Object* val = env_get(module_env, sym);
+        if (!val) {
+            if (interp->diag) {
+                mz_diag_emit_code(interp->diag, "PKG010", line, col, line, col + 1,
+                                  "exported symbol '%s' not found in package '%s'",
+                                  sym, shown_name);
+                mz_diag_set_help(interp->diag,
+                                 "run 'mz pkg inspect %s' to list the exported "
+                                 "symbols of an installed package", shown_name);
+            }
+            char err[512];
+            snprintf(err, sizeof(err),
+                     "Cannot import '%s' from '%s': exported symbol not found",
+                     sym, shown_name);
+            if (pub_names) {
+                for (int j = 0; j < pub_count; j++) free(pub_names[j]);
+                free(pub_names);
+            }
+            return object_error_new(err);
+        }
+        /* strict_pub decision: module used pub and the symbol is a
+         * function that is not in the export list */
+        int is_fn = (val->type == OBJ_FUNCTION);
+        int denied = 0;
+        if (is_fn && pub_names) {
+            denied = 1;
+            for (int j = 0; j < pub_count; j++) {
+                if (strcmp(pub_names[j], sym) == 0) { denied = 0; break; }
+            }
+        }
+        if (denied) {
+            if (interp->diag) {
+                mz_diag_emit_code(interp->diag, "PKG011", line, col, line, col + 1,
+                                  "function '%s' is private to module '%s'",
+                                  sym, shown_name);
+                mz_diag_set_help(interp->diag,
+                                 "declare it as 'pub fn %s' in the package "
+                                 "source to export it across the package boundary",
+                                 sym);
+            }
+            char err[512];
+            snprintf(err, sizeof(err),
+                     "Cannot import '%s' from '%s': private symbol access",
+                     sym, shown_name);
+            if (pub_names) {
+                for (int j = 0; j < pub_count; j++) free(pub_names[j]);
+                free(pub_names);
+            }
+            return object_error_new(err);
+        }
+        env_set(interp->env, sym, object_clone(val));
+    }
+
+    if (pub_names) {
+        for (int j = 0; j < pub_count; j++) free(pub_names[j]);
+        free(pub_names);
+    }
+    return NULL;
+}
+
+/* Selective import: `from <pkg> import name1, name2`.
+ *
+ * Resolution order (spec): project-local modules, project-local
+ * dependencies, installed packages, then native stdlib members.
+ * The module itself is evaluated in a child environment (its side
+ * effects run once), then only the selected symbols are bound into
+ * the importer's scope. */
+static Object* eval_selective_import(Interpreter* interp, ImportStatement* imp,
+                                     ASTNode* node) {
+    const char* mod_name = imp->module_name;
+    int line = node->token ? node->token->line : 0;
+    int col = node->token ? node->token->column : 0;
+
+    /* 1. Project-local module files (spec priority: project modules and
+     *    dependencies first). */
+    char filepath[1024] = {0};
+    char found_root[1024] = {0};
+    int is_package = 0;
+    static const char* local_probes[] = { "./%s.mz", "./src/%s.mz", NULL };
+    for (int i = 0; local_probes[i]; i++) {
+        char p[600];
+        snprintf(p, sizeof(p), local_probes[i], mod_name);
+        FILE* tf = fopen(p, "rb");
+        if (tf) { fclose(tf); snprintf(filepath, sizeof(filepath), "%s", p); break; }
+    }
+
+    /* 2. Installed packages (project-local and global package roots). */
+    MzPkgInfo pkg_info;
+    memset(&pkg_info, 0, sizeof(pkg_info));
+    if (!filepath[0] && mz_pkg_resolve(mod_name, &pkg_info)) {
+        snprintf(filepath, sizeof(filepath), "%s/%s", pkg_info.root, pkg_info.entry);
+        snprintf(found_root, sizeof(found_root), "%s", pkg_info.root);
+        is_package = 1;
+    }
+
+    /* 3. Native stdlib members (`from math import sqrt`). */
+    if (!filepath[0] && native_module_exists(mod_name)) {
+        Object* mod = native_module_create(mod_name);
+        for (int i = 0; i < imp->select_count; i++) {
+            const char* sym = imp->select_names[i];
+            Object* val = env_get(mod->as.module.env, sym);
+            if (!val) {
+                if (interp->diag) {
+                    mz_diag_emit_code(interp->diag, "PKG010", line, col, line, col + 1,
+                                      "exported symbol '%s' not found in module '%s'",
+                                      sym, mod_name);
+                }
+                char err[512];
+                snprintf(err, sizeof(err),
+                         "Cannot import '%s' from '%s': exported symbol not found",
+                         sym, mod_name);
+                return object_error_new(err);
+            }
+            env_set(interp->env, sym, object_clone(val));
+        }
+        return object_null_new();
+    }
+
+    if (!filepath[0]) {
+        if (interp->diag) {
+            mz_diag_emit_code(interp->diag, "PKG003", line, col, line, col + 1,
+                              "package '%s' is not installed", mod_name);
+            mz_diag_set_help(interp->diag,
+                             "install it with: mz install github:<user>/<repo>\n"
+                             "  or from a local directory: mz install ./my-package");
+        }
+        char err[512];
+        snprintf(err, sizeof(err),
+                 "Cannot import from '%s': package is not installed", mod_name);
+        return object_error_new(err);
+    }
+
+    char* source = read_module_source(filepath);
+    if (!source) {
+        char err[600];
+        snprintf(err, sizeof(err), "Cannot open '%s' for import", filepath);
+        return object_error_new(err);
+    }
+
+    Lexer* lex = lexer_new(source);
+    Parser* parser = parser_new(lex);
+    Program* prog = parser_parse_program(parser);
+    free(source);
+
+    Object* result = NULL;
+    if (parser->error_count != 0) {
+        char err[600];
+        snprintf(err, sizeof(err), "Import from '%s': parse error in %s",
+                 mod_name, filepath);
+        result = object_error_new(err);
+    } else {
+        Environment* module_env = env_new(interp->env);
+        Environment* saved_env = interp->env;
+        interp->env = module_env;
+        const char* saved_pkg_dir = mz_pkg_current_dir();
+        char pkg_dir_save[1024] = {0};
+        if (saved_pkg_dir) snprintf(pkg_dir_save, sizeof(pkg_dir_save), "%s", saved_pkg_dir);
+        if (is_package) mz_pkg_set_current_dir(found_root);
+
+        ASTNode* stmt = prog->statements;
+        while (stmt) {
+            Object* r = eval_statement(interp, stmt);
+            if (r && r->type == OBJ_ERROR) { result = r; break; }
+            if (r) object_free(r);
+            stmt = stmt->next;
+        }
+
+        interp->env = saved_env;
+        if (is_package) mz_pkg_set_current_dir(pkg_dir_save);
+
+        if (!result) {
+            result = bind_selected_symbols(interp, imp, mod_name, prog,
+                                           module_env, line, col);
+        }
+        if (result) env_free(module_env);
+        /* On success module_env stays alive: the bound function objects
+         * capture it as their closure scope. */
+    }
+
+    parser_free(parser);
+    lexer_free(lex);
+    mz_pkg_info_free(&pkg_info);
+    return result ? result : object_null_new();
+}
+
 
 static Object* eval_statement(Interpreter* interp, ASTNode* node) {
     if (!node) return object_null_new();
@@ -406,6 +652,7 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             func_def->rest_param_name = fn->rest_param_name;
             func_def->name = strdup(fn->name);
             func_def->body = fn->body;
+            func_def->is_public = fn->is_public;
             Object* func_obj = object_function_new(func_def, interp->env);
             env_set(interp->env, fn->name, func_obj);
             return object_null_new();
@@ -444,38 +691,19 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                 }
             }
 
-            /* =========================================================
-             * Native modules (math, json, web, http, fs, db, template)
-             * take precedence over file-based modules. They are bound
-             * under the import name so `web.create()` / `json.parse()`
-             * style access works. */
-            if (!is_namespace_import) {
-                if (native_module_exists(mod_name)) {
-                    Object* mod = native_module_create(mod_name);
-                    env_set(interp->env, mod_name, mod);
-                    return object_null_new();
-                }
-            } else {
-                const char* native_name = NULL;
-                if (native_module_exists(alias)) native_name = alias;
-                else if (native_module_exists(pkg_name)) native_name = pkg_name;
-                else {
-                    const char* base = pkg_name;
-                    if (strncmp(base, "mozhi-", 6) == 0) base += 6;
-                    if (native_module_exists(base)) native_name = base;
-                }
-                if (native_name) {
-                    Object* mod = native_module_create(native_name);
-                    env_set(interp->env, alias[0] ? alias : native_name, mod);
-                    return object_null_new();
-                }
+            /* Selective import: `from math import add, multiply`.
+             * Handled by its own evaluator — resolution order, export
+             * validation (PKG010) and pub visibility (PKG011) apply. */
+            if (imp->select_count > 0) {
+                return eval_selective_import(interp, imp, node);
             }
 
             /* Build search paths:
-             * 1. ./.mozhi/libs/     (project-local)
-             * 2. ~/.mozhi/libs/     (global)
-             * 3. ./                  (current dir for file-path imports)
-             */
+             * 1. installed packages   (project-local, global, MZ_LIB)
+             * 2. native stdlib        (math, json, web, http, fs, db, ...)
+             * 3. flat libs/local files and network downloads
+             * Installed packages take priority over the standard library:
+             * a package named `math` shadows the builtin `math` module. */
             char home_path[512] = {0};
             const char* home = getenv("HOME");
             if (home) {
@@ -504,18 +732,21 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
             } while(0)
 
             /* =========================================================
-             * Installed packages (`mz install <name>` / `mz install
-             * @user/repo` / `mz install ./pkg.mz.pkg.zip`).
-             * Package dirs contain package.toml and live in:
-             *   ./.mozhi/pkg/<name>/   (project-local)
-             *   nx_modules/<name>/    (nxc installs; nearest script ancestor)
-             *   $MZ_LIB/pkg/<name>/    (MZ_LIB override)
-             *   $MZ_LIB/<name>/        (custom nxc destination)
-             *   ~/.mozhi/pkg/<name>/   (global)
-             * Installed packages take priority over network downloads
-             * and load with module (namespace) semantics, so
-             * `strings.reverse()` style access works for both
-             * `import strings` and `import s from "strings"`. */
+             * Installed packages (`mz install github:user/repo`, local
+             * directories). Package dirs contain a mozhi.toml (or legacy
+             * package.toml) manifest and live in:
+             *   ./.mozhi/packages/<name>/   (project-local, spec layout)
+             *   ./.mozhi/pkg/<name>/        (project-local, legacy)
+             *   nx_modules/<name>/          (nxc installs; nearest ancestor)
+             *   $MOZHI_PACKAGES/<name>/     (explicit override)
+             *   $MZ_LIB/pkg/<name>/         (MZ_LIB override)
+             *   $MZ_LIB/<name>/             (custom nxc destination)
+             *   ~/.mozhi/packages/<name>/   (global, spec layout)
+             *   ~/.mozhi/pkg/<name>/        (global, legacy)
+             * Installed packages take priority over the native stdlib and
+             * network downloads and load with module (namespace) semantics,
+             * so `math.add()` style access works for both `import math`
+             * and `import a from "math"`. */
             int is_package = 0;
             MzPkgInfo pkg_info;
             memset(&pkg_info, 0, sizeof(pkg_info));
@@ -533,6 +764,32 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                              pkg_info.root, pkg_info.entry);
                     found = 1;
                     is_package = 1;
+                }
+            }
+
+            /* Native modules (math, json, web, http, fs, db, template) —
+             * only when no installed package claimed the name above. */
+            if (!found) {
+                if (!is_namespace_import) {
+                    if (native_module_exists(mod_name)) {
+                        Object* mod = native_module_create(mod_name);
+                        env_set(interp->env, mod_name, mod);
+                        return object_null_new();
+                    }
+                } else {
+                    const char* native_name = NULL;
+                    if (native_module_exists(alias)) native_name = alias;
+                    else if (native_module_exists(pkg_name)) native_name = pkg_name;
+                    else {
+                        const char* base = pkg_name;
+                        if (strncmp(base, "mozhi-", 6) == 0) base += 6;
+                        if (native_module_exists(base)) native_name = base;
+                    }
+                    if (native_name) {
+                        Object* mod = native_module_create(native_name);
+                        env_set(interp->env, alias[0] ? alias : native_name, mod);
+                        return object_null_new();
+                    }
                 }
             }
 
@@ -874,7 +1131,9 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                      * environment and bind an OBJ_MODULE, so member access
                      * (`strings.reverse(...)`) works for bare `import x`
                      * just like it does for `import a from "x"`. */
-                    const char* bind_name = (alias[0] ? alias : mod_name);
+                    const char* bind_name = (imp->import_alias && imp->import_alias[0])
+                        ? imp->import_alias
+                        : (alias[0] ? alias : mod_name);
 
                     /* Create a child environment for the module */
                     Environment* module_env = env_new(interp->env);
@@ -907,8 +1166,15 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                     mz_pkg_set_current_dir(pkg_dir_save);
 
                     if (!result) {
-                        /* Wrap the module env in an OBJ_MODULE and bind it */
-                        Object* mod_obj = object_module_new(bind_name, module_env);
+                        /* Wrap the module env in an OBJ_MODULE and bind it.
+                         * When the module source uses `pub fn` anywhere, only
+                         * public functions are exported: accessing a private
+                         * function through the module is a PKG011 error. */
+                        int pub_count = 0;
+                        char** pub_names = collect_public_fns(prog, &pub_count);
+                        Object* mod_obj = object_module_new_ex(bind_name, module_env,
+                                                               pub_names, pub_count,
+                                                               pub_count > 0 ? 1 : 0);
                         env_set(interp->env, bind_name, mod_obj);
                     } else {
                         env_free(module_env);
@@ -2370,6 +2636,7 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
             func_def->param_names = fn->param_names;
             func_def->param_count = fn->param_count;
             func_def->body = fn->body;
+            func_def->is_public = fn->is_public;
             return object_function_new(func_def, interp->env);
         }
         
@@ -2574,6 +2841,30 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
                         return object_error_new(err);
                     }
                     return object_clone(fn_obj);
+                }
+
+                /* Package export visibility: modules that use `pub fn`
+                 * export only their public functions. Reaching a private
+                 * function through the module namespace is a PKG011 error. */
+                if (fn_obj->type == OBJ_FUNCTION &&
+                    !object_module_is_public(obj, mc->method)) {
+                    char err[400];
+                    snprintf(err, sizeof(err),
+                             "Function '%s' is private to module '%s'",
+                             mc->method, obj->as.module.name);
+                    if (interp->diag)
+                        mz_diag_emit_code(interp->diag, "PKG011", mc->base.token->line,
+                                          mc->base.token->column, mc->base.token->line,
+                                          mc->base.token->column + (int)strlen(obj->as.module.name) +
+                                          (int)strlen(mc->method) + 1,
+                                          "function '%s' is private to module '%s'",
+                                          mc->method, obj->as.module.name);
+                    if (interp->diag)
+                        mz_diag_set_help(interp->diag,
+                                         "declare it as 'pub fn %s' in the package "
+                                         "source to export it across the package boundary",
+                                         mc->method);
+                    return object_error_new(err);
                 }
 
                 /* Evaluate the arguments */

@@ -135,6 +135,10 @@ typedef struct {
     /* "...name" rest parameter; NULL when the function has none.
      * Always the LAST parameter when present. */
     char* rest_param_name;
+    /* Declared with `pub fn` (public across module boundaries).
+     * Package modules that use `pub` anywhere expose only their
+     * public functions to importers (PKG011 otherwise). */
+    int is_public;
 } FunctionLiteral;
 
 typedef struct {
@@ -145,6 +149,8 @@ typedef struct {
     ASTNode** param_defaults;   /* parallel defaults, see FunctionLiteral */
     char* rest_param_name;      /* "...name" or NULL */
     ASTNode* body;
+    /* Set when the declaration was written `pub fn` (see FunctionLiteral). */
+    int is_public;
 } FuncDeclaration;
 
 typedef struct {
@@ -237,6 +243,11 @@ typedef struct {
     char* import_lang;
     char* import_path;
     char* import_alias;
+    /* Selective import: `from math import add, multiply`.
+     * select_names lists the symbols to bind; NULL when the import is
+     * not selective. */
+    char** select_names;
+    int select_count;
 } ImportStatement;
 
 typedef struct {

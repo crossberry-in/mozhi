@@ -997,6 +997,90 @@ static ASTNode* parser_parse_import(Parser* parser) {
 
     node->module_name = strdup(buf);
     node->sub_modules = NULL;
+
+    /* Optional alias: `import math as m` binds the namespace under m.
+     * The original module name and package metadata stay unchanged. */
+    if (parser_peek_token_is(parser, TOKEN_IDENT) &&
+        strcmp(parser->peek_token->literal, "as") == 0) {
+        parser_next_token(parser); /* cur = as */
+        parser_next_token(parser); /* cur = alias */
+        if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+            parser_add_error(parser, "Expected alias name after 'as'");
+            return NULL;
+        }
+        node->import_alias = strdup(parser->cur_token->literal);
+    }
+    return (ASTNode*)node;
+}
+
+/* --- Selective package import: `from <pkg> import <name>, <name>, ...` ---
+ *
+ * Commits only when the statement starts with `from <ident>`, which was a
+ * parse error before this form existed (two bare identifiers in a row are
+ * not a valid expression), so no existing program changes meaning.
+ * Each selected symbol is validated against the package's exports at
+ * evaluation time (PKG010/PKG011). */
+static ASTNode* parser_parse_from_import(Parser* parser) {
+    ImportStatement* node = (ImportStatement*)ast_node_new(NODE_IMPORT, parser->cur_token);
+    parser_next_token(parser); /* cur = package name */
+    if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+        parser_add_error(parser, "Expected package name after 'from'");
+        return NULL;
+    }
+
+    char pkg[256] = {0};
+    strncpy(pkg, parser->cur_token->literal, sizeof(pkg) - 1);
+    while (parser_peek_token_is(parser, TOKEN_DOT)) {
+        parser_next_token(parser); /* skip DOT */
+        parser_next_token(parser); /* cur = next part */
+        if (parser_cur_token_is(parser, TOKEN_IDENT)) {
+            strncat(pkg, ".", sizeof(pkg) - strlen(pkg) - 1);
+            strncat(pkg, parser->cur_token->literal, sizeof(pkg) - strlen(pkg) - 1);
+        }
+    }
+
+    parser_next_token(parser); /* cur = expected 'import' */
+    /* NOTE: 'import' lexes as the keyword TOKEN_IMPORT, never IDENT. */
+    if (!parser_cur_token_is(parser, TOKEN_IMPORT)) {
+        parser_add_error(parser,
+                         "Expected 'import' after 'from <package>' "
+                         "(e.g. 'from math import add, multiply')");
+        return NULL;
+    }
+
+    node->module_name = strdup(pkg);
+    node->import_alias = NULL;
+    node->sub_modules = NULL;
+    node->select_names = NULL;
+    node->select_count = 0;
+
+    int cap = 4;
+    node->select_names = static_cast<char**>(malloc(sizeof(char*) * cap));
+    if (!node->select_names) {
+        parser_add_error(parser, "out of memory");
+        return NULL;
+    }
+    for (;;) {
+        parser_next_token(parser); /* cur = symbol name */
+        if (!parser_cur_token_is(parser, TOKEN_IDENT)) {
+            parser_add_error(parser, "Expected a name to import after 'import'");
+            return NULL;
+        }
+        if (node->select_count == cap) {
+            cap *= 2;
+            node->select_names = static_cast<char**>(realloc(node->select_names, sizeof(char*) * cap));
+            if (!node->select_names) {
+                parser_add_error(parser, "out of memory");
+                return NULL;
+            }
+        }
+        node->select_names[node->select_count++] = strdup(parser->cur_token->literal);
+        if (parser_peek_token_is(parser, TOKEN_COMMA)) {
+            parser_next_token(parser); /* skip comma */
+            continue;
+        }
+        break;
+    }
     return (ASTNode*)node;
 }
 
@@ -1230,6 +1314,14 @@ static ASTNode* parser_parse_map_literal(Parser* parser) {
 /* --- Statement parser --- */
 
 static ASTNode* parser_parse_statement(Parser* parser) {
+    /* Selective package import: `from math import add, multiply`.
+     * Commit only when 'from' is followed by an identifier — `from` used
+     * as a variable keeps parsing as an expression. */
+    if (parser_cur_token_is(parser, TOKEN_IDENT) &&
+        strcmp(parser->cur_token->literal, "from") == 0 &&
+        parser_peek_token_is(parser, TOKEN_IDENT)) {
+        return parser_parse_from_import(parser);
+    }
     switch (parser->cur_token->type) {
         case TOKEN_SEMICOLON:
             /* Empty statement: the caller advances past the ';'.
@@ -1270,9 +1362,16 @@ static ASTNode* parser_parse_statement(Parser* parser) {
         case TOKEN_DEFER: return parser_parse_defer(parser);
         case TOKEN_PUBLIC:
         case TOKEN_PRIVATE: {
-            /* Skip visibility modifier and parse the next statement */
+            /* Visibility modifier. `pub` is recorded on function
+             * declarations so package exports are tracked; other
+             * statements accept and ignore it for now. */
+            int was_public = parser->cur_token->type == TOKEN_PUBLIC;
             parser_next_token(parser);
-            return parser_parse_statement(parser);
+            ASTNode* stmt = parser_parse_statement(parser);
+            if (was_public && stmt && stmt->type == NODE_FUNC) {
+                ((FuncDeclaration*)stmt)->is_public = 1;
+            }
+            return stmt;
         }
         default:
             return parser_parse_expression_statement(parser);

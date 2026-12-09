@@ -101,6 +101,13 @@ static const MzErrorInfo MZ_ERRORS_REGISTRY[] = {
       "run 'mozhi help' to list commands and options",
       "mozhi help",
       "cli" },
+    { "PKG001", "package error",
+      "a package operation failed: installation, manifest validation, "
+      "dependency resolution, Git access or package integrity",
+      "read the reason line for the exact failing step; 'mz pkg verify' "
+      "and 'mz info <pkg>' help diagnose installed packages",
+      "mz install github:<user>/<repo>",
+      "package" },
 };
 
 #define MZ_ERRORS_N ((int)(sizeof(MZ_ERRORS_REGISTRY) / sizeof(MZ_ERRORS_REGISTRY[0])))
@@ -148,6 +155,22 @@ static const struct { const char* specific; const char* unified; } MZ_UNIFIED_MA
     { "CLI002",     "USG001" },
     { "CLI003",     "USG001" },
     { "CLI004",     "USG001" },
+    { "PKG001",     "PKG001" },
+    { "PKG002",     "PKG001" },
+    { "PKG003",     "PKG001" },
+    { "PKG004",     "PKG001" },
+    { "PKG005",     "PKG001" },
+    { "PKG006",     "PKG001" },
+    { "PKG007",     "PKG001" },
+    { "PKG008",     "PKG001" },
+    { "PKG009",     "PKG001" },
+    { "PKG010",     "PKG001" },
+    { "PKG011",     "PKG001" },
+    { "PKG012",     "PKG001" },
+    { "PKG013",     "PKG001" },
+    { "PKG014",     "PKG001" },
+    { "PKG015",     "PKG001" },
+    { "PKG016",     "PKG001" },
 };
 
 #define MZ_UNIFIED_MAP_N ((int)(sizeof(MZ_UNIFIED_MAP) / sizeof(MZ_UNIFIED_MAP[0])))

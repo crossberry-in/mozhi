@@ -121,6 +121,9 @@ static MZTokenType lookup_keyword(const char* ident) {
     if (strcmp(ident, "continue") == 0) return TOKEN_CONTINUE;
     if (strcmp(ident, "return") == 0) return TOKEN_RETURN;
     if (strcmp(ident, "import") == 0) return TOKEN_IMPORT;
+    /* 'pub' and 'public' are both accepted visibility modifiers (spec:
+     * `pub fn` marks package exports). */
+    if (strcmp(ident, "pub") == 0) return TOKEN_PUBLIC;
     if (strcmp(ident, "public") == 0) return TOKEN_PUBLIC;
     if (strcmp(ident, "private") == 0) return TOKEN_PRIVATE;
     if (strcmp(ident, "struct") == 0) return TOKEN_STRUCT;

@@ -89,6 +89,14 @@ struct Object {
         struct {
             char* name;
             struct Environment* env;
+            /* Package export visibility. strict_pub = 1 when the module
+             * source used `pub fn` at least once; then pub_names lists the
+             * public symbols and accessing any other FUNCTION member of
+             * the module is a PKG011 error. Non-function members (consts)
+             * and modules built without pub stay legacy-visible. */
+            char** pub_names;
+            int pub_count;
+            int strict_pub;
         } module;
         struct {
             const NativeDef* def;    /* dispatch table + destructor */
@@ -113,6 +121,12 @@ void object_set_script_args(int argc, char** argv);
 Object* object_return_new(Object* value);
 Object* object_error_new(const char* message);
 Object* object_module_new(const char* name, struct Environment* env);
+/* Module with an export list: takes ownership of pub_names (array of
+ * pub_count malloc'd strings). strict_pub enables PKG011 enforcement. */
+Object* object_module_new_ex(const char* name, struct Environment* env,
+                             char** pub_names, int pub_count, int strict_pub);
+/* Returns 1 when name is an exported (public) symbol of the module. */
+int object_module_is_public(Object* module_obj, const char* name);
 Object* object_map_new(void);
 Object* object_native_new(const NativeDef* def, void* payload);
 void object_free(Object* obj);

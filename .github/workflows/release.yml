@@ -311,12 +311,16 @@ jobs:
             - Universal language import: `import python "module.py" as alias`
               and the `mozhi import <file> --to mz` command (3.11.0 language
               work — see CHANGELOG for the honest boundary list).
+            - Package manager (3.14.0 cycle, M1+M2): `mz install` from Git
+              (`github:<user>/<repo>`, tags, branches, commits, HTTPS URLs,
+              local dirs), `mz uninstall/update/list/search/info`,
+              `mz pkg create/build/verify/inspect/clean`, `mz cache info/clean`,
+              `mozhi.toml` manifests, `mozhi.lock`, and package imports
+              (`import pkg`, `import pkg as alias`, `from pkg import fn`) with
+              `pub fn` export visibility (PKG001-PKG016 structured errors).
+              Library MZX artifact encoding ships in a later 3.14.0 alpha.
             - Public distribution pipeline: every future release is cut from the
               private repository by CI and published here automatically.
-            - ${{ inputs.version }} is a patch release: interpreter CI build fixed
-              (duplicate `py_frontend.o` link error, shipped in v3.13.1) and the
-              documented release version on the docs site now matches the binary
-              banner exactly.
 
             ## Binaries
 
@@ -342,7 +346,9 @@ jobs:
           files: |
             release-assets/*
           draft: false
-          prerelease: false
+          # alpha/beta builds are prereleases: 'releases/latest' (used by
+          # install.sh) keeps pointing at the stable line until 3.14.0 final.
+          prerelease: ${{ contains(inputs.version, 'alpha') || contains(inputs.version, 'beta') }}
         env:
           GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
         continue-on-error: false

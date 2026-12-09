@@ -1,0 +1,8 @@
+[package]
+name = "taken"
+version = "0.1.0"
+description = "A Mozhi package"
+main = "src/main.mz"
+type = "library"
+
+[dependencies]

@@ -4,6 +4,7 @@ import ctypes
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -212,10 +213,20 @@ class PackageResolverTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(BIN.is_file(), 'build interpreter for end-to-end imports')
-    def test_native_module_wins_over_nxc_package(self):
+    def test_installed_package_shadows_native_module(self):
+        """Spec 3.14.0 resolution order: installed packages take priority
+        over the standard library, so a package named `math` shadows the
+        builtin `math` module. Removing the package restores the builtin."""
         pkg = self.package('nx_modules/math')
-        (pkg / 'src/mod.mz').write_text('fn sqrt(n) { return -1 }\n')
+        (pkg / 'src/mod.mz').write_text('pub fn sqrt(n) { return -1 }\n')
         script = self.root / 'native.mz'
+        script.write_text('import math\nassert_eq(math.sqrt(16), -1)\n')
+        result = subprocess.run([str(BIN), '--no-ai', str(script)],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        # without the package the native stdlib answers again
+        shutil.rmtree(self.root / 'nx_modules')
         script.write_text('import math\nassert_eq(math.sqrt(16), 4)\n')
         result = subprocess.run([str(BIN), '--no-ai', str(script)],
                                 text=True, capture_output=True, timeout=10)

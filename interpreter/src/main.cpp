@@ -35,6 +35,7 @@
 #include "mz_history.h"
 #include "mz_fix.h"
 #include "mz_pkg.h"
+#include "mz_pkgman.h"
 #include "py_frontend.h"
 #include "mz_version.h"
 #include "mz_modules.h"
@@ -2064,6 +2065,15 @@ static void print_usage(void) {
     printf("                              safe automatic fixes (never modifies without --apply)\n");
     printf("  mozhi bg                    pixel-art error UI background (MZ crest)\n");
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
+    printf("  mozhi install <source>...  install packages (github:<user>/<repo>, tags, local dirs)\n");
+    printf("  mozhi uninstall <name>...  remove installed packages\n");
+    printf("  mozhi update <name>|--all  refresh installed packages\n");
+    printf("  mozhi list [--available]   installed packages (or the registry index)\n");
+    printf("  mozhi search <query>       search installed packages\n");
+    printf("  mozhi info <name>          manifest, source and exports of a package\n");
+    printf("  mozhi pkg create|build|verify|inspect|list|clean\n");
+    printf("                             package authoring and validation\n");
+    printf("  mozhi cache info|clean     inspect or reclaim the package cache\n");
     printf("  mozhi version               print version\n");
     printf("  mozhi help                  this help\n");
     printf("\nglobal options (before any command; the short alias 'mz' behaves identically):\n");
@@ -2099,6 +2109,8 @@ int main(int argc, char* argv[]) {
     }
 
     int consumed = parse_global_flags(argc, argv); /* count includes argv[0] */
+    mz_pkgman_set_output_mode(g_diag_opts.json_mode, g_diag_opts.color_mode,
+                              g_diag_opts.verbose);
     if (consumed >= argc) {
         /* only global flags were given: start the REPL */
         repl();
@@ -2168,6 +2180,16 @@ int main(int argc, char* argv[]) {
     if (strcmp(cmd, "doctor") == 0) return cmd_doctor(argc - 2, argv + 2);
     if (strcmp(cmd, "fix") == 0) return cmd_fix(argc - 2, argv + 2);
     if (strcmp(cmd, "bg") == 0) return cmd_bg(argc - 2, argv + 2);
+
+    /* Package manager commands (3.14.0 cycle) */
+    if (strcmp(cmd, "install") == 0) return cmd_install(argc - 2, argv + 2);
+    if (strcmp(cmd, "uninstall") == 0) return cmd_uninstall(argc - 2, argv + 2);
+    if (strcmp(cmd, "update") == 0) return cmd_pkg_update(argc - 2, argv + 2);
+    if (strcmp(cmd, "list") == 0) return cmd_pkg_list(argc - 2, argv + 2);
+    if (strcmp(cmd, "search") == 0) return cmd_pkg_search(argc - 2, argv + 2);
+    if (strcmp(cmd, "info") == 0) return cmd_pkg_info(argc - 2, argv + 2);
+    if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 2, argv + 2);
+    if (strcmp(cmd, "cache") == 0) return cmd_cache(argc - 2, argv + 2);
 
     /* Unknown word that is not an existing file: report it as an unknown
      * command instead of a confusing "cannot open file". Legacy behavior

@@ -1,0 +1,12 @@
+# taken — public functions are importable by consumers.
+pub fn hello() {
+    return "hello from taken"
+}
+
+pub fn add(a, b) {
+    return a + b
+}
+
+fn private_helper() {
+    return 42
+}

@@ -55,7 +55,8 @@ typedef enum {
     MZ_CAT_IMPORT,
     MZ_CAT_COMPILER,
     MZ_CAT_STDLIB,
-    MZ_CAT_CLI
+    MZ_CAT_CLI,
+    MZ_CAT_PKG
 } MZDiagCategory;
 
 const char* mz_severity_name(MZSeverity sev);   /* "error" | "warning" | ... */
