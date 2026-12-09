@@ -221,7 +221,7 @@ for f in npm/lib/zip.js npm/lib/registry.js npm/lib/gh.js npm/lib/pkgman.js npm/
 done
 
 check "help includes package manager section" 0 bash -c "mz --help | grep -q 'package manager'"
-check "passthrough: mozhi --version" 0 bash -c "$BIN --version | grep -Eq '^Mozhi [0-9]+\.[0-9]+\.[0-9]+$'"
+check "passthrough: mozhi --version" 0 bash -c "$BIN --version | grep -Eq '^Mozhi [0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'"
 assert_out "passthrough: script run works" "hello" bash -c "cd '$WORK' && printf 'echo(\"hello\")\n' > p.mz && $BIN run p.mz"
 
 # ---------------------------------------------------------------- zip unit checks
