@@ -448,3 +448,4 @@ integration coverage requires the native build tools. Tests
 for public HTTPS services also require working outbound connectivity.
 The Node.js installer tests use local mocks and need no registry credentials.
 See [testing guidance](docs/TESTING.md) and [build tests](docs/BUILD.md#tests).
+
