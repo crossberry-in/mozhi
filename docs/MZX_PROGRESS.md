@@ -54,10 +54,15 @@ Test totals in this tree: `mzx_module_test.sh` **64/64** (incl. §15–18 single
    files, drop-in ready). Until then the documented
    `@crossberry-in/Mz-http` install resolves only after upstream
    merges; `@mozhi-cb/Mz-http-1` works today.
-2. **CI release run for v3.15.0**: linux-x86_64/linux-arm64/alpine
-   targets compiled green on the first dispatch; macOS/Windows failed
-   on the `strcasecmp` issue above (fixed this revision — re-dispatch
-   pending at write time) and the publish gate requires every target.
+2. **CI release for v3.15.0**: dispatched via `release.yml`
+   (component=binaries — the pipeline that produced the v3.14.x
+   binaries). `tarball-release.yml` was tried first and exposed a
+   pre-existing defect in its zig-cc macOS/Windows cross-compile path:
+   sqlite3's `<sys/sysctl.h>` pulls BSD types (`u_int`) that strict
+   POSIX headers do not define, plus `flock` — unrelated to the MZX
+   changes; its publish gate therefore never ran. linux-x86_64,
+   linux-arm64, alpine-x86_64 and alpine-arm64 built green on both
+   tarball dispatches.
 3. Multi-platform release manifest (several artifacts per release with
    platform selection) — loader/installer logic is platform-aware;
    release metadata wiring is roadmap.
