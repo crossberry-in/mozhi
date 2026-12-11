@@ -1168,12 +1168,39 @@ static bool extract_archive(const string& archive, string* err, string* tree_out
 
 static const unsigned long long MZX_ARTIFACT_CAP = 64ull * 1024 * 1024;
 
-/* curl a URL to a file (execvp, no shell). Returns false with err set. */
+/* curl a URL to a file (execvp, no shell). Returns false with err set.
+ * When MOZHI_GITHUB_TOKEN or GITHUB_TOKEN is set, an Authorization
+ * header is passed through a 0600 header FILE (curl --header @file) so
+ * the token never appears in argv, logs or child process listings. */
 static bool curl_to_file(const string& url, const string& dest, string* err) {
-    string out = run_capture({"curl", "-fsSL", "--max-time", "120",
-                              "--max-filesize", std::to_string(MZX_ARTIFACT_CAP),
-                              url, "-o", dest});
+    vector<string> args;
+    args.push_back("curl");
+    args.push_back("-fsSL");
+    args.push_back("--max-time");
+    args.push_back("120");
+    args.push_back("--max-filesize");
+    args.push_back(std::to_string(MZX_ARTIFACT_CAP));
+    string hdr_path;
+    const char* token = getenv("MOZHI_GITHUB_TOKEN");
+    if (!token || !token[0]) token = getenv("GITHUB_TOKEN");
+    if (token && token[0]) {
+        hdr_path = mozhi_home() + "/cache/.auth-" +
+                   std::to_string((long)getpid());
+        FILE* hf = fopen(hdr_path.c_str(), "w");
+        if (hf) {
+            chmod(hdr_path.c_str(), 0600);
+            fprintf(hf, "Authorization: Bearer %s\n", token);
+            fclose(hf);
+            args.push_back("--header");
+            args.push_back("@" + hdr_path);
+        }
+    }
+    args.push_back(url);
+    args.push_back("-o");
+    args.push_back(dest);
+    string out = run_capture(args);
     (void)out;
+    if (!hdr_path.empty()) unlink(hdr_path.c_str());
     if (!file_exists(dest)) {
         *err = "download failed or empty: " + url +
                " (network error, missing release asset, or offline)";

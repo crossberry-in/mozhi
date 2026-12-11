@@ -1,0 +1,63 @@
+# MZX Binary Package & Module System — Progress Report
+
+Project: binary-only package distribution for Mozhi
+(`mz install @crossberry-in/Mz-http` → `import mz_http`).
+Status as of this report; evidence is linked to tests, not claims.
+
+## Completed (implemented + tested)
+
+| Phase | Deliverable | Evidence |
+| --- | --- | --- |
+| A — Architecture audit | `docs/MZX_ARCHITECTURE_AUDIT.md`: verified MZX 2.0 is a standalone-program container (Rust compiler; decoders reject native payloads by design), import resolver/precedence, package manager internals, no dlopen in tree, Mz-http C core status | audit doc; every claim cites file+line |
+| B — MZX module ABI | `interpreter/include/mzx_abi.h` (v1: null/int/float/string/bool/array/map/error; ownership contract; required `mz_module_init`/`mz_value_free`, optional `mz_module_shutdown`); C SDK helpers `docs/templates/mzx_value_helpers.c` | compiled by fixture + Mz-http module |
+| B — Container | MZXL/1 container (`interpreter/src/mzx_module.cpp`): deterministic encode, bounded parse, payload+container SHA-256, metadata JSON with declared exports, 64 MiB cap | `tests/mzx_module_test.sh` §2 |
+| B — Loader | dlopen loader: platform + ABI + identity checks, ELF/Mach-O pre-magic check, private 0700/0600 module cache (O_EXCL), init-once registry, atexit shutdown, 256 export slots (no core dispatcher changes) | tests §8, §9–13 |
+| C — Import integration | both import sites bind containers (plain, `import x from "pkg"`, `from pkg import name`); resolver accepts `.mzx` entries + underscore/hyphen variants; `object_clone(OBJ_BUILTIN)` fn-pointer fix | tests §4–8; `pkg_resolve_test.py` OK |
+| D — Manifest | `[release]`/`[build]`/`[mzx]`/`[mzx.exports]` parsed + validated; `valid_entry_path` accepts `.mzx`; `@user/repo` shorthand | `pkg_manager_test.py` 32 OK |
+| D — Installer | binary-only install path: manifest-first fetch, release download + SHA-256 sidecar verification, identity/platform validation, exactly 3 installed files, atomic staging, records compatible with `mz list/info/uninstall`; no source fallback in binary-only mode; optional `GITHUB_TOKEN`/`MOZHI_GITHUB_TOKEN` via 0600 curl header file | tests §3, §9–13; live install from GitHub release |
+| D — pkg CLI | `mz pkg build --format mzx` (wrap + self-verify), `verify`/`inspect` on `.mzx` files; uninstall fixed for `--root` installs (pre-existing defect) | tests §2, §14 |
+| E — CI | reusable `.github/workflows/mzx-release.yml` (validate → toolchain detect → compile → package → verify → binary install + source-leak check → tests → sha256 → release manifest → publish; least-privilege job permissions; v-tag/version agreement) + `scripts/mzx_release_tools.py` | workflow YAML validated; all 9 stages simulated locally (`scripts/ci_dryrun.sh`) on real artifacts |
+| F — Mz-http | MZX adapter `module/mz_http_module.c` (create_server/get/post/listen/stop/drop/route_count/port/version) over the existing C core (+ `mz_http_port`/`mz_http_route_count` accessors), manifest, release workflow, README, 16-check live-HTTP test suite | `Mz-http/tests/module_test.sh` 16 OK |
+| F/G — End-to-end proof | `mz install @mozhi-cb/Mz-http-1@v1.0.0` (GitHub Release download, checksum+identity verified, 3 files only) → `import mz_http` → `create_server`/`get`/`listen` → `curl /health` 200 "OK", `/` 200 "Hello from Mozhi" | live run in this sandbox; pinned + unpinned + `--force` paths |
+
+Test totals in this tree: `mzx_module_test.sh` **36/36**, `pkg_manager_test.py` **32/32**, `pkg_test.sh` **78/78**, `pkg_native_test.sh` **80/80**, `integration_test.sh` **29/29**, `hardening_test.sh` **13/13**, `lang_features_test.sh` **30/30**, Mz-http `module_test.sh` **16/16**.
+
+## Pending
+
+1. **Upstream publish of Mz-http**: the available token has read-only
+   access to `crossberry-in/Mz-http` (403 on push). All Phase F work is
+   pushed to the fork `mozhi-cb/Mz-http-1` (v1.0.0 release published)
+   and must be applied upstream by a maintainer (same files, ready to
+   PR). Until then the documented `@crossberry-in/Mz-http` install
+   resolves only after upstream merges; `@mozhi-cb/Mz-http-1` works
+   today.
+2. **CI run on GitHub infrastructure**: the workflow is validated
+   (YAML + tools + full local simulation) but has not executed on
+   Actions runners yet; first `v*` tag push will exercise it.
+3. Multi-platform release manifest (several artifacts per release with
+   platform selection) — loader/installer logic is platform-aware;
+   release metadata wiring is roadmap.
+4. Dynamic per-request Mozhi callbacks in the HTTP adapter (the
+   built-in `web` module covers dynamic handlers today; MZX ABI v2
+   design point).
+
+## Blocked
+
+- Push to `crossberry-in/Mz-http` (no write permission for the
+  available credentials) — see Pending #1.
+
+## Tested items summary
+
+- Module compilation (real `cc -shared`), packaging, verify/inspect.
+- Binary-only install: layout, source exclusion, metadata.json,
+  uninstall, re-import after uninstall.
+- Real imports: plain / alias / selective / re-import (init-once).
+- ABI surface: int, float, string, bool, null, nested arrays, maps,
+  errors, arity enforcement, invalid handles, bad ports.
+- Rejection paths: tampered payload, truncated container, corrupted
+  metadata checksums, ABI 2, foreign platform (install + import),
+  MZX 2.0 program artifact, non-shared-library payload, missing
+  artifact, release manifest without exports.
+- Backward compatibility: source package install/import/uninstall
+  unchanged; all pre-existing suites pass.
+- Live GitHub-release install of a real compiled artifact.
