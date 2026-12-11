@@ -50,8 +50,8 @@ export function ActivityFeed() {
     const refresh = async () => {
       try {
         const [feedResponse, healthResponse] = await Promise.all([
-          fetch("/api/activity.json", { cache: "no-store" }),
-          fetch("/api/health.json", { cache: "no-store" }),
+          fetch("/api/activity", { cache: "no-store" }),
+          fetch("/api/health", { cache: "no-store" }),
         ]);
         if (!feedResponse.ok || !healthResponse.ok) {
           throw new Error("Feed unavailable");
