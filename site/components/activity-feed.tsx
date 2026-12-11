@@ -26,10 +26,17 @@ type Health = {
 
 function relativeTime(value: string | null): string {
   if (!value) return "நேரம் தெரியவில்லை";
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  const seconds = Math.max(
+    0,
+    Math.floor((Date.now() - new Date(value).getTime()) / 1000),
+  );
   if (seconds < 60) return "இப்போது";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} நிமிடங்களுக்கு முன்`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} மணி நேரத்திற்கு முன்`;
+  if (seconds < 3600) {
+    return `${Math.floor(seconds / 60)} நிமிடங்களுக்கு முன்`;
+  }
+  if (seconds < 86400) {
+    return `${Math.floor(seconds / 3600)} மணி நேரத்திற்கு முன்`;
+  }
   return `${Math.floor(seconds / 86400)} நாட்களுக்கு முன்`;
 }
 
@@ -46,7 +53,9 @@ export function ActivityFeed() {
           fetch("/api/activity.json", { cache: "no-store" }),
           fetch("/api/health.json", { cache: "no-store" }),
         ]);
-        if (!feedResponse.ok || !healthResponse.ok) throw new Error("Feed unavailable");
+        if (!feedResponse.ok || !healthResponse.ok) {
+          throw new Error("Feed unavailable");
+        }
         const [nextFeed, nextHealth] = await Promise.all([
           feedResponse.json() as Promise<Feed>,
           healthResponse.json() as Promise<Health>,
@@ -74,38 +83,79 @@ export function ActivityFeed() {
       <div className="container activity-inner">
         <div className="activity-heading">
           <div>
-            <span className="kicker"><span />PROJECT PULSE</span>
+            <span className="kicker">
+              <span />
+              PROJECT PULSE
+            </span>
             <h2>Latest from Mozhi.</h2>
-            <p>குறியீடு மற்றும் ஆவணத் தளத்தில் வெளியாகும் சமீபத்திய மாற்றங்கள்.</p>
+            <p>
+              குறியீடு மற்றும் ஆவணத் தளத்தில் வெளியாகும் சமீபத்திய மாற்றங்கள்.
+            </p>
           </div>
           <div className="activity-health" aria-live="polite">
-            <span className={health?.ok ? "status-dot" : "status-dot activity-dot-off"} />
-            {loading ? "பதிவுகள் ஏற்றப்படுகின்றன" : health?.ok ? "பின்னணி ஒத்திசைவு இயங்குகிறது" : "பதிவுகளைப் பெற முடியவில்லை"}
+            <span
+              className={
+                health?.ok ? "status-dot" : "status-dot activity-dot-off"
+              }
+            />
+            {loading
+              ? "பதிவுகள் ஏற்றப்படுகின்றன"
+              : health?.ok
+                ? "Python பின்னணி feed செயல்பாட்டில் உள்ளது"
+                : "பதிவுகளைப் பெற முடியவில்லை"}
           </div>
         </div>
         <div className="activity-list">
-          {feed?.items?.length ? feed.items.slice(0, 8).map((item) => (
-            <article className="activity-item" key={item.repository + item.short_sha}>
-              <span className="activity-icon"><GitCommit size={17} /></span>
-              <div className="activity-content">
-                <a href={item.url} target="_blank" rel="noreferrer" className="activity-message">
-                  {item.message}<ArrowUpRight size={13} />
-                </a>
-                <div className="activity-meta">
-                  <span>{item.repository}</span>
-                  <span>{item.author}</span>
-                  <time dateTime={item.committed_at ?? undefined}>{relativeTime(item.committed_at)}</time>
-                  <code>{item.short_sha}</code>
+          {feed?.items?.length ? (
+            feed.items.slice(0, 8).map((item) => (
+              <article
+                className="activity-item"
+                key={item.repository + item.short_sha}
+              >
+                <span className="activity-icon">
+                  <GitCommit size={17} />
+                </span>
+                <div className="activity-content">
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="activity-message"
+                  >
+                    {item.message}
+                    <ArrowUpRight size={13} />
+                  </a>
+                  <div className="activity-meta">
+                    <span>{item.repository}</span>
+                    <span>{item.author}</span>
+                    <time dateTime={item.committed_at ?? undefined}>
+                      {relativeTime(item.committed_at)}
+                    </time>
+                    <code>{item.short_sha}</code>
+                  </div>
                 </div>
-              </div>
-            </article>
-          )) : (
-            <p className="activity-empty">{loading ? "சமீபத்திய commit பதிவுகள் ஏற்றப்படுகின்றன…" : "இன்னும் பதிவுகள் இல்லை. பின்னர் மீண்டும் பார்க்கவும்."}</p>
+              </article>
+            ))
+          ) : (
+            <p className="activity-empty">
+              {loading
+                ? "சமீபத்திய commit பதிவுகள் ஏற்றப்படுகின்றன…"
+                : "இன்னும் பதிவுகள் இல்லை. பின்னர் மீண்டும் பார்க்கவும்."}
+            </p>
           )}
         </div>
         <div className="activity-foot">
-          <span><RefreshCw size={12} /> ஒவ்வொரு 5 நிமிடத்திற்கும் பின்னணி புதுப்பிப்பு</span>
-          <a href="https://github.com/crossberry-in/mozhi/commits/main" target="_blank" rel="noreferrer">GitHub commits <ArrowUpRight size={13} /></a>
+          <span>
+            <RefreshCw size={12} />
+            ஒவ்வொரு 5 நிமிடத்திற்கும் பின்னணி புதுப்பிப்பு
+          </span>
+          <a
+            href="https://github.com/crossberry-in/mozhi/commits/main"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub commits <ArrowUpRight size={13} />
+          </a>
         </div>
       </div>
     </section>
