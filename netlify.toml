@@ -16,6 +16,19 @@
   node_bundler = "esbuild"
   external_node_modules = ["nxmirror-db"]
 
+# ---- Static JSON health and activity API -----------------------------------
+[[redirects]]
+  from = "/api/health"
+  to = "/api/health.json"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/activity"
+  to = "/api/activity.json"
+  status = 200
+  force = true
+
 # ---- Official documentation lives on GitHub Pages --------------------------
 # Keep old in-site documentation URLs working, but send every Docs click to
 # the current official documentation site.
