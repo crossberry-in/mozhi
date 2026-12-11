@@ -162,8 +162,20 @@ install = "binary-only"     # "binary-only" | "source" | "both"
 exclude_source = true       # binary installs must not carry sources
 
 [build]
-language = "c"              # c | cpp | rust | go (workflow setup)
-workflow = ".github/workflows/release.yml"
+language = "c"              # c | cpp | rust | go (single-command build)
+workflow = ".github/workflows/release.yml"   # optional CI pin
+# — c / cpp —
+sources = ["module/*.c"]    # files or single-'*' globs (sorted)
+include = ["sdk/include"]   # -I directories (ship mzx_abi.h here)
+cc = "gcc"                  # optional compiler override
+flags = ["-DFOO=1"]         # extra toolchain flags
+# — rust —
+manifest = "Cargo.toml"     # cargo build --release (cdylib)
+# — go —
+# go build -buildmode=c-shared runs against the package directory
+# — any other toolchain (python, zig, fortran, ...) —
+build_command = ["bash", "-c", "... compile ... -o build/x.so"]
+output = "build/x.so"       # artifact override (default build/<name>.so)
 
 [mzx]
 module = "mz_http"          # import-facing name (no hyphens)
@@ -186,7 +198,38 @@ Modes:
 - `install = "both"` — prefer the release artifact; if it is missing
   or rejected, fall back to the source install with a warning.
 
-## 5. Building a container locally
+## 5. Building a container locally (single command)
+
+With a `[build]` section the whole pipeline is one command — the
+toolchain compiles your sources and the runtime wraps the result:
+
+```sh
+mz pkg build --format mzx .
+# compiled: [build] language c (single-command build)
+# pkg build: mz-http 1.0.0 — MZX library container written
+```
+
+Details:
+
+- supported languages: `c`, `cpp` (built with `c++ -std=c++17`),
+  `rust` (`cargo build --release`, the cdylib is picked from
+  `target/release/`) and `go` (`go build -buildmode=c-shared`). Any
+  other toolchain — including Python-driven builds — uses an explicit
+  `build_command = [ ... ]` argv (no shell involved).
+- `sources` accepts single-star globs (`module/*.c`), matched in
+  sorted order; `include` entries become `-I` flags; both resolve
+  relative to the package directory. Absolute paths are rejected at
+  manifest parse time; `[build] output` must stay inside the package.
+- the toolchain runs via execvp (never a shell) with the package
+  directory as its working directory, and only from the explicit
+  `mz pkg build` developer command — installation never compiles
+  anything.
+- an existing `build/<name>.so` is reused as-is; pass `--rebuild` to
+  force recompilation.
+- the produced file must be an ELF/Mach-O shared library (checked
+  before wrapping); the written container is re-verified.
+
+Manual two-step (works without any `[build]` section):
 
 ```sh
 # 1. compile your sources into build/<name>.so (your toolchain, your flags)
@@ -196,10 +239,6 @@ cc -shared -fPIC -O2 -Iinclude \
 
 # 2. wrap it (validates [release]/[mzx]; never executes module code)
 mz pkg build --format mzx .
-
-# 3. verify + inspect (integrity only — no execution)
-mz pkg verify build/mz-http.mzx
-mz pkg inspect build/mz-http.mzx
 ```
 
 `pkg build --format mzx` re-reads the written container and refuses to

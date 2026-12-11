@@ -14,6 +14,8 @@ exclude_source = true
 [build]
 language = "c"
 workflow = ".github/workflows/release.yml"
+sources = ["module/*.c"]
+include = ["sdk/include"]
 
 [mzx]
 module = "hello_mod"

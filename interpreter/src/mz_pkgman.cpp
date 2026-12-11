@@ -38,6 +38,7 @@ extern "C" {
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -231,6 +232,15 @@ struct Manifest {
     bool exclude_source = false;
     string build_language;      /* "c", "cpp", "rust", "go", ... */
     string build_workflow;      /* e.g. ".github/workflows/release.yml" */
+    /* single-command build (`mz pkg build --format mzx` compiles before
+     * wrapping); all optional — see build_module_library() */
+    string build_cc;                /* compiler override (c/cpp) */
+    vector<string> build_sources;   /* source files / single-'*' globs */
+    vector<string> build_include;   /* -I directories */
+    vector<string> build_flags;     /* extra toolchain flags */
+    string build_output;            /* artifact override (default build/<name>.so) */
+    string build_manifest;          /* cargo manifest (default Cargo.toml) */
+    vector<string> build_command;   /* explicit argv override, any language */
     string mzx_module;          /* import-facing module name ("mz_http") */
     string mzx_abi;             /* "1" */
     string mzx_entry;           /* artifact filename ([mzx] entry) */
@@ -256,6 +266,27 @@ static bool toml_scalar(const string& line, string* out) {
     if (hash != string::npos) v = v.substr(0, hash);
     *out = trim(v);
     return !out->empty();
+}
+
+/* Parse a single-line TOML array of strings: ["a", "b", 'c'].
+ * Minimal by design: no nested arrays, no escape sequences. */
+static bool toml_string_array(const string& value, vector<string>* out) {
+    string v = trim(value);
+    out->clear();
+    if (v.size() < 2 || v.front() != '[' || v.back() != ']') return false;
+    v = v.substr(1, v.size() - 2);
+    size_t i = 0;
+    while (true) {
+        while (i < v.size() && (v[i] == ' ' || v[i] == '\t' || v[i] == ',')) i++;
+        if (i >= v.size()) return true;
+        if (v[i] != '"' && v[i] != '\'') return false;
+        char q = v[i++];
+        string item;
+        while (i < v.size() && v[i] != q) item += v[i++];
+        if (i >= v.size() || item.empty()) return false;
+        i++; /* closing quote */
+        out->push_back(item);
+    }
 }
 
 /* Strip a trailing comment (respecting quotes) from a line. */
@@ -338,6 +369,24 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
         } else if (section == "build") {
             if (key == "language") m.build_language = value;
             else if (key == "workflow") m.build_workflow = value;
+            else if (key == "cc") m.build_cc = value;
+            else if (key == "output") m.build_output = value;
+            else if (key == "manifest") m.build_manifest = value;
+            else if (key == "sources" || key == "include" ||
+                     key == "flags" || key == "build_command") {
+                vector<string> arr;
+                if (!toml_string_array(value, &arr)) {
+                    m.error = src + ":" + std::to_string(lineno) +
+                              ": [build] " + key + " must be a single-line "
+                              "array of strings like [\"module/*.c\"]";
+                    return m;
+                }
+                if (key == "sources") m.build_sources = arr;
+                else if (key == "include") m.build_include = arr;
+                else if (key == "flags") m.build_flags = arr;
+                else m.build_command = arr;
+            }
+            /* unknown build keys are ignored (forward compatibility) */
         } else if (section == "mzx") {
             if (key == "module") m.mzx_module = value;
             else if (key == "abi") m.mzx_abi = value;
@@ -392,6 +441,42 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             m.error = "manifest [dependencies] entry '" + dep.first +
                       "' is not a valid package name";
             return m;
+        }
+    }
+
+    /* [build] single-command configuration sanity. Paths are relative
+     * to the package directory; ".." is allowed to reach an SDK checkout
+     * but absolute paths are not. The toolchain runs only from the
+     * explicit `mz pkg build` developer command — installation never
+     * compiles anything. */
+    {
+        const string* scalars[] = { &m.build_cc, &m.build_output, &m.build_manifest };
+        for (const string* p : scalars) {
+            if (!p->empty() && (*p)[0] == '/') {
+                m.error = "manifest [build] paths must be relative to the "
+                          "package directory (got '" + *p + "')";
+                return m;
+            }
+        }
+        const vector<string>* arrays[] = { &m.build_sources, &m.build_include,
+                                           &m.build_flags, &m.build_command };
+        for (const vector<string>* arr : arrays) {
+            if (arr->size() > 256) {
+                m.error = "manifest [build] arrays allow at most 256 entries";
+                return m;
+            }
+            for (const string& item : *arr) {
+                if (item.empty()) {
+                    m.error = "manifest [build] arrays must not contain "
+                              "empty entries";
+                    return m;
+                }
+                if (item[0] == '/') {
+                    m.error = "manifest [build] entry '" + item +
+                              "' must be relative to the package directory";
+                    return m;
+                }
+            }
         }
     }
 
@@ -2493,12 +2578,320 @@ static bool read_binary_file(const string& path, string* out, string* err) {
     return true;
 }
 
-/* mz pkg build --format mzx: wrap an already-compiled platform shared
- * library (build/<name>.so) into a verified MZX library container. The
- * compilation itself belongs to the language toolchain (local build or
- * CI); this step validates the manifest release configuration, embeds
- * the declared export table as metadata and never executes module code. */
-static int pkg_build_mzx(const string& dir, const Manifest& m) {
+/* --- single-command builds ([build] toolchain invocation) ----------- */
+
+/* Run a toolchain argv via execvp — never a shell. stdout/stderr are
+ * inherited so compiler diagnostics stream to the developer's terminal.
+ * The child chdir()s into `workdir` so package-relative [build] paths
+ * and build_command argv behave like a Makefile run in the package.
+ * Returns 0 on success; on failure *err carries an actionable message. */
+static int run_toolchain_argv(const vector<string>& args, const string& workdir,
+                              string* err) {
+    if (args.empty()) {
+        *err = "empty [build] command";
+        return -1;
+    }
+    vector<char*> argv;
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid = fork();
+    if (pid < 0) {
+        *err = "fork failed while starting the build toolchain";
+        return -1;
+    }
+    if (pid == 0) {
+        if (!workdir.empty() && chdir(workdir.c_str()) != 0) _exit(126);
+        execvp(argv[0], argv.data());
+        _exit(127); /* exec failed: toolchain missing */
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        *err = "waitpid failed for the build toolchain";
+        return -1;
+    }
+    if (WIFEXITED(status)) {
+        int code = WEXITSTATUS(status);
+        if (code == 127) {
+            *err = "toolchain '" + args[0] + "' not found (install it, or "
+                   "set [build] build_command with an absolute interpreter "
+                   "path)";
+            return code;
+        }
+        if (code != 0) {
+            *err = "toolchain '" + args[0] + "' exited with status " +
+                   std::to_string(code);
+            return code;
+        }
+        return 0;
+    }
+    if (WIFSIGNALED(status)) {
+        *err = "toolchain '" + args[0] + "' killed by signal " +
+               std::to_string(WTERMSIG(status));
+        return -1;
+    }
+    *err = "toolchain '" + args[0] + "' did not terminate normally";
+    return -1;
+}
+
+/* Expand [build] source/include patterns against the package directory.
+ * Plain relative paths must exist; single-'*' globs match regular files
+ * within one directory (never .so/.dylib artifacts, never hidden dot
+ * files). Results are sorted for deterministic compile order. */
+static bool expand_build_patterns(const string& dir,
+                                  const vector<string>& patterns,
+                                  vector<string>* out, string* err) {
+    out->clear();
+    for (const string& pat : patterns) {
+        if (pat.empty() || pat[0] == '/') {
+            *err = "[build] pattern '" + pat +
+                   "' must be relative to the package directory";
+            return false;
+        }
+        size_t star = pat.find('*');
+        if (star == string::npos) {
+            string joined = dir.empty() ? pat : dir + "/" + pat;
+            struct stat st;
+            if (stat(joined.c_str(), &st) != 0) {
+                *err = "[build] path does not exist: " + pat +
+                       " (resolved against the package directory)";
+                return false;
+            }
+            out->push_back(joined);
+            continue;
+        }
+        if (pat.find('*', star + 1) != string::npos) {
+            *err = "[build] pattern '" + pat +
+                   "' has more than one '*' (single-star globs only)";
+            return false;
+        }
+        string head = pat.substr(0, star);
+        string tail = pat.substr(star + 1);
+        size_t slash = head.rfind('/');
+        string sub = (slash == string::npos) ? "" : head.substr(0, slash);
+        string prefix = (slash == string::npos) ? head : head.substr(slash + 1);
+        string scan = sub.empty() ? dir : dir + "/" + sub;
+        DIR* d = opendir(scan.c_str());
+        if (!d) {
+            *err = "[build] glob directory does not exist: " + sub;
+            return false;
+        }
+        size_t before = out->size();
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL) {
+            string name = e->d_name;
+            if (name.empty() || name[0] == '.') continue;
+            if (name.size() < prefix.size() + tail.size()) continue;
+            if (name.compare(0, prefix.size(), prefix) != 0) continue;
+            if (name.compare(name.size() - tail.size(), tail.size(), tail) != 0)
+                continue;
+            if (name.size() > 3 &&
+                name.compare(name.size() - 3, 3, ".so") == 0)
+                continue; /* never glob built artifacts into sources */
+            string full = scan + "/" + name;
+            struct stat st;
+            if (stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            out->push_back(full);
+        }
+        closedir(d);
+        if (out->size() == before) {
+            *err = "[build] pattern '" + pat + "' matched no files";
+            return false;
+        }
+        if (out->size() > 256) {
+            *err = "[build] more than 256 sources matched";
+            return false;
+        }
+    }
+    std::sort(out->begin(), out->end());
+    return true;
+}
+
+/* Copy a toolchain-produced shared library into the expected artifact
+ * path (used for cargo cdylibs, which land in target/release/). */
+static bool copy_shared_library(const string& src, const string& dst,
+                                string* err) {
+    string data;
+    string rerr;
+    if (!read_binary_file(src, &data, &rerr)) {
+        *err = "cannot read the built library " + src + ": " + rerr;
+        return false;
+    }
+    if (!write_file_atomic(dst, data)) {
+        *err = "cannot write " + dst;
+        return false;
+    }
+    return true;
+}
+
+/* Compile the module shared library from the [build] manifest section
+ * (single-command `mz pkg build --format mzx`). Supported languages:
+ * c, cpp, rust, go — or an explicit build_command argv for any other
+ * toolchain. The artifact lands at build/<name>.so (or [build] output).
+ * Runs only from the explicit developer build command; installation
+ * never compiles anything. Returns 0 with *out_so set on success. */
+static int build_module_library(const string& dir, const Manifest& m,
+                                bool force, string* out_so, string* err) {
+    string rel_out = m.build_output.empty()
+                         ? "build/" + m.name + ".so"
+                         : m.build_output;
+    if (rel_out[0] == '/' || rel_out.find("..") != string::npos) {
+        *err = "[build] output must be a relative path inside the package "
+               "(no '..')";
+        return 1;
+    }
+    string so = dir.empty() ? rel_out : dir + "/" + rel_out;
+    struct stat st;
+    if (stat(so.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+        if (!force) {
+            *out_so = so;
+            printf("pkg build: using existing %s (pass --rebuild to "
+                   "recompile)\n", rel_out.c_str());
+            return 0;
+        }
+    } else {
+        size_t slash = rel_out.rfind('/');
+        if (slash != string::npos) mkdirs(dir + "/" + rel_out.substr(0, slash));
+    }
+
+    if (!m.build_command.empty()) {
+        /* explicit argv override: any language toolchain, still no shell */
+        int rc = run_toolchain_argv(m.build_command, dir, err);
+        if (rc != 0) return 1;
+    } else if (m.build_language == "c" || m.build_language == "cpp") {
+        if (m.build_sources.empty()) {
+            *err = "[build] language '" + m.build_language +
+                   "' needs a sources list, e.g. sources = [\"module/*.c\"]";
+            return 1;
+        }
+        vector<string> sources;
+        if (!expand_build_patterns(dir, m.build_sources, &sources, err)) return 1;
+        vector<string> includes;
+        if (!expand_build_patterns(dir, m.build_include, &includes, err)) return 1;
+        vector<string> args;
+        args.push_back(m.build_cc.empty()
+                           ? (m.build_language == "cpp" ? "c++" : "cc")
+                           : m.build_cc);
+        if (m.build_language == "cpp") args.push_back("-std=c++17");
+        args.push_back("-shared");
+        args.push_back("-fPIC");
+        args.push_back("-O2");
+        for (const auto& f : m.build_flags) args.push_back(f);
+        for (const auto& i : includes) {
+            args.push_back("-I");
+            args.push_back(i);
+        }
+        for (const auto& s : sources) args.push_back(s);
+        args.push_back("-o");
+        args.push_back(so);
+        if (run_toolchain_argv(args, dir, err) != 0) return 1;
+    } else if (m.build_language == "rust") {
+        string rel_manifest =
+            m.build_manifest.empty() ? "Cargo.toml" : m.build_manifest;
+        if (rel_manifest[0] == '/' ||
+            rel_manifest.find("..") != string::npos) {
+            *err = "[build] manifest must be a relative path inside the "
+                   "package (no '..')";
+            return 1;
+        }
+        vector<string> args;
+        args.push_back("cargo");
+        args.push_back("build");
+        args.push_back("--release");
+        args.push_back("--manifest-path");
+        args.push_back(dir.empty() ? rel_manifest : dir + "/" + rel_manifest);
+        if (run_toolchain_argv(args, dir, err) != 0) return 1;
+        /* locate the cdylib cargo produced (crate names use '_') */
+        size_t mslash = rel_manifest.rfind('/');
+        string msub = (mslash == string::npos) ? "" : rel_manifest.substr(0, mslash);
+        string tdir = msub.empty() ? dir : dir + "/" + msub;
+        tdir += "/target/release";
+        string prefer = "lib";
+        for (char ch : m.name) prefer += (ch == '-') ? '_' : ch;
+        prefer += ".so";
+        DIR* d = opendir(tdir.c_str());
+        if (!d) {
+            *err = "cargo produced no target/release directory (is the "
+                   "crate configured as a cdylib?)";
+            return 1;
+        }
+        vector<string> found;
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL) {
+            string n = e->d_name;
+            if (n.size() <= 4 || n.compare(0, 3, "lib") != 0) continue;
+            if (n.compare(n.size() - 3, 3, ".so") == 0 ||
+                n.compare(n.size() - 6, 6, ".dylib") == 0)
+                found.push_back(tdir + "/" + n);
+        }
+        closedir(d);
+        string pick;
+        for (const auto& f : found) {
+            if (f.size() >= prefer.size() &&
+                f.compare(f.size() - prefer.size(), prefer.size(), prefer) == 0)
+                pick = f;
+        }
+        if (pick.empty() && found.size() == 1) pick = found[0];
+        if (pick.empty()) {
+            *err = "cargo produced no unique cdylib in target/release "
+                   "(add crate-type = [\"cdylib\"] and name the crate " +
+                   m.name + ")";
+            return 1;
+        }
+        if (!copy_shared_library(pick, so, err)) return 1;
+    } else if (m.build_language == "go") {
+        vector<string> args;
+        args.push_back("go");
+        args.push_back("build");
+        args.push_back("-buildmode=c-shared");
+        args.push_back("-o");
+        args.push_back(so);
+        args.push_back(dir.empty() ? "." : dir);
+        if (run_toolchain_argv(args, dir, err) != 0) return 1;
+    } else {
+        *err = "unsupported [build] language '" + m.build_language +
+               "' (supported: c, cpp, rust, go — or set build_command = "
+               "[ ... ] for any other toolchain)";
+        return 1;
+    }
+
+    /* post-check: the produced artifact is a real shared library */
+    if (stat(so.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        *err = "[build] did not produce " + rel_out;
+        return 1;
+    }
+    FILE* f = fopen(so.c_str(), "rb");
+    unsigned char magic[4] = { 0, 0, 0, 0 };
+    if (f) {
+        if (fread(magic, 1, 4, f) != 4) {
+            fclose(f);
+            *err = "cannot read the built library " + rel_out;
+            return 1;
+        }
+        fclose(f);
+    }
+    bool elf = magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' &&
+               magic[3] == 'F';
+    bool macho = (magic[0] == 0xcf && magic[1] == 0xfa && magic[2] == 0xed &&
+                  magic[3] == 0xfe) ||
+                 (magic[0] == 0xce && magic[1] == 0xfa && magic[2] == 0xed &&
+                  magic[3] == 0xfe);
+    if (!elf && !macho) {
+        *err = "[build] produced " + rel_out +
+               " which is not an ELF/Mach-O shared library";
+        return 1;
+    }
+    *out_so = so;
+    return 0;
+}
+
+/* mz pkg build --format mzx: compile the module from the [build]
+ * section when the manifest configures a toolchain (single-command
+ * build), then wrap the platform shared library (build/<name>.so) into
+ * a verified MZX library container. This step validates the manifest
+ * release configuration, embeds the declared export table as metadata
+ * and never executes module code. */
+static int pkg_build_mzx(const string& dir, const Manifest& m,
+                         bool force_rebuild) {
     if (!m.release_enabled) {
         pkg_diag("PKG002", "[release] enabled = true is required for "
                  "--format mzx", "add the [release] section to mozhi.toml");
@@ -2514,6 +2907,20 @@ static int pkg_build_mzx(const string& dir, const Manifest& m) {
         return 1;
     }
     string so = dir + "/build/" + m.name + ".so";
+    bool compiled_here = false;
+    if (!m.build_language.empty() || !m.build_command.empty()) {
+        string berr;
+        string built;
+        if (build_module_library(dir, m, force_rebuild, &built, &berr) != 0) {
+            pkg_diag("BLD001", berr,
+                     "check the [build] section of mozhi.toml (single-command "
+                     "builds support c, cpp, rust, go, or an explicit "
+                     "build_command = [ ... ] argv)");
+            return 1;
+        }
+        so = built;
+        compiled_here = true;
+    }
     string payload;
     string rerr;
     if (!read_binary_file(so, &payload, &rerr)) {
@@ -2578,6 +2985,10 @@ static int pkg_build_mzx(const string& dir, const Manifest& m) {
     int declared = check.export_count;
     mzx_container_free(&check);
 
+    if (compiled_here)
+        printf("compiled: [build] language %s (single-command build)\n",
+               m.build_command.empty() ? m.build_language.c_str()
+                                       : "build_command");
     printf("pkg build: %s %s — MZX library container written\n", m.name.c_str(),
            m.version.c_str());
     printf("module: %s (ABI 1, platform %s, %d declared export(s))\n",
@@ -2623,10 +3034,12 @@ static int pkg_verify_mzx_file(const string& path, bool inspect) {
 
 static int pkg_sub_build(int argc, char** argv) {
     string arg, format = "source";
+    bool rebuild = false;
     for (int i = 0; i < argc; i++) {
         string a = argv[i];
         if (a == "--format" && i + 1 < argc) format = argv[++i];
         else if (a == "-f" && i + 1 < argc) format = argv[++i];
+        else if (a == "--rebuild") rebuild = true;
         else if (arg.empty()) arg = a;
         else {
             pkg_diag("CLI003", "unexpected argument '" + a + "'", NULL);
@@ -2658,7 +3071,7 @@ static int pkg_sub_build(int argc, char** argv) {
         return 1;
     }
     if (format == "mzx") {
-        return pkg_build_mzx(dir, m);
+        return pkg_build_mzx(dir, m, rebuild);
     }
     vector<string> pub_fns, all_fns;
     int parsed_files = 0;

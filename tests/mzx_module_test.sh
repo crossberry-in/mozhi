@@ -23,6 +23,14 @@
 #   12. MZX 2.0 program artifacts are not importable as libraries
 #   13. non-shared-library payload rejection (pre-dlopen check)
 #   14. source package backward compatibility + uninstall
+#   15. single-command builds: [build] toolchain invocation (C,
+#       single-star globs, include dir) + binary-only install of the
+#       one-command artifact
+#   16. single-command builds: C++ module (cpp language, real import)
+#   17. [build] build_command argv override + --rebuild semantics
+#       (toolchain not re-run without it)
+#   18. rejection paths: missing rust toolchain / crate, unsupported
+#       [build] language, absolute paths in [build] arrays
 #
 # Usage: bash tests/mzx_module_test.sh [path-to-mozhi-binary]
 # Exit 0 = all checks passed.
@@ -381,6 +389,264 @@ cat > "$WORK/app/t_gone.mz" <<'EOF'
 import hello_mod
 EOF
 (cd "$WORK/app" && "$MZ" t_gone.mz 2>&1) | grep -q "not installed" && ok || fail "import fails after uninstall"
+
+# ----------------------------------------------------------------
+# 15. single-command build: [build] toolchain invocation (C, globs)
+# ----------------------------------------------------------------
+PKG_S="$WORK/pkg/hello-mod-single"
+mkdir -p "$PKG_S/module" "$PKG_S/sdk/include"
+cp "$FIXTURE/module/hello_module.c" "$PKG_S/module/"
+cp "$REPO_ROOT/docs/templates/mzx_value_helpers.c" "$PKG_S/module/helpers.c"
+cp "$INTERP_INC/mzx_abi.h" "$PKG_S/sdk/include/"
+cp "$FIXTURE/mozhi.toml" "$PKG_S/mozhi.toml"
+# no build/ directory and no .so: the toolchain step must produce both
+"$MZ" pkg build --format mzx "$PKG_S" > "$WORK/build_single.out" 2>&1
+expect_eq "single-command C build exits 0" "0" "$?"
+expect_has "single-command build reports compilation" \
+    "compiled: [build] language c" "$WORK/build_single.out"
+[ -f "$PKG_S/build/hello-mod.so" ] && ok || fail "single-command build produced no .so"
+[ -f "$PKG_S/build/hello-mod.mzx" ] && ok || fail "single-command container missing"
+"$MZ" pkg verify "$PKG_S/build/hello-mod.mzx" > "$WORK/verify_single.out" 2>&1
+expect_eq "single-command container verifies" "0" "$?"
+"$MZ" i "$PKG_S" --root "$MOZHI_PACKAGES" > "$WORK/inst_single.out" 2>&1
+expect_eq "single-command artifact installs binary-only" "0" "$?"
+expect_eq "single-command install layout (3 files)" \
+    "hello-mod.mzx metadata.json mozhi.toml" \
+    "$(ls -A "$MOZHI_PACKAGES/hello-mod" | sort | tr '\n' ' ' | sed 's/ $//')"
+
+# ----------------------------------------------------------------
+# 16. single-command build: C++ module (cpp language, real import)
+# ----------------------------------------------------------------
+PKG_C="$WORK/pkg/cpp-mod"
+mkdir -p "$PKG_C/src" "$PKG_C/sdk/include"
+cp "$INTERP_INC/mzx_abi.h" "$PKG_C/sdk/include/"
+cat > "$PKG_C/src/cpp_module.cpp" <<'EOF'
+#include "mzx_abi.h"
+#include <cstdlib>
+#include <cstring>
+
+static mz_value* vint(long long v) {
+    mz_value* out = (mz_value*)calloc(1, sizeof(mz_value));
+    if (!out) return NULL;
+    out->type = MZ_VALUE_INT;
+    out->as.i = v;
+    return out;
+}
+
+static mz_value* fn_cpp_add(const mz_value* args, size_t argc) {
+    if (argc < 2 || !args || args->type != MZ_VALUE_ARRAY) return vint(-1);
+    const mz_value* a = args->as.a.items[0];
+    const mz_value* b = args->as.a.items[1];
+    if (a->type != MZ_VALUE_INT || b->type != MZ_VALUE_INT) return vint(-1);
+    return vint(a->as.i + b->as.i);
+}
+
+static mz_value* fn_cpp_echo(const mz_value* args, size_t argc) {
+    if (argc < 1 || !args || args->type != MZ_VALUE_ARRAY) return NULL;
+    const mz_value* v = args->as.a.items[0];
+    if (v->type != MZ_VALUE_STRING) return vint(0);
+    char* buf = (char*)malloc(v->as.s.len + 1);
+    if (!buf) return NULL;
+    memcpy(buf, v->as.s.ptr, v->as.s.len);
+    buf[v->as.s.len] = 0;
+    mz_value* out = (mz_value*)calloc(1, sizeof(mz_value));
+    if (!out) { free(buf); return NULL; }
+    out->type = MZ_VALUE_STRING;
+    out->as.s.ptr = buf;
+    out->as.s.len = v->as.s.len;
+    return out;
+}
+
+void mz_value_free(mz_value* v) {
+    if (!v) return;
+    switch (v->type) {
+        case MZ_VALUE_STRING: free((void*)v->as.s.ptr); break;
+        case MZ_VALUE_ERROR:  free((void*)v->as.e.message); break;
+        case MZ_VALUE_ARRAY:
+            for (size_t i = 0; i < v->as.a.count; i++)
+                mz_value_free(v->as.a.items[i]);
+            free(v->as.a.items);
+            break;
+        case MZ_VALUE_MAP:
+            for (size_t i = 0; i < v->as.m.count; i++) {
+                free((void*)v->as.m.keys[i]);
+                mz_value_free(v->as.m.values[i]);
+            }
+            free(v->as.m.keys);
+            free(v->as.m.values);
+            break;
+        default: break;
+    }
+    free(v);
+}
+
+static const mz_export g_exports[] = {
+    { "cpp_add", 2, fn_cpp_add },
+    { "cpp_echo", 1, fn_cpp_echo },
+};
+
+extern "C" const mz_module_desc* mz_module_init(void) {
+    static const mz_module_desc desc = {
+        "cpp-mod", /* identity == container metadata name ([package] name) */
+        "1.0.0", MZX_ABI_VERSION, 2, g_exports
+    };
+    return &desc;
+}
+EOF
+cat > "$PKG_C/mozhi.toml" <<'EOF'
+[package]
+name = "cpp-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+artifact = "cpp-mod.mzx"
+install = "binary-only"
+
+[build]
+language = "cpp"
+sources = ["src/*.cpp"]
+include = ["sdk/include"]
+
+[mzx]
+module = "cpp_mod"
+abi = "1"
+
+[mzx.exports]
+cpp_add = 2
+cpp_echo = 1
+EOF
+"$MZ" pkg build --format mzx "$PKG_C" > "$WORK/build_cpp.out" 2>&1
+expect_eq "single-command C++ build exits 0" "0" "$?"
+expect_has "C++ build reports language" \
+    "compiled: [build] language cpp" "$WORK/build_cpp.out"
+"$MZ" pkg verify "$PKG_C/build/cpp-mod.mzx" > "$WORK/verify_cpp.out" 2>&1
+expect_eq "C++ container verifies" "0" "$?"
+"$MZ" i "$PKG_C" --root "$MOZHI_PACKAGES" > "$WORK/inst_cpp.out" 2>&1
+expect_eq "C++ module installs binary-only" "0" "$?"
+cat > "$WORK/app/t_cpp.mz" <<'EOF'
+import cpp_mod
+echo(cpp_mod.cpp_add(20, 22))
+echo(cpp_mod.cpp_echo("hey"))
+EOF
+OUT1="$(cd "$WORK/app" && "$MZ" t_cpp.mz 2>&1 | head -1)"
+expect_eq "C++ module import + add" "42" "$OUT1"
+OUT2="$(cd "$WORK/app" && "$MZ" t_cpp.mz 2>&1 | sed -n 2p)"
+expect_eq "C++ module string echo" "hey" "$OUT2"
+
+# ----------------------------------------------------------------
+# 17. [build] build_command override + --rebuild semantics
+# ----------------------------------------------------------------
+PKG_B="$WORK/pkg/hello-mod-cmd"
+mkdir -p "$PKG_B/module" "$PKG_B/sdk/include"
+cp "$FIXTURE/module/hello_module.c" "$PKG_B/module/"
+cp "$REPO_ROOT/docs/templates/mzx_value_helpers.c" "$PKG_B/module/helpers.c"
+cp "$INTERP_INC/mzx_abi.h" "$PKG_B/sdk/include/"
+cat > "$PKG_B/mozhi.toml" <<'EOF'
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+artifact = "hello-mod.mzx"
+install = "binary-only"
+
+[build]
+language = "c"
+build_command = ["bash", "-c", "mkdir -p build && echo run >> build/runs.txt && cc -shared -fPIC -I sdk/include module/hello_module.c module/helpers.c -o build/hello-mod.so"]
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+add = 2
+pi = 0
+toggle = 1
+clear = 0
+sum_all = 1
+stats = 1
+map_sum = 1
+fail_with = 1
+round_trip = "variadic"
+init_count = 0
+shutdown_count = 0
+
+[exports]
+module = "hello_mod"
+EOF
+"$MZ" pkg build --format mzx "$PKG_B" > "$WORK/build_cmd.out" 2>&1
+expect_eq "build_command build exits 0" "0" "$?"
+expect_has "build_command reported" \
+    "compiled: [build] language build_command" "$WORK/build_cmd.out"
+[ -f "$PKG_B/build/runs.txt" ] && ok || fail "build_command did not execute"
+LINES1="$(wc -l < "$PKG_B/build/runs.txt")"
+expect_eq "toolchain ran exactly once" "1" "$LINES1"
+"$MZ" pkg build --format mzx "$PKG_B" > "$WORK/build_cmd2.out" 2>&1
+expect_eq "second build (no --rebuild) exits 0" "0" "$?"
+expect_has "second build reuses the artifact" \
+    "using existing build/hello-mod.so" "$WORK/build_cmd2.out"
+LINES2="$(wc -l < "$PKG_B/build/runs.txt")"
+expect_eq "toolchain NOT re-run without --rebuild" "1" "$LINES2"
+"$MZ" pkg build --format mzx --rebuild "$PKG_B" > "$WORK/build_cmd3.out" 2>&1
+expect_eq "--rebuild exits 0" "0" "$?"
+LINES3="$(wc -l < "$PKG_B/build/runs.txt")"
+expect_eq "--rebuild re-ran the toolchain" "2" "$LINES3"
+
+# ----------------------------------------------------------------
+# 18. rejection paths: missing rust toolchain / crate, unsupported
+#     language, absolute [build] paths
+# ----------------------------------------------------------------
+PKG_R="$WORK/pkg/rust-none"
+mkdir -p "$PKG_R"
+cat > "$PKG_R/mozhi.toml" <<'EOF'
+[package]
+name = "rust-none"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[build]
+language = "rust"
+
+[mzx]
+module = "rust_none"
+abi = "1"
+
+[mzx.exports]
+ping = 0
+EOF
+"$MZ" pkg build --format mzx "$PKG_R" > "$WORK/build_rust.out" 2>&1
+expect_eq "rust build without a crate fails" "1" "$?"
+expect_has "rust failure names the toolchain" "cargo" "$WORK/build_rust.out"
+
+PKG_U="$WORK/pkg/lang-none"
+mkdir -p "$PKG_U"
+sed 's/language = "rust"/language = "fortran"/' "$PKG_R/mozhi.toml" \
+    | sed 's/rust_none/lang_none/' > "$PKG_U/mozhi.toml"
+"$MZ" pkg build --format mzx "$PKG_U" > "$WORK/build_lang.out" 2>&1
+expect_eq "unsupported [build] language fails" "1" "$?"
+expect_has "unsupported language message" \
+    "unsupported [build] language" "$WORK/build_lang.out"
+
+PKG_A="$WORK/pkg/abs-path"
+mkdir -p "$PKG_A"
+sed 's|language = "rust"|language = "c"\nsources = ["/etc/passwd"]|' "$PKG_R/mozhi.toml" \
+    | sed 's/rust_none/abs_path/' > "$PKG_A/mozhi.toml"
+"$MZ" pkg build --format mzx "$PKG_A" > "$WORK/build_abs.out" 2>&1
+expect_eq "absolute [build] path fails" "1" "$?"
+expect_has "absolute path message" \
+    "must be relative to the package directory" "$WORK/build_abs.out"
 
 echo "mzx_module: $PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

@@ -91,7 +91,9 @@ typedef struct {
 } mz_export;
 
 typedef struct {
-    const char* name;      /* module name, [A-Za-z0-9_-], <= 128 chars    */
+    const char* name;      /* container identity: must equal the
+                           * container metadata name (the [package]
+                           * name, [A-Za-z0-9_-], <= 128 chars)       */
     const char* version;   /* module version string, <= 64 chars          */
     int abi;               /* must equal MZX_ABI_VERSION                  */
     size_t export_count;
