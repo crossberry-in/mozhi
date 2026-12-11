@@ -59,6 +59,47 @@ Test totals in this tree: `mzx_module_test.sh` **80/80** (incl. §15–18 single
   invalid platform entries, stamping + inspect (**77/77**, up from
   64). `pkg_test.sh` 78/78, `pkg_native_test.sh` 80/80 unchanged.
 
+## 2026-12-12 (later): fork mozhi-cb/Mz-http-1 unblocked — per-platform kit applied, CI green
+
+- **Fork push access was granted** (branch push verified). The complete
+  per-platform kit was applied directly to `mozhi-cb/Mz-http-1` main
+  (8d672e9 + e0128ee): self-contained release pipeline (vendored
+  `tools/mzx_release_tools.py` + vendored SDK header + checksum-verified
+  prebuilt interpreter from mozhi-doc releases), `[release.platforms]`
+  manifest with `mz-http-linux-{x86_64,aarch64}.mzx` artifact names,
+  module version 1.0.2, `_POSIX_C_SOURCE` strdup fix, per-platform
+  artifact names in the test suite, and a validation trigger (pushes to
+  `main` and PRs run both build legs; the release job stays tag-gated).
+- The old reusable-workflow release.yml (the zero-job private-repo
+  call) is gone from the fork. Its two failure runs (2026-12-11) were
+  from the old workflow; nothing since.
+- **CI validated on real runners**: push-triggered run 48882716304
+  built BOTH legs green (ubuntu-latest x86_64 + ubuntu-24.04-arm
+  aarch64). The uploaded artifacts were downloaded and verified:
+  `mz-http-linux-x86_64.mzx` (payload `e_machine=62`) and
+  `mz-http-linux-aarch64.mzx` (payload `e_machine=183`), matching
+  `.sha256` sidecars, correct per-platform release-manifest fragments
+  (`"platform": "linux-aarch64"` etc.), and both containers pass
+  `mz pkg verify` (MZXL v1, ABI v1, mz_http, 9 exports).
+- **Remaining one step for the mozhi-cb maintainer**: push the tag —
+  the automation token can push branches but the server denies tag
+  creation and release/ref creation APIs (403/404) on this repo, so
+  the release job (which uses the repo's own Actions token) never
+  fired. `git push origin v1.0.2` (tag object already prepared
+  locally at e0128ee) fires the pipeline; both build legs re-run and
+  the release job publishes both `.mzx` artifacts + sidecars + merged
+  `release-manifest.json`. Everything up to that point is verified.
+- **Progress-bar `%` report resolved as non-bug**: a pty render test
+  of the real `mz_ttyui` renderer (linked from the deployed build)
+  shows `[##....................] 10% 760 B/7.6 KB` — the percent sign
+  is present since the first 3.15.1 UI commit; the user's terminal
+  paste was line-truncated (the same session printed `100% 7.6 KB` on
+  the resolving step, which a broken formatter could not produce).
+- **`mz --v` / `mz -V` aliases added** (CLI002 on `--v` was the first
+  real-world report item): same output as `--version`; usage text
+  documents the aliases. Suites green after the change: pkg 78/78,
+  integration 29/29, mzx_module 80/80.
+
 ## 2026-12-12: upstream Mz-http v1.0.2 — per-platform release live
 
 - Push access to `crossberry-in/Mz-http` was GRANTED (push+admin
@@ -150,24 +191,28 @@ Test totals in this tree: `mzx_module_test.sh` **80/80** (incl. §15–18 single
    resolves v3.15.1, live installer smoke returned `Mozhi 3.15.1`.
 3. Multi-platform release manifest — DONE in 3.15.1 (installer
    selection) and DONE upstream in Mz-http v1.0.2 (both artifacts
-   published by CI). Remaining: the FORK `mozhi-cb/Mz-http-1` still
-   ships a single x86_64 artifact (v1.0.1); its maintainer applies the
-   drop-in kit (per-platform `[release.platforms]` + self-contained
-   release.yml + vendored tools) and pushes a v1.0.2 tag — the same
-   files upstream merged, verified by the green upstream run.
+   published by CI). The FORK `mozhi-cb/Mz-http-1`: the per-platform
+   kit is applied and pushed to its main (see 2026-12-12 later); its
+   CI validated both legs green with correct per-platform artifacts.
+   Remaining: the fork maintainer pushes the prepared `v1.0.2` tag
+   (`git push origin v1.0.2`) — the only action the automation token
+   cannot perform there (tag creation is denied server-side; branch
+   push, CI and the repo-Actions release path all work).
 4. Dynamic per-request Mozhi callbacks in the HTTP adapter (the
    built-in `web` module covers dynamic handlers today; MZX ABI v2
    design point).
 
 ## Blocked
 
-- Push to the fork `mozhi-cb/Mz-http-1` (push=False verified again
-  2026-12-12; upstream push was granted the same day). Until the fork
-  publishes per-platform artifacts, `mz install @mozhi-cb/Mz-http-1`
-  on aarch64 gets 3.15.1's fail-closed PKG013 with the maintainer fix
-  in the help text; on x86_64 the fork install works. The drop-in kit
-  for the fork maintainer ships with this report
-  (`Mz-http-fork-per-platform-kit/`).
+- Publishing the fork release v1.0.2 needs ONE tag push from the
+  `mozhi-cb` account (`git push origin v1.0.2`; the tag object is
+  prepared at the fork's main HEAD e0128ee). Everything else on the
+  fork is done and verified: push access granted, kit applied, CI
+  green on both platform legs, artifacts structurally checked. Until
+  the tag lands, `mz install @mozhi-cb/Mz-http-1` on aarch64 keeps
+  getting 3.15.1's fail-closed PKG013 with the maintainer fix in the
+  help text — the canonical aarch64-working install is
+  `@crossberry-in/Mz-http` (v1.0.2).
 
 ## Tested items summary
 

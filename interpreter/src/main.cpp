@@ -2075,7 +2075,7 @@ static void print_usage(void) {
     printf("  mozhi pkg create|build|verify|inspect|info|list|clean\n");
     printf("                             package authoring and validation\n");
     printf("  mozhi cache info|clean     inspect or reclaim the package cache\n");
-    printf("  mozhi version               print version\n");
+    printf("  mozhi version               print version (aliases: --version, --v, -V)\n");
     printf("  mozhi help                  this help\n");
     printf("\nglobal options (before any command; the short alias 'mz' behaves identically):\n");
     printf("  --json                      emit machine-readable diagnostics (JSON) to stderr\n");
@@ -2122,7 +2122,8 @@ int main(int argc, char* argv[]) {
 
     const char* cmd = argv[1];
 
-    if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0) {
+    if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0 ||
+        strcmp(cmd, "-V") == 0 || strcmp(cmd, "--v") == 0) {
         printf("Mozhi " MOZHI_VERSION "\n");
         return 0;
     }
