@@ -21,7 +21,7 @@ Status as of this report; evidence is linked to tests, not claims.
 | F — Mz-http | MZX adapter `module/mz_http_module.c` (create_server/get/post/listen/stop/drop/route_count/port/version) over the existing C core (+ `mz_http_port`/`mz_http_route_count` accessors), manifest, release workflow, README, 16-check live-HTTP test suite | `Mz-http/tests/module_test.sh` 16 OK |
 | F/G — End-to-end proof | `mz install @mozhi-cb/Mz-http-1@v1.0.0` (GitHub Release download, checksum+identity verified, 3 files only) → `import mz_http` → `create_server`/`get`/`listen` → `curl /health` 200 "OK", `/` 200 "Hello from Mozhi" | live run in this sandbox; pinned + unpinned + `--force` paths |
 
-Test totals in this tree: `mzx_module_test.sh` **77/77** (incl. §15–18 single-command builds + §19 multi-platform), `pkg_manager_test.py` **32/32**, `pkg_test.sh` **78/78**, `pkg_native_test.sh` **80/80**, `integration_test.sh` **29/29**, `hardening_test.sh` **13/13**, `lang_features_test.sh` **30/30**, Mz-http `module_test.sh` **16/16**.
+Test totals in this tree: `mzx_module_test.sh` **80/80** (incl. §15–18 single-command builds, §19 multi-platform, platform-lie rejection + honest cross-compiled stamping), `pkg_manager_test.py` **32/32**, `pkg_test.sh` **78/78**, `pkg_native_test.sh` **80/80**, `integration_test.sh` **29/29**, `hardening_test.sh` **13/13**, `lang_features_test.sh` **30/30**, Mz-http `module_test.sh` **16/16**.
 
 ## Release 3.15.1 (native-platform installs + realtime install UI)
 
@@ -59,6 +59,54 @@ Test totals in this tree: `mzx_module_test.sh` **77/77** (incl. §15–18 single
   invalid platform entries, stamping + inspect (**77/77**, up from
   64). `pkg_test.sh` 78/78, `pkg_native_test.sh` 80/80 unchanged.
 
+## 2026-12-12: upstream Mz-http v1.0.2 — per-platform release live
+
+- Push access to `crossberry-in/Mz-http` was GRANTED (push+admin
+  verified 2026-12-12; it was push=False the day before). The Phase F
+  work from the fork was applied upstream: module adapter + SDK header
+  (84c86ce), single-command build config (58d7bbd), per-platform
+  manifest (1b9f184) and the self-contained release pipeline
+  (b424dcf..f3d0206).
+- **Upstream release v1.0.2 publishes BOTH platform artifacts**: CI
+  matrix `ubuntu-latest` + `ubuntu-24.04-arm` built natively and
+  published `mz-http-linux-x86_64.mzx` + `mz-http-linux-aarch64.mzx`
+  (each with a .sha256 sidecar) plus a merged `release-manifest.json`
+  (`{"platforms": {"linux-x86_64": {...}, "linux-aarch64": {...}}}`).
+  The arm64 leg exercised the installer selection on real aarch64
+  hardware: installed `mz-http-linux-aarch64.mzx`, module tests 16/16.
+- End-to-end re-verified on the released v1.0.2 artifacts:
+  `mz install @crossberry-in/Mz-http` → platform-selected download →
+  sidecar verify → binary-only install (3 files) → `import mz_http` →
+  live server export calls (`mz-http 1.0.2 (MZX library module, ABI 1)`).
+  The aarch64 container was downloaded and cross-checked
+  structurally: embedded triple `linux-aarch64`, payload
+  `e_machine = 183 (EM_AARCH64)`.
+- **Private-runtime discovery**: `crossberry-in/mozhi` is PRIVATE, and
+  GitHub cannot resolve cross-repo reusable-workflow calls into a
+  private repo — the reusable `mzx-release.yml` silently produced a
+  zero-job failure run for every package repo that called it (this is
+  why the fork's releases were published by hand). The Mz-http release
+  pipeline is therefore self-contained now: release tools vendored
+  (`tools/mzx_release_tools.py`), module compiled against the vendored
+  `sdk/include/mzx_abi.h`, and each leg downloads the checksum-verified
+  prebuilt interpreter for its native architecture from the public
+  mozhi-doc releases. It also caught two latent module bugs before
+  shipping: `strdup` undeclared under the Makefile's strict
+  `-std=c11` (int-to-pointer assignment — every route allocation would
+  have been a truncated pointer) and a block-buffered server banner
+  that emptied `server.log` on CI.
+- Runtime hardening shipped on mozhi main (rides the next release):
+  the container layer cross-checks the payload binary format AND
+  machine architecture against the declared platform triple, so a
+  lying stamp is rejected with PKG012 by build/verify/inspect/install/
+  import (and `pkg build` now deletes the artifact it refuses);
+  bare `.`/`..` are accepted as local package paths (PKG001 on
+  `mz i .`); `mzx-release.yml` resolves `package_dir` to an absolute
+  path. `mzx_module_test.sh` grew to 80 checks (76 -> 80: lie-stamp
+  rejection, honest cross stamp when a cross compiler exists, and the
+  split lying-vs-honest foreign-platform fixtures covering PKG012 and
+  PKG013 separately).
+
 ## Release 3.15.0 (single-command builds)
 
 - `mz pkg build --format mzx` compiles from the `[build]` manifest
@@ -82,14 +130,10 @@ Test totals in this tree: `mzx_module_test.sh` **77/77** (incl. §15–18 single
 
 ## Pending
 
-1. **Upstream publish of Mz-http**: the token still has read-only
-   access to `crossberry-in/Mz-http` (verified again: push=False on
-   2026-12-11). All Phase F work + the v1.0.1 single-command build
-   config live on the fork `mozhi-cb/Mz-http-1` (v1.0.1 release
-   published) and must be applied upstream by a maintainer (same
-   files, drop-in ready). Until then the documented
-   `@crossberry-in/Mz-http` install resolves only after upstream
-   merges; `@mozhi-cb/Mz-http-1` works today.
+1. ~~Upstream publish of Mz-http~~ DONE (2026-12-12): push access
+   granted, Phase F applied upstream, v1.0.2 shipped with both
+   platform artifacts — `@crossberry-in/Mz-http` is the canonical
+   install and works on aarch64 today.
 2. **CI release for v3.15.0**: dispatched via `release.yml`
    (component=binaries — the pipeline that produced the v3.14.x
    binaries). `tarball-release.yml` was tried first and exposed a
@@ -104,27 +148,26 @@ Test totals in this tree: `mzx_module_test.sh` **77/77** (incl. §15–18 single
    mozhi-doc (interpreter linux x86_64/arm64, alpine x86_64/arm64,
    macos x86_64/arm64 + tui builds + checksums), `releases/latest`
    resolves v3.15.1, live installer smoke returned `Mozhi 3.15.1`.
-3. Multi-platform release manifest (several artifacts per release with
-   platform selection) — DONE in 3.15.1: `[release.platforms]` in
-   mozhi.toml + installer selection + arm64 CI leg + merged
-   `release-manifest.json`. Remaining: a mozhi-cb/Mz-http-1 release
-   that publishes both platform artifacts (the token has push=False on
-   the fork, verified 2026-12-11; the maintainer adds
-   `[release.platforms]` and pushes a tag — the updated
-   `mzx-release.yml` then publishes both artifacts automatically).
+3. Multi-platform release manifest — DONE in 3.15.1 (installer
+   selection) and DONE upstream in Mz-http v1.0.2 (both artifacts
+   published by CI). Remaining: the FORK `mozhi-cb/Mz-http-1` still
+   ships a single x86_64 artifact (v1.0.1); its maintainer applies the
+   drop-in kit (per-platform `[release.platforms]` + self-contained
+   release.yml + vendored tools) and pushes a v1.0.2 tag — the same
+   files upstream merged, verified by the green upstream run.
 4. Dynamic per-request Mozhi callbacks in the HTTP adapter (the
    built-in `web` module covers dynamic handlers today; MZX ABI v2
    design point).
 
 ## Blocked
 
-- Push to `crossberry-in/Mz-http` and to the fork `mozhi-cb/Mz-http-1`
-  (no write permission for the available credentials; push=False
-  verified 2026-12-11) — see Pending #1/#3. Until the fork publishes
-  per-platform artifacts, `mz install @mozhi-cb/Mz-http-1` on aarch64
-  gets 3.15.1's fail-closed PKG013 with the maintainer fix in the help
-  text; on x86_64 the install + `import mz_http` run end-to-end
-  (re-verified live against the v1.0.0 release on 3.15.1).
+- Push to the fork `mozhi-cb/Mz-http-1` (push=False verified again
+  2026-12-12; upstream push was granted the same day). Until the fork
+  publishes per-platform artifacts, `mz install @mozhi-cb/Mz-http-1`
+  on aarch64 gets 3.15.1's fail-closed PKG013 with the maintainer fix
+  in the help text; on x86_64 the fork install works. The drop-in kit
+  for the fork maintainer ships with this report
+  (`Mz-http-fork-per-platform-kit/`).
 
 ## Tested items summary
 

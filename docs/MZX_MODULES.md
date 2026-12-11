@@ -250,8 +250,22 @@ leave a broken artifact behind.
 
 ## 6. GitHub Actions release
 
-`crossberry-in/mozhi/.github/workflows/mzx-release.yml` is a reusable
-workflow. Package repos call it:
+Two supported shapes; both build a native x86_64 AND arm64 leg and
+publish one artifact per platform.
+
+**Self-contained pipeline (recommended).** GitHub cannot resolve a
+reusable-workflow call into a private repo, and `crossberry-in/mozhi`
+is private — the reusable call fails with a zero-job run. The
+reference implementation lives in `crossberry-in/Mz-http`
+(`.github/workflows/release.yml`, upstream v1.0.2 shipped with it):
+release tools vendored into the package repo (`tools/`), module
+compiled against the vendored `sdk/include/mzx_abi.h`, and each leg
+downloads the checksum-verified prebuilt interpreter for its native
+architecture from the public mozhi-doc releases. No Mozhi checkout,
+no secrets.
+
+**Reusable workflow** (becomes usable for other repos once the
+runtime repo is public, or for repos inside its org with access):
 
 ```yaml
 jobs:
