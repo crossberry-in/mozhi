@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "service": "mozhi-site-activity",
+  "runtime": "GitHub Actions / Python",
+  "repositories": [
+    "crossberry-in/mozhi",
+    "crossberry-in/mozhi-doc"
+  ],
+  "feed_updated_at": null,
+  "partial": false
+}
