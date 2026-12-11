@@ -16,34 +16,6 @@
   node_bundler = "esbuild"
   external_node_modules = ["nxmirror-db"]
 
-# ---- Static JSON health and activity API -----------------------------------
-[[redirects]]
-  from = "/api/health"
-  to = "/api/health.json"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/api/activity"
-  to = "/api/activity.json"
-  status = 200
-  force = true
-
-# ---- Official documentation lives on GitHub Pages --------------------------
-# Keep old in-site documentation URLs working, but send every Docs click to
-# the current official documentation site.
-[[redirects]]
-  from = "/docs"
-  to = "https://crossberry-in.github.io/mozhi-doc/"
-  status = 301
-  force = true
-
-[[redirects]]
-  from = "/docs/*"
-  to = "https://crossberry-in.github.io/mozhi-doc/:splat"
-  status = 301
-  force = true
-
 # ---- mzpm Cloud registry API (server-side only; NxDB stays private) --------
 # Mounted via redirects to the official /.netlify/functions form (the bare
 # "/mzpm-api" function-name target is silently ignored by the platform, and
