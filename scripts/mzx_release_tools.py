@@ -7,8 +7,15 @@ Subcommands:
       build-meta.env file, and enforce tag/version agreement for v* tags.
   detect-language <mozhi.toml>
       Print the [build] language id ("" when unset).
+  platform-artifact <mozhi.toml> <platform-triple>
+      Print the [release.platforms] artifact filename for the triple
+      (empty when the release does not declare one).
   release-manifest <name> <version> <artifact> <sha256> <platform>
-      Print the release-manifest.json document.
+      Print the per-platform release-manifest.json fragment.
+  merge-release-manifest <out.json> <fragment.json> [<fragment.json> ...]
+      Merge per-platform fragments into release-manifest.json and reject
+      duplicate artifact filenames across platforms (they would silently
+      overwrite each other on the GitHub Release).
 
 Exit code 0 = OK; any non-zero aborts the workflow. Never executes
 package code.
@@ -113,6 +120,35 @@ def cmd_detect_language(argv: list[str]) -> int:
     return 0
 
 
+def platform_entries(text: str) -> dict[str, str]:
+    """[release.platforms] entries: flat table keys and
+    [release.platforms.<triple>] subtable `artifact` keys."""
+    out: dict[str, str] = {}
+    body = read_section(text, "release.platforms")
+    for line in body.splitlines():
+        m = re.match(r'^\s*([A-Za-z0-9._+\-]+)\s*=\s*"([^"]+)"', line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    for m in re.finditer(
+            r"(?ms)^\[release\.platforms\.([^\]]+)\]\s*$(.*?)(?=^\[|\Z)",
+            text):
+        triple = m.group(1).strip()
+        art = re.search(r'^artifact\s*=\s*"([^"]+)"', m.group(2), re.M)
+        if art:
+            out[triple] = art.group(1)
+    return out
+
+
+def cmd_platform_artifact(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: platform-artifact <mozhi.toml> <platform-triple>",
+              file=sys.stderr)
+        return 2
+    text = open(argv[0], encoding="utf-8").read()
+    print(platform_entries(text).get(argv[1], ""))
+    return 0
+
+
 def cmd_release_manifest(argv: list[str]) -> int:
     if len(argv) != 5:
         print("usage: release-manifest <name> <version> <artifact> <sha256> "
@@ -132,6 +168,57 @@ def cmd_release_manifest(argv: list[str]) -> int:
     return 0
 
 
+def cmd_merge_release_manifest(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("usage: merge-release-manifest <out.json> <fragment.json> ...",
+              file=sys.stderr)
+        return 2
+    out_path, fragments = argv[0], argv[1:]
+    platforms: dict[str, dict] = {}
+    seen_artifacts: dict[str, str] = {}
+    base: dict = {}
+    for frag_path in fragments:
+        try:
+            frag = json.load(open(frag_path, encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"::error::cannot read fragment {frag_path}: {e}",
+                  file=sys.stderr)
+            return 1
+        plat = frag.get("platform", "")
+        art = frag.get("artifact", "")
+        if not plat or not art:
+            print(f"::error::fragment {frag_path} lacks platform/artifact",
+                  file=sys.stderr)
+            return 1
+        if plat in platforms:
+            print(f"::error::platform '{plat}' declared twice "
+                  f"({frag_path})", file=sys.stderr)
+            return 1
+        if art in seen_artifacts and seen_artifacts[art] != plat:
+            print("::error::artifact filename used by two platforms: "
+                  f"'{art}' is declared for '{seen_artifacts[art]}' and "
+                  f"'{plat}' — give every platform its own file via "
+                  "[release.platforms] in mozhi.toml, or the Release upload "
+                  "would silently overwrite one with the other",
+                  file=sys.stderr)
+            return 1
+        seen_artifacts[art] = plat
+        base = {k: v for k, v in frag.items()
+                if k in ("name", "version", "abi", "format")}
+        platforms[plat] = frag
+    if not platforms:
+        print("::error::no fragments given", file=sys.stderr)
+        return 1
+    doc = dict(base)
+    doc["platforms"] = platforms
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.write("\n")
+    print(f"merged {len(platforms)} platform(s) -> {out_path}: "
+          + ", ".join(sorted(platforms)))
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -141,8 +228,12 @@ def main() -> int:
         return cmd_validate_meta(rest)
     if cmd == "detect-language":
         return cmd_detect_language(rest)
+    if cmd == "platform-artifact":
+        return cmd_platform_artifact(rest)
     if cmd == "release-manifest":
         return cmd_release_manifest(rest)
+    if cmd == "merge-release-manifest":
+        return cmd_merge_release_manifest(rest)
     print(f"unknown subcommand: {cmd}", file=sys.stderr)
     return 2
 

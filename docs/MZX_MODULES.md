@@ -157,9 +157,13 @@ type = "library"
 [release]
 enabled = true              # binary release active
 format = "mzx"              # only "mzx" is supported
-artifact = "mz-http.mzx"    # release asset filename
+artifact = "mz-http.mzx"    # default asset filename (single-artifact releases)
 install = "binary-only"     # "binary-only" | "source" | "both"
 exclude_source = true       # binary installs must not carry sources
+
+[release.platforms]         # per-platform artifacts (3.15.1+) —
+linux-x86_64 = "mz-http-linux-x86_64.mzx"     # 'mz install' picks the
+linux-aarch64 = "mz-http-linux-aarch64.mzx"   # entry for THIS machine
 
 [build]
 language = "c"              # c | cpp | rust | go (single-command build)
@@ -330,12 +334,43 @@ imports share the instance; `mz_module_shutdown` runs at exit).
 
 Containers record the platform triple (`linux-x86_64`, `linux-aarch64`,
 `darwin-arm64`, `windows-x86_64`, ...). Installers and the loader
-reject foreign-platform artifacts with PKG013. Publish one artifact per
-platform (name them `mz-http-linux-x86_64.mzx`, ... and point
-`[release] artifact` at the default one; multi-platform manifests are
-on the roadmap — see MZX_PROGRESS.md). The payload magic is checked
-against the platform (ELF on Linux, Mach-O on macOS) before it is ever
-written to the module cache.
+reject foreign-platform artifacts with PKG013. The payload magic is
+checked against the platform (ELF on Linux, Mach-O on macOS) before it
+is ever written to the module cache.
+
+### Multi-platform releases (3.15.1+)
+
+Publish one artifact per platform and list them in `mozhi.toml`; the
+installer picks the entry for the running machine automatically — an
+aarch64 user gets the aarch64 build, never the x86_64 one:
+
+```toml
+[release.platforms]
+linux-x86_64  = "mz-http-linux-x86_64.mzx"
+linux-aarch64 = "mz-http-linux-aarch64.mzx"
+```
+
+Both the flat table and `[release.platforms.<triple>]` subtables with
+`artifact = "..."` are accepted (max 32 entries; duplicates and invalid
+triples are PKG002). The plain `[release] artifact` stays the fallback
+for single-artifact releases. Rules the installer enforces:
+
+- the entry matching `mzx_platform_id()` wins; without one the default
+  artifact is tried (3.15.0 compatibility);
+- a platforms table with NO entry for this machine and no default
+  artifact aborts BEFORE any download — PKG013 lists exactly what is
+  published and how the maintainer fixes it;
+- a downloaded container is still platform-verified at install time
+  (the container header is the ground truth, never the manifest).
+
+Producing the artifacts: `mz pkg build --format mzx` writes the
+container under the `[release.platforms]` name of the building machine,
+and the reusable `mzx-release.yml` workflow builds BOTH `ubuntu-latest`
+and `ubuntu-24.04-arm` legs natively (per-platform `.sha256` sidecars,
+merged `release-manifest.json`). Two legs that would publish the same
+filename fail the release. For manual cross builds, `MOZHI_MZX_PLATFORM`
+stamps the container's platform metadata — the payload must really
+target that platform, every load-time check fails closed on a lie.
 
 ## 9. Security
 

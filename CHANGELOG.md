@@ -4,6 +4,86 @@ All notable changes to the Mozhi programming language will be documented in this
 
 ---
 
+## [3.15.1] — 2026-12-11 — Native-platform MZX installs + realtime install UI
+
+Fixes the first real-world defect report against 3.15.0 (aarch64 user
+`noxs@ubuntu`): `mz install @user/repo` on a non-x86_64 machine downloaded
+the single published artifact, which failed the container platform check
+with `PKG013: container was built for platform 'linux-x86_64' but this
+machine is 'linux-aarch64'`.
+
+### Fixed
+
+- **Native-platform artifact selection** (`mz install` / `mz i` /
+  `mz pkg install`): releases can now declare per-platform artifacts in
+  `mozhi.toml` and the installer downloads the one built for THIS machine:
+
+  ```toml
+  [release.platforms]
+  linux-x86_64  = "mz-http-linux-x86_64.mzx"
+  linux-aarch64 = "mz-http-linux-aarch64.mzx"
+  ```
+
+  Both a flat table and `[release.platforms.<triple>]` subtables with
+  `artifact = "..."` are accepted (duplicates and invalid triples are
+  PKG002; at most 32 platforms). The plain `[release] artifact` keeps
+  working unchanged for single-artifact (3.15.0-style) releases.
+- **Fail-closed platform errors**: when the release declares platforms but
+  none matches this machine and no default artifact exists, the install
+  aborts BEFORE any download with PKG013 listing exactly what IS
+  published (e.g. `declares: linux-x86_64 (mz-http.mzx)`) plus the
+  maintainer fix. When a foreign-platform container still slips through
+  (stale default artifact), the PKG013 help now names the declared
+  platforms instead of a generic pointer.
+- **mzx-release workflow builds on arm64 too**: the reusable MZX release
+  workflow now runs a matrix on `ubuntu-latest` + `ubuntu-24.04-arm`,
+  each leg producing the `[release.platforms]` artifact for its triple,
+  with per-platform `.sha256` sidecars and a merged
+  `release-manifest.json` (`{"platforms": {...}}`). Two legs that would
+  publish the SAME filename fail the release (silent overwrite hazard)
+  with guidance to add `[release.platforms]`.
+- Workflow platform triple computation matched the runtime
+  (`aarch64` stays `linux-aarch64`; only `amd64` normalizes to
+  `x86_64`) — the old mapping produced `linux-arm64`, a triple the
+  runtime never emits.
+
+### Added
+
+- **Realtime install UI** (`interpreter/src/mz_ttyui.cpp`, new): on a TTY,
+  binary installs now show colored icon steps and a live download bar —
+  `⬇ mz-http-1-linux-aarch64.mzx  [############--------]  55%  9.0/16.5 MB`
+  with `✓` verification steps and a braille spinner when the download
+  size is unknown. Every UI line goes to stderr and EVERY entry point is
+  a no-op unless stderr is a TTY — redirected output, CI logs, scripts
+  and tests see byte-identical output to 3.15.0. `NO_COLOR`, `TERM=dumb`,
+  `MZ_NO_UI=1` and `--json` mode disable it (ASCII icon fallback for
+  non-UTF-8 locales).
+- **`MOZHI_MZX_PLATFORM` cross-build stamp**: `mz pkg build --format mzx`
+  records the local platform by default; the env var overrides the STAMP
+  for cross-built metadata (the payload must really target that platform
+  — every install/import check fails closed on a lie, and `pkg inspect`
+  shows the stamped triple). `pkg build` also writes the artifact under
+  the `[release.platforms]` name of the stamped platform, so one command
+  per CI platform produces exactly the filenames the installer expects.
+
+### Tests
+
+- `tests/mzx_module_test.sh` §19: native-platform selection + import,
+  foreign-only release PKG013 fail-closed with the published-platform
+  list, duplicate/invalid `[release.platforms]` entries, cross-build
+  stamping + inspect (77 checks total, up from 64).
+
+## [3.15.0] — 2026-12-10 — Single-command MZX builds + release pipeline
+
+First full MZX module release pipeline: `mz pkg build --format mzx`
+compiles `[build]` sources (c, cpp, rust, go, or `build_command`) and
+wraps the library into a verified MZXL container; the reusable
+`mzx-release.yml` workflow publishes releases with `.sha256` sidecars
+and a release manifest; `mz install` installs binary-only (manifest +
+`.mzx` + `metadata.json`, no source, no compiler toolchain) and `import`
+binds the module through ABI v1. Documented in
+[docs/MZX_MODULES.md](docs/MZX_MODULES.md).
+
 ## [3.14.1] — 2026-12-09 — Package manager defect repair (Phase A)
 
 Fixes the PKG002 defect class reported against 3.14.0: `mz update <name>`

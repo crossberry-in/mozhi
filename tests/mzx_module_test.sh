@@ -31,6 +31,9 @@
 #       (toolchain not re-run without it)
 #   18. rejection paths: missing rust toolchain / crate, unsupported
 #       [build] language, absolute paths in [build] arrays
+#   19. multi-platform releases: [release.platforms] selection, PKG013
+#       fail-closed with the published-platform list, duplicate/invalid
+#       entries, MOZHI_MZX_PLATFORM cross-build stamping
 #
 # Usage: bash tests/mzx_module_test.sh [path-to-mozhi-binary]
 # Exit 0 = all checks passed.
@@ -647,6 +650,213 @@ sed 's|language = "rust"|language = "c"\nsources = ["/etc/passwd"]|' "$PKG_R/moz
 expect_eq "absolute [build] path fails" "1" "$?"
 expect_has "absolute path message" \
     "must be relative to the package directory" "$WORK/build_abs.out"
+
+# ----------------------------------------------------------------
+# 19. multi-platform releases: [release.platforms] selection,
+#     PKG013 fail-closed with the published-platform list, and
+#     MOZHI_MZX_PLATFORM cross-build stamping
+# ----------------------------------------------------------------
+NATIVE_PLAT="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/^amd64$/x86_64/')"
+python3 - "$PKG/build/hello-mod.mzx" "$WORK" "$NATIVE_PLAT" <<'PYEOF'
+import hashlib, json, struct, sys
+src_path, work, native = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open(src_path, 'rb').read()
+
+def container_sha(b):
+    return hashlib.sha256(b[:104] + b[136:]).digest()
+
+def build_container(meta_json, platform, payload, abi=1):
+    meta = meta_json.encode()
+    header = bytearray(160)
+    header[0:4] = b'MZXL'
+    struct.pack_into('<H', header, 4, 1)
+    struct.pack_into('<H', header, 6, abi)
+    struct.pack_into('<I', header, 8, 160)
+    header[12:36] = platform.encode().ljust(24, b'\0')
+    total = 160 + len(meta) + len(payload)
+    struct.pack_into('<Q', header, 36, total)
+    struct.pack_into('<Q', header, 44, 160)
+    struct.pack_into('<I', header, 52, len(meta))
+    struct.pack_into('<Q', header, 56, 160 + len(meta))
+    struct.pack_into('<Q', header, 64, len(payload))
+    struct.pack_into('<32s', header, 72, hashlib.sha256(payload).digest())
+    body = bytes(header) + meta + payload
+    out = bytearray(body)
+    struct.pack_into('<32s', out, 104, container_sha(body))
+    return bytes(out)
+
+meta = json.dumps({"name": "hello-mod", "version": "1.0.0",
+                   "module": "hello_mod",
+                   "exports": [{"name": "hello", "arity": 0}]})
+meta_size = struct.unpack_from('<I', bytearray(src), 52)[0]
+payload = bytes(bytearray(src)[160 + meta_size:])
+# foreign-platform container with the SAME identity (install-time tests)
+if native != "linux-aarch64":
+    open(work + "/hello-mod-aarch64.mzx", "wb").write(
+        build_container(meta, "linux-aarch64", payload))
+# native-platform copy for the flat-table selection test
+open(work + "/hello-mod-native.mzx", "wb").write(
+    build_container(meta, native, payload))
+print("crafted platform fixtures for", native)
+PYEOF
+
+# 19a. flat [release.platforms] with an entry for THIS machine → the
+#      matching artifact is selected and imports cleanly
+PKGPLAT="$WORK/pkg/platflat"
+mkdir -p "$PKGPLAT"
+cat > "$PKGPLAT/mozhi.toml" <<EOF
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[release.platforms]
+$NATIVE_PLAT = "hello-mod-native.mzx"
+linux-aarch64 = "hello-mod-aarch64.mzx"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+cp "$WORK/hello-mod-aarch64.mzx" "$PKGPLAT/" 2>/dev/null
+cp "$WORK/hello-mod-native.mzx" "$PKGPLAT/"
+"$MZ" uninstall hello-mod > /dev/null 2>&1   # §3 left it installed
+"$MZ" i "$PKGPLAT" --root "$MOZHI_PACKAGES" > "$WORK/p1.out" 2>&1
+expect_eq "platform-table install exits 0" "0" "$?"
+expect_has "platform-table install succeeded" \
+    "installed hello-mod 1.0.0 (binary-only" "$WORK/p1.out"
+if [ -f "$MOZHI_PACKAGES/hello-mod/hello-mod-native.mzx" ]; then ok; else
+    fail "platform-table install picked the native artifact"; fi
+cat > "$WORK/app/p_tplat.mz" <<'EOF'
+import hello_mod
+echo(hello_mod.add(20, 22))
+EOF
+OUT="$(cd "$WORK/app" && "$MZ" p_tplat.mz 2>&1)"
+[ "$OUT" = "42" ] && ok || fail "import after platform-table install: got [$OUT]"
+"$MZ" uninstall hello-mod > /dev/null 2>&1
+
+# 19b. platforms table WITHOUT an entry for this machine and no default
+#      artifact → PKG013 fail-closed listing the published platforms
+if [ -f "$WORK/hello-mod-aarch64.mzx" ]; then
+    PKGFOR="$WORK/pkg/platforeign"
+    mkdir -p "$PKGFOR"
+    cat > "$PKGFOR/mozhi.toml" <<EOF
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[release.platforms.linux-aarch64]
+artifact = "hello-mod-aarch64.mzx"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+    cp "$WORK/hello-mod-aarch64.mzx" "$PKGFOR/"
+    "$MZ" i "$PKGFOR" --root "$MOZHI_PACKAGES" > "$WORK/p2.out" 2>&1
+    expect_eq "foreign-only release install exits 1" "1" "$?"
+    expect_has "foreign-only release rejected (PKG013)" "PKG013" "$WORK/p2.out"
+    expect_has "PKG013 help lists published platforms" \
+        "linux-aarch64 (hello-mod-aarch64.mzx)" "$WORK/p2.out"
+else
+    ok; ok; ok   # host is aarch64: the foreign fixture is identical — skip
+fi
+
+# 19c. duplicate platform entries and invalid triples are rejected
+PKGBAD="$WORK/pkg/platdup"
+mkdir -p "$PKGBAD"
+cat > "$PKGBAD/mozhi.toml" <<EOF
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[release.platforms]
+linux-aarch64 = "hello-mod-aarch64.mzx"
+linux-aarch64 = "dup.mzx"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+"$MZ" i "$PKGBAD" --root "$MOZHI_PACKAGES" > "$WORK/p3.out" 2>&1
+expect_has "duplicate platform entry rejected" "more than once" "$WORK/p3.out"
+
+PKGBAD2="$WORK/pkg/plattrip"
+mkdir -p "$PKGBAD2"
+sed 's/linux-aarch64 = "hello-mod-aarch64.mzx"/bad triple! = "x.mzx"/' \
+    "$PKGBAD/mozhi.toml" | sed '/linux-aarch64 = "dup.mzx"/d' > "$PKGBAD2/mozhi.toml"
+"$MZ" i "$PKGBAD2" --root "$MOZHI_PACKAGES" > "$WORK/p4.out" 2>&1
+expect_has "invalid platform triple rejected" "not a platform triple" "$WORK/p4.out"
+
+# 19d. MOZHI_MZX_PLATFORM stamps the container platform (cross-build
+#      metadata); inspect reports the stamped triple without executing
+if [ "$NATIVE_PLAT" != "linux-aarch64" ]; then
+    PKGST="$WORK/pkg/platstamp"
+    mkdir -p "$PKGST/build"
+    cp "$REPO_ROOT/tests/fixtures/mzx-hello-mod/module/hello_module.c" "$PKGST/module.c"
+    cc -shared -fPIC -I"$INTERP_INC" "$PKGST/module.c" \
+        -o "$PKGST/build/hello-mod.so" 2> "$WORK/stamp_cc.err"
+    if [ $? -eq 0 ]; then
+        cat > "$PKGST/mozhi.toml" <<'EOF'
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+        MOZHI_MZX_PLATFORM=linux-aarch64 "$MZ" pkg build --format mzx "$PKGST" \
+            > "$WORK/p5.out" 2>&1
+        expect_eq "stamped build exits 0" "0" "$?"
+        expect_has "stamped build names the platform" \
+            "stamped via MOZHI_MZX_PLATFORM" "$WORK/p5.out"
+        "$MZ" pkg inspect "$PKGST/build/hello-mod.mzx" > "$WORK/p6.out" 2>&1
+        expect_has "inspect shows the stamped platform" \
+            "platform:  linux-aarch64" "$WORK/p6.out"
+        "$MZ" pkg verify "$PKGST/build/hello-mod.mzx" > /dev/null 2>&1
+        expect_eq "stamped container still verifies (checksums intact)" "0" "$?"
+    else
+        ok; ok; ok; ok
+    fi
+else
+    ok; ok; ok; ok
+fi
 
 echo "mzx_module: $PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

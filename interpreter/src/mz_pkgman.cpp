@@ -16,6 +16,7 @@
 
 #include "mz_diag.h"
 #include "mz_errors.h"
+#include "mz_ttyui.h"
 #include "mz_version.h"
 #include "mzx_module.h"
 #include "lexer.h"
@@ -55,6 +56,7 @@ void mz_pkgman_set_output_mode(int json_mode, int color_mode, int verbose) {
     s_json_mode = json_mode;
     s_color_mode = color_mode;
     s_verbose = verbose;
+    mz_ttyui_set_json(json_mode); /* JSON output: never draw the TTY UI */
 }
 
 /* ------------------------------------------------------------------ */
@@ -130,6 +132,36 @@ static bool valid_mzx_export_name(const string& n) {
     for (char c : n) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
+/* Release artifact filename: relative, [A-Za-z0-9._-], .mzx suffix.
+ * (Shared by the manifest parser and the download path — kept here so
+ * parse_manifest_text can validate [release.platforms] entries.) */
+static bool valid_artifact_name(const string& a) {
+    if (a.size() < 6 || a.size() > 128) return false;
+    if (a.compare(a.size() - 4, 4, ".mzx") != 0) return false;
+    if (a.find('/') != string::npos || a.find('\\') != string::npos ||
+        a.find("..") != string::npos) return false;
+    for (char c : a) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Platform triple ([release.platforms] keys): printable ASCII, 3..23
+ * chars, no whitespace or path separators — same charset the MZXL
+ * container header platform field accepts (mzx_container_encode). */
+static bool valid_platform_triple(const string& t) {
+    if (t.size() < 3 || t.size() > 23) return false;
+    for (unsigned char c : t) {
+        if (c < 0x21 || c > 0x7e) return false;   /* printable, no space */
+        if (c == '/' || c == '\\' || c == '"' || c == '\'' ||
+            c == '`' || c == '$' || c == '<' || c == '>') return false;
     }
     return true;
 }
@@ -230,6 +262,11 @@ struct Manifest {
     string release_artifact;    /* e.g. "mz-http.mzx" */
     string release_install;     /* "binary-only" | "source" | "both" */
     bool exclude_source = false;
+    /* per-platform artifacts ([release.platforms]): platform triple ->
+     * artifact filename. `mz install` picks the entry matching
+     * mzx_platform_id() automatically; the plain [release] artifact
+     * stays the fallback for single-artifact releases. */
+    vector<std::pair<string, string>> release_platforms;
     string build_language;      /* "c", "cpp", "rust", "go", ... */
     string build_workflow;      /* e.g. ".github/workflows/release.yml" */
     /* single-command build (`mz pkg build --format mzx` compiles before
@@ -366,6 +403,15 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             else if (key == "install") m.release_install = value;
             else if (key == "exclude_source") m.exclude_source = (value == "true" || value == "1");
             /* unknown release keys are ignored (forward compatibility) */
+        } else if (section == "release.platforms") {
+            /* flat form: <platform-triple> = "<artifact>.mzx" */
+            m.release_platforms.push_back({key, value});
+        } else if (section.rfind("release.platforms.", 0) == 0) {
+            /* subtable form: [release.platforms.<triple>] artifact = "..." */
+            if (key == "artifact") {
+                m.release_platforms.push_back({section.substr(18), value});
+            }
+            /* other keys inside a platform subtable are ignored */
         } else if (section == "build") {
             if (key == "language") m.build_language = value;
             else if (key == "workflow") m.build_workflow = value;
@@ -530,6 +576,38 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
                 m.error = "manifest [mzx.exports] arity for '" + ex.first +
                           "' out of range (-1 = variadic, 0..64)";
                 return m;
+            }
+        }
+    }
+
+    /* [release.platforms] validation: each platform triple must look like
+     * a container platform id (printable ASCII, max 23 chars — the MZXL
+     * header field width) and each artifact a bare '<name>.mzx'. */
+    if (!m.release_platforms.empty()) {
+        if (m.release_platforms.size() > 32) {
+            m.error = "manifest [release.platforms] allows at most 32 "
+                      "platform entries";
+            return m;
+        }
+        for (auto& p : m.release_platforms) {
+            if (!valid_platform_triple(p.first)) {
+                m.error = "manifest [release.platforms] key '" + p.first +
+                          "' is not a platform triple (expected ids like "
+                          "linux-x86_64, linux-aarch64, darwin-arm64)";
+                return m;
+            }
+            if (!valid_artifact_name(p.second)) {
+                m.error = "manifest [release.platforms] artifact for '" +
+                          p.first + "' must be a bare '<name>.mzx' filename";
+                return m;
+            }
+            for (auto& prev : m.release_platforms) {
+                if (&prev == &p) break;
+                if (prev.first == p.first) {
+                    m.error = "manifest [release.platforms] declares '" +
+                              p.first + "' more than once";
+                    return m;
+                }
             }
         }
     }
@@ -1253,40 +1331,140 @@ static bool extract_archive(const string& archive, string* err, string* tree_out
 
 static const unsigned long long MZX_ARTIFACT_CAP = 64ull * 1024 * 1024;
 
-/* curl a URL to a file (execvp, no shell). Returns false with err set.
- * When MOZHI_GITHUB_TOKEN or GITHUB_TOKEN is set, an Authorization
- * header is passed through a 0600 header FILE (curl --header @file) so
- * the token never appears in argv, logs or child process listings. */
-static bool curl_to_file(const string& url, const string& dest, string* err) {
-    vector<string> args;
-    args.push_back("curl");
-    args.push_back("-fsSL");
-    args.push_back("--max-time");
-    args.push_back("120");
-    args.push_back("--max-filesize");
-    args.push_back(std::to_string(MZX_ARTIFACT_CAP));
-    string hdr_path;
+/* Build the curl argv (execvp, no shell). When MOZHI_GITHUB_TOKEN or
+ * GITHUB_TOKEN is set, an Authorization header is passed through a
+ * 0600 header FILE (curl --header @file) so the token never appears in
+ * argv, logs or child process listings. */
+static void build_curl_args(vector<string>* args, const string& url,
+                            const string& dest, bool head_request,
+                            string* hdr_path, int max_time) {
+    args->push_back("curl");
+    args->push_back(head_request ? "-fsIL" : "-fsSL");
+    args->push_back("--max-time");
+    args->push_back(std::to_string(max_time));
+    if (!head_request) {
+        args->push_back("--max-filesize");
+        args->push_back(std::to_string(MZX_ARTIFACT_CAP));
+    }
     const char* token = getenv("MOZHI_GITHUB_TOKEN");
     if (!token || !token[0]) token = getenv("GITHUB_TOKEN");
     if (token && token[0]) {
-        hdr_path = mozhi_home() + "/cache/.auth-" +
-                   std::to_string((long)getpid());
-        FILE* hf = fopen(hdr_path.c_str(), "w");
+        *hdr_path = mozhi_home() + "/cache/.auth-" +
+                    std::to_string((long)getpid());
+        FILE* hf = fopen(hdr_path->c_str(), "w");
         if (hf) {
-            chmod(hdr_path.c_str(), 0600);
+            chmod(hdr_path->c_str(), 0600);
             fprintf(hf, "Authorization: Bearer %s\n", token);
             fclose(hf);
-            args.push_back("--header");
-            args.push_back("@" + hdr_path);
+            args->push_back("--header");
+            args->push_back("@" + *hdr_path);
         }
     }
-    args.push_back(url);
-    args.push_back("-o");
-    args.push_back(dest);
-    string out = run_capture(args);
-    (void)out;
+    args->push_back(url);
+    if (!head_request) {
+        args->push_back("-o");
+        args->push_back(dest);
+    }
+}
+
+/* Best-effort Content-Length of the final redirect hop (0 = unknown). */
+static unsigned long long probe_content_length(const string& url) {
+    vector<string> args;
+    string hdr_path;
+    build_curl_args(&args, url, "", true, &hdr_path, 20);
+    string head = run_capture(args);
     if (!hdr_path.empty()) unlink(hdr_path.c_str());
-    if (!file_exists(dest)) {
+    unsigned long long total = 0;
+    size_t pos = 0;
+    while (true) {
+        size_t hit = head.find("content-length", pos);
+        if (hit == string::npos) break;
+        size_t colon = head.find(':', hit);
+        if (colon != string::npos) {
+            string v = trim(head.substr(colon + 1, 32));
+            unsigned long long n = 0;
+            try { n = std::stoull(v); } catch (...) { n = 0; }
+            if (n > 0) total = n;
+        }
+        pos = hit + 14;
+    }
+    return total;
+}
+
+/* curl a URL to a file (execvp, no shell). Returns false with err set.
+ * When ui_label is non-NULL and the interactive UI is allowed (see
+ * mz_ttyui.h), the download renders a live "[####      ] 42%" progress
+ * bar on stderr instead of running silently. */
+static bool curl_to_file(const string& url, const string& dest, string* err,
+                         const char* ui_label = NULL) {
+    vector<string> args;
+    string hdr_path;
+    build_curl_args(&args, url, dest, false, &hdr_path, 120);
+
+    if (!ui_label || !ui_label[0] || !mz_ttyui_enabled()) {
+        string out = run_capture(args);
+        (void)out;
+        if (!hdr_path.empty()) unlink(hdr_path.c_str());
+        if (!file_exists(dest)) {
+            *err = "download failed or empty: " + url +
+                   " (network error, missing release asset, or offline)";
+            return false;
+        }
+        return true;
+    }
+
+    /* interactive: run curl as a child and poll the destination size,
+     * rendering the progress bar at ~10 fps. curl's own output goes to
+     * /dev/null; our bar is the only thing on the line. */
+    mz_ttyui_progress_begin(ui_label);
+    unsigned long long total = probe_content_length(url);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) {
+        /* fork failed: fall back to the quiet path */
+        string out = run_capture(args);
+        (void)out;
+        mz_ttyui_progress_end(file_exists(dest) ? 1 : 0, ui_label);
+        if (!hdr_path.empty()) unlink(hdr_path.c_str());
+        if (!file_exists(dest)) {
+            *err = "download failed or empty: " + url +
+                   " (network error, missing release asset, or offline)";
+            return false;
+        }
+        return true;
+    }
+    if (pid == 0) {
+        vector<char*> argv;
+        for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(NULL);
+        devnull_stderr_child();
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    int status = 0;
+    bool done = false;
+    unsigned long long shown = 0;
+    while (!done) {
+        if (waitpid(pid, &status, WNOHANG) == pid) done = true;
+        struct stat st;
+        unsigned long long cur = shown;
+        if (stat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+            (unsigned long long)st.st_size > shown) {
+            cur = (unsigned long long)st.st_size;
+        }
+        if (cur > shown || done) {
+            mz_ttyui_progress_update(ui_label, cur, total);
+            shown = cur;
+        }
+        if (!done) usleep(100 * 1000);
+    }
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    mz_ttyui_progress_end(rc == 0 ? 1 : 0, ui_label);
+    if (!hdr_path.empty()) unlink(hdr_path.c_str());
+    struct stat st;
+    if (rc != 0 || stat(dest.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size == 0) {
+        unlink(dest.c_str());
         *err = "download failed or empty: " + url +
                " (network error, missing release asset, or offline)";
         return false;
@@ -1342,7 +1520,9 @@ static bool fetch_remote_manifest(const string& slug, const string& ref,
                  std::to_string((long)getpid()) + ".toml";
     mkdirs(mozhi_home() + "/cache");
     unlink(tmp.c_str());
-    if (!curl_to_file(url, tmp, err)) return false;
+    string label = "fetching mozhi.toml (" + slug +
+                   (ref.empty() ? "" : "@" + ref) + ")";
+    if (!curl_to_file(url, tmp, err, label.c_str())) return false;
     string text = read_file(tmp);
     unlink(tmp.c_str());
     if (text.empty() || text.find("[package]") == string::npos) {
@@ -1362,19 +1542,37 @@ static string sidecar_checksum(const string& content) {
     return v;
 }
 
-/* Validate an artifact filename: relative, [A-Za-z0-9._-], .mzx suffix. */
-static bool valid_artifact_name(const string& a) {
-    if (a.size() < 6 || a.size() > 128) return false;
-    if (a.compare(a.size() - 4, 4, ".mzx") != 0) return false;
-    if (a.find('/') != string::npos || a.find('\\') != string::npos ||
-        a.find("..") != string::npos) return false;
-    for (char c : a) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
-            return false;
-        }
+/* Pick the release artifact for THIS machine: the [release.platforms]
+ * entry matching mzx_platform_id() wins, then the default [release]
+ * artifact / [mzx] entry (single-artifact releases, backward compatible
+ * with 3.15.0). Returns "" when nothing applies. */
+static string pick_release_artifact(const Manifest& m) {
+    const char* self = mzx_platform_id();
+    for (auto& p : m.release_platforms) {
+        if (p.first == self) return p.second;
     }
-    return true;
+    return m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+}
+
+/* true when [release.platforms] has an entry for this machine. */
+static bool platforms_has_native(const Manifest& m) {
+    const char* self = mzx_platform_id();
+    for (auto& p : m.release_platforms) {
+        if (p.first == self) return true;
+    }
+    return false;
+}
+
+/* "linux-x86_64 (artifact.mzx), linux-aarch64 (...)" — for error help
+ * text that shows the maintainer which platforms ARE published. */
+static string declared_platform_list(const Manifest& m) {
+    string out;
+    for (size_t i = 0; i < m.release_platforms.size(); i++) {
+        if (i) out += ", ";
+        out += m.release_platforms[i].first +
+               " (" + m.release_platforms[i].second + ")";
+    }
+    return out;
 }
 
 /* Resolve the release tag for a binary install: explicit tag, or the
@@ -1390,7 +1588,7 @@ static bool resolve_release_tag(const string& slug, const string& ref,
                  std::to_string((long)getpid()) + ".json";
     mkdirs(mozhi_home() + "/cache");
     unlink(tmp.c_str());
-    if (!curl_to_file(api, tmp, err)) {
+    if (!curl_to_file(api, tmp, err, "resolving latest release tag")) {
         *err = "cannot resolve the latest release for " + slug +
                " (" + *err + ") — pin a version: mz install github:" + slug +
                "@v1.0.0";
@@ -1437,7 +1635,7 @@ static bool download_release_artifact(const string& slug, const string& tag,
 
     string url = "https://github.com/" + slug + "/releases/download/" + tag +
                  "/" + artifact;
-    if (!curl_to_file(url, art, err)) {
+    if (!curl_to_file(url, art, err, artifact.c_str())) {
         *err = "release artifact '" + artifact + "' not available for tag " +
                tag + " (" + *err + ")";
         return false;
@@ -1450,7 +1648,8 @@ static bool download_release_artifact(const string& slug, const string& tag,
         unlink(art.c_str());
         return false;
     }
-    if (!curl_to_file(url + ".sha256", sum, err)) {
+    if (!curl_to_file(url + ".sha256", sum, err,
+                      (artifact + ".sha256").c_str())) {
         *err = "checksum sidecar '" + artifact + ".sha256' not published for " +
                tag + " — refusing to install an unverified binary";
         unlink(art.c_str());
@@ -1525,13 +1724,24 @@ static int install_binary_from_manifest(const PkgSource& src,
     if (strcmp(c.platform, mzx_platform_id()) != 0) {
         ident_err = string("container was built for platform '") + c.platform +
                     "' but this machine is '" + mzx_platform_id() + "' (PKG013)";
+        string help;
+        if (m.release_platforms.empty()) {
+            help = "install a release built for your platform — maintainers "
+                   "publish per-platform artifacts and list them in the "
+                   "[release.platforms] section of mozhi.toml (3.15.1+)";
+        } else {
+            help = "this release declares: " + declared_platform_list(m) +
+                   " — none matches this machine. Maintainers add a '" +
+                   string(mzx_platform_id()) + "' entry to [release.platforms] "
+                   "and publish the matching .mzx (+ .sha256) on the release";
+        }
         mzx_container_free(&c);
-        pkg_diag("PKG013", ident_err,
-                 "install a release built for your platform (the release "
-                 "manifest lists platform artifacts)");
+        pkg_diag("PKG013", ident_err, help.c_str());
         *err = ident_err;
         return -1;
     }
+    mz_ttyui_step("ok", "container verified (%s, ABI %u, identity %s %s)",
+                  c.platform, c.abi_version, c.name, c.version);
     mzx_container_free(&c);
 
     /* already installed? */
@@ -1667,6 +1877,8 @@ static int install_binary_from_manifest(const PkgSource& src,
     ctx->installed_count++;
     ctx->installed_names.push_back(m.name);
     if (out_installed) (*out_installed)++;
+    mz_ttyui_step("pkg", "installed %s %s — binary-only MZX module (%s)",
+                  m.name.c_str(), m.version.c_str(), mzx_platform_id());
     printf("installed %s %s (binary-only, MZX library module, %s)\n",
            m.name.c_str(), m.version.c_str(), artifact_name.c_str());
     return 1;
@@ -1692,11 +1904,29 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
         if (!m.ok) return 0; /* invalid manifest — source path reports PKG002 */
         if (!m.release_enabled || m.release_format != "mzx") return 0;
         if (m.release_install == "source") return 0;
-        /* local binary-only: the artifact must already be in the tree */
-        string a = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
-        if (a.empty()) a = m.name + ".mzx";
+        /* local binary-only: the artifact for THIS platform must already
+         * be in the tree ([release.platforms] entry wins, then the default) */
+        string a = pick_release_artifact(m);
+        if (!a.empty() && !m.release_platforms.empty() &&
+            !platforms_has_native(m)) {
+            mz_ttyui_note("no [release.platforms] entry for %s — trying the "
+                          "default artifact '%s'", mzx_platform_id(), a.c_str());
+        }
+        if (a.empty()) {
+            a = m.name + ".mzx";
+            if (!m.release_platforms.empty()) {
+                *err = "release lists no artifact for platform '" +
+                       string(mzx_platform_id()) + "' — [release.platforms] "
+                       "declares: " + declared_platform_list(m) + " (PKG013)";
+                pkg_diag("PKG013", *err,
+                         ("maintainers: publish a '" + string(mzx_platform_id()) +
+                          "' .mzx (+ .sha256) on the release and add it to "
+                          "[release.platforms] in mozhi.toml").c_str());
+                return -1;
+            }
+        }
         if (!valid_artifact_name(a)) {
-            *err = "manifest [release] artifact '" + a + "' is not a valid "
+            *err = "manifest release artifact '" + a + "' is not a valid "
                    "artifact filename";
             pkg_diag("PKG002", *err, NULL);
             return -1;
@@ -1729,6 +1959,11 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
         /* checksum of a local artifact is computed (informational) */
         string local_sha;
         file_sha256_hex(cand, &local_sha);
+        mz_ttyui_step("ok", "checksum computed (sha256 %.16s...)",
+                      local_sha.c_str());
+        mz_ttyui_step("info", "installing from local tree (%s)",
+                      m.release_platforms.empty() || platforms_has_native(m)
+                          ? mzx_platform_id() : "default artifact");
         int rc = install_binary_from_manifest(src, m, cand, a, local_sha,
                                               src.ref, m.description, ctx, err);
         if (rc == 1 && out_installed) (*out_installed)++;
@@ -1751,10 +1986,42 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
     if (!m.release_enabled || m.release_format != "mzx") return 0;
     if (m.release_install == "source") return 0;
 
-    string a = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+    string platform_note;
+    if (m.release_platforms.empty()) {
+        platform_note = "single artifact";
+    } else if (platforms_has_native(m)) {
+        platform_note = string("platform ") + mzx_platform_id();
+    } else {
+        platform_note = declared_platform_list(m);
+    }
+    mz_ttyui_step("pkg", "%s %s — MZX binary release (%s)", m.name.c_str(),
+                  m.version.c_str(), platform_note.c_str());
+
+    /* native-platform artifact selection: the [release.platforms] entry
+     * matching this machine wins; the plain [release] artifact is the
+     * fallback for single-artifact (3.15.0-style) releases. */
+    string a = pick_release_artifact(m);
     if (a.empty()) a = m.name + ".mzx";
+    if (!platforms_has_native(m) && !m.release_platforms.empty()) {
+        if (a == m.name + ".mzx") {
+            /* no entry for this machine and no default artifact either:
+             * downloading anything would fail the platform check — fail
+             * closed now with the list of published platforms (PKG013) */
+            *err = "release lists no artifact for platform '" +
+                   string(mzx_platform_id()) + "' — [release.platforms] "
+                   "declares: " + declared_platform_list(m) + " (PKG013)";
+            if (m.release_install == "both") return 0;
+            pkg_diag("PKG013", *err,
+                     ("maintainers: publish a '" + string(mzx_platform_id()) +
+                      "' .mzx (+ .sha256) on the release and add it to "
+                      "[release.platforms] in mozhi.toml").c_str());
+            return -1;
+        }
+        mz_ttyui_note("no [release.platforms] entry for %s — trying the "
+                      "default artifact '%s'", mzx_platform_id(), a.c_str());
+    }
     if (!valid_artifact_name(a)) {
-        *err = "manifest [release] artifact '" + a + "' is not a valid "
+        *err = "manifest release artifact '" + a + "' is not a valid "
                "artifact filename";
         pkg_diag("PKG002", *err, NULL);
         return -1;
@@ -1775,6 +2042,8 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
         pkg_diag("PKG012", *err, NULL);
         return -1;
     }
+    mz_ttyui_step("ok", "checksum verified (sha256 %.16s...) via %s.sha256",
+                  sha_hex.c_str(), a.c_str());
     int rc = install_binary_from_manifest(src, m, artifact, a, sha_hex, tag,
                                           m.description, ctx, err);
     unlink(artifact.c_str());
@@ -1994,6 +2263,12 @@ int cmd_install(int argc, char** argv) {
                    "install = \"binary-only\" installs only the verified MZX\n"
                    "library container (.mzx) from the GitHub Release — no source\n"
                    "code, no compiler toolchain needed on this machine.\n\n"
+                   "Multi-platform: list per-platform artifacts in\n"
+                   "[release.platforms] (mozhi.toml) and 'mz install' picks\n"
+                   "the one built for this machine automatically:\n\n"
+                   "  [release.platforms]\n"
+                   "  linux-x86_64 = \"mz-http-linux-x86_64.mzx\"\n"
+                   "  linux-aarch64 = \"mz-http-linux-aarch64.mzx\"\n\n"
                    "Every install auto-writes a pkg.json registry (package, version,\n"
                    "source, commit) that 'mz pkg info' and 'mz pkg list' read.\n");
             return 0;
@@ -2948,7 +3223,20 @@ static int pkg_build_mzx(const string& dir, const Manifest& m,
 
     char ebuf[512] = {0};
     size_t out_len = 0;
-    unsigned char* enc = mzx_container_encode(meta.c_str(), mzx_platform_id(),
+    /* Container platform stamp: the local platform triple by default.
+     * MOZHI_MZX_PLATFORM overrides the STAMP for cross-build metadata
+     * (e.g. a maintainer packaging on a linux-x86_64 CI host for a
+     * linux-aarch64 target); the payload must really be built for that
+     * target — pkg verify and every install/import check the platform
+     * and fail closed on a lie. */
+    const char* stamp_platform = mzx_platform_id();
+    bool stamped_override = false;
+    const char* plat_override = getenv("MOZHI_MZX_PLATFORM");
+    if (plat_override && plat_override[0]) {
+        stamp_platform = plat_override;
+        stamped_override = true;
+    }
+    unsigned char* enc = mzx_container_encode(meta.c_str(), stamp_platform,
                                               (const unsigned char*)payload.data(),
                                               payload.size(), &out_len,
                                               ebuf, sizeof(ebuf));
@@ -2956,7 +3244,16 @@ static int pkg_build_mzx(const string& dir, const Manifest& m,
         pkg_diag("PKG012", string("MZX container encoding failed: ") + ebuf, NULL);
         return 1;
     }
-    string artifact = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+    /* artifact name: [release.platforms] entry for the stamped platform
+     * wins (so a plain `mz pkg build --format mzx` on each CI platform
+     * produces exactly the filenames the install-time selector expects),
+     * then the default [release] artifact / [mzx] entry. */
+    string artifact;
+    for (auto& p : m.release_platforms) {
+        if (p.first == stamp_platform) { artifact = p.second; break; }
+    }
+    if (artifact.empty())
+        artifact = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
     if (artifact.empty()) artifact = m.name + ".mzx";
     if (artifact.compare(0, 4, "/") == 0 || artifact.find("..") != string::npos ||
         artifact.find('/') != string::npos ||
@@ -2991,11 +3288,17 @@ static int pkg_build_mzx(const string& dir, const Manifest& m,
                                        : "build_command");
     printf("pkg build: %s %s — MZX library container written\n", m.name.c_str(),
            m.version.c_str());
-    printf("module: %s (ABI 1, platform %s, %d declared export(s))\n",
-           m.mzx_module.c_str(), mzx_platform_id(), declared);
+    printf("module: %s (ABI 1, platform %s%s, %d declared export(s))\n",
+           m.mzx_module.c_str(), stamp_platform,
+           stamped_override ? " — stamped via MOZHI_MZX_PLATFORM" : "",
+           declared);
     printf("container: %s (%zu bytes)\n", out_path.c_str(), out_len);
     printf("next: mz pkg verify %s   |   attach to a GitHub Release with a "
            ".sha256 sidecar\n", artifact.c_str());
+    if (stamped_override) {
+        printf("note: the payload was compiled for this host — make sure the "
+               "binary really targets %s before publishing\n", stamp_platform);
+    }
     return 0;
 }
 

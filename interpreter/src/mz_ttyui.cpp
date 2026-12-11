@@ -1,0 +1,289 @@
+/*
+ * mz_ttyui.cpp — interactive terminal UI for package operations.
+ *
+ * Design rules (see mz_ttyui.h):
+ *  - No-ops on every non-TTY / restricted environment; behavior of
+ *    scripted runs is byte-identical to the pre-UI CLI.
+ *  - ASCII fallback icons when the locale is not UTF-8.
+ *  - Line edits use \r + ESC[2K only — no terminal mode changes.
+ *  - Progress redraws are throttled (~10 fps) so slow pipes stay smooth.
+ */
+#include "mz_ttyui.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <string>
+
+using std::string;
+
+namespace {
+
+int  g_json = 0;
+int  g_cache = -1;              /* -1 = not computed yet */
+bool g_utf8 = true;
+
+const char* const C_RESET  = "\033[0m";
+const char* const C_BOLD   = "\033[1m";
+const char* const C_DIM    = "\033[2m";
+const char* const C_GREEN  = "\033[32m";
+const char* const C_RED    = "\033[31m";
+const char* const C_YELLOW = "\033[33m";
+const char* const C_BLUE   = "\033[34m";
+const char* const C_MAGENTA= "\033[35m";
+const char* const C_CYAN   = "\033[36m";
+
+/* icon per kind: [0]=utf8 [1]=ascii fallback */
+struct Icon { const char* u8; const char* ascii; const char* color; };
+const Icon ICONS[] = {
+    { "✓",  "[ok]",  C_GREEN },      /* ok   */
+    { "✗",  "[X]",   C_RED },        /* err  */
+    { "!",  "!",     C_YELLOW },     /* warn */
+    { "➜",  "->",    C_CYAN },       /* info */
+    { "⬇",  "v",     C_BLUE },       /* down */
+    { "⚙",  "*",     C_MAGENTA },    /* work */
+    { "▣",  "#",     C_MAGENTA },    /* pkg  */
+};
+
+/* spinner frames (braille dots, with |/- fallback) */
+const char* SPIN_UTF8[]  = {"⠋","⠙","⠹","⠸","⠼","⠴","⠦","⠧","⠇","⠏"};
+const char* SPIN_ASCII[] = {"|","/","-","\\"};
+
+const Icon* icon_for(const char* kind) {
+    static const struct { const char* k; int idx; } MAP[] = {
+        {"ok",0},{"err",1},{"warn",2},{"info",3},{"down",4},{"work",5},{"pkg",6},
+    };
+    for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++)
+        if (strcmp(kind, MAP[i].k) == 0) return &ICONS[MAP[i].idx];
+    return &ICONS[3]; /* info */
+}
+
+bool env_truthy(const char* name) {
+    const char* v = getenv(name);
+    return v && v[0] && strcmp(v, "0") != 0;
+}
+
+void compute_cache() {
+    if (!isatty(2)) { g_cache = 0; return; }
+    if (g_json) { g_cache = 0; return; }
+    if (getenv("NO_COLOR") && getenv("NO_COLOR")[0]) { g_cache = 0; return; }
+    const char* term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0) { g_cache = 0; return; }
+    if (env_truthy("MZ_NO_UI")) { g_cache = 0; return; }
+    g_cache = 1;
+    /* UTF-8 icon support: check the locale env chain */
+    g_utf8 = false;
+    const char* vars[] = {"LC_ALL", "LC_CTYPE", "LANG"};
+    for (size_t i = 0; i < 3; i++) {
+        const char* v = getenv(vars[i]);
+        if (!v || !v[0]) continue;
+        /* C/POSIX/latin locales fall back to ASCII icons */
+        if (strstr(v, "UTF-8") || strstr(v, "utf8") || strstr(v, "UTF8") ||
+            strstr(v, "utf-8")) {
+            g_utf8 = true;
+            break;
+        }
+        if (strstr(v, "C.") == v || strcmp(v, "C") == 0 ||
+            strcmp(v, "POSIX") == 0) continue;
+        /* anything else (e.g. en_US, en_US.ISO-8859-1) is ambiguous:
+         * modern terminals are UTF-8, but ASCII never renders wrong */
+    }
+    if (!g_utf8) {
+        /* default to UTF-8 icons on Linux/macOS terminals unless the
+         * locale explicitly says C/POSIX (the common install target) */
+        g_utf8 = true;
+        for (size_t i = 0; i < 3; i++) {
+            const char* v = getenv(vars[i]);
+            if (v && (strcmp(v, "C") == 0 || strcmp(v, "POSIX") == 0)) {
+                g_utf8 = false;
+                break;
+            }
+        }
+    }
+}
+
+bool allowed() {
+    if (g_cache < 0) compute_cache();
+    return g_cache == 1;
+}
+
+const char* icon_glyph(const Icon* ic) {
+    return g_utf8 ? ic->u8 : ic->ascii;
+}
+
+/* truncate a UTF-8 string to at most max_chars glyphs (counting
+ * continuation bytes as part of one glyph) */
+string clip_label(const char* s, size_t max_chars) {
+    string in(s ? s : "");
+    size_t glyphs = 0, bytes = 0;
+    while (bytes < in.size()) {
+        unsigned char c = (unsigned char)in[bytes];
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (glyphs == max_chars) return in.substr(0, bytes) + "…";
+        bytes += len;
+        if (bytes > in.size()) break;
+        glyphs++;
+    }
+    return in;
+}
+
+void human_bytes(unsigned long long b, char* out, size_t outlen) {
+    if (b >= 1024ull * 1024 * 1024)
+        snprintf(out, outlen, "%.1f GB", (double)b / (1024.0 * 1024 * 1024));
+    else if (b >= 1024ull * 1024)
+        snprintf(out, outlen, "%.1f MB", (double)b / (1024.0 * 1024));
+    else if (b >= 1024ull)
+        snprintf(out, outlen, "%.1f KB", (double)b / 1024.0);
+    else
+        snprintf(out, outlen, "%llu B", b);
+}
+
+/* monotonic clock in milliseconds (for throttling) */
+long long now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+long long g_last_frame_ms = 0;
+unsigned g_spin_idx = 0;
+string g_task_label;    /* remembered for mz_ttyui_task_end */
+
+void clear_line() { fputs("\r\033[2K", stderr); }
+
+} /* namespace */
+
+extern "C" {
+
+void mz_ttyui_set_json(int on) {
+    g_json = on ? 1 : 0;
+    g_cache = -1;
+}
+
+int mz_ttyui_enabled(void) {
+    return allowed() ? 1 : 0;
+}
+
+void mz_ttyui_step(const char* kind, const char* fmt, ...) {
+    if (!allowed()) return;
+    const Icon* ic = icon_for(kind);
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    clear_line();
+    fprintf(stderr, "  %s%s%s %s\n", ic->color, icon_glyph(ic), C_RESET, msg);
+    fflush(stderr);
+}
+
+void mz_ttyui_note(const char* fmt, ...) {
+    if (!allowed()) return;
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "      %s%s%s\n", C_DIM, msg, C_RESET);
+    fflush(stderr);
+}
+
+void mz_ttyui_task_begin(const char* fmt, ...) {
+    if (!allowed()) return;
+    char msg[480];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    g_task_label = msg;
+    const Icon* ic = icon_for("work");
+    fprintf(stderr, "  %s%s%s %s%s%s ...", ic->color, icon_glyph(ic), C_RESET,
+            C_BOLD, msg, C_RESET);
+    fflush(stderr);
+}
+
+void mz_ttyui_task_end(int ok) {
+    if (!allowed()) return;
+    /* resolve the pending task on its own line (the label was printed
+     * live while the task ran) */
+    clear_line();
+    const Icon* ic = icon_for(ok ? "ok" : "err");
+    fprintf(stderr, "  %s%s%s %s%s%s\n", ic->color, icon_glyph(ic), C_RESET,
+            ok ? "" : C_RED, g_task_label.c_str(), ok ? "" : C_RESET);
+    g_task_label.clear();
+    fflush(stderr);
+}
+
+void mz_ttyui_progress_begin(const char* label) {
+    if (!allowed()) return;
+    g_last_frame_ms = 0;
+    g_spin_idx = 0;
+    clear_line();
+    fprintf(stderr, "  %s⬇%s %s%s%s",
+            C_BLUE, C_RESET, C_BOLD, clip_label(label, 40).c_str(), C_RESET);
+    fflush(stderr);
+}
+
+void mz_ttyui_progress_update(const char* label,
+                              unsigned long long cur, unsigned long long total) {
+    if (!allowed()) return;
+    long long t = now_ms();
+    if (g_last_frame_ms && t - g_last_frame_ms < 90) return;
+    g_last_frame_ms = t;
+    g_spin_idx = (g_spin_idx + 1) % 10;
+
+    char size_buf[64] = "";
+    if (total > 0) {
+        const int BAR = 22;
+        double frac = (double)cur / (double)total;
+        if (frac > 1.0) frac = 1.0;
+        int filled = (int)(frac * BAR + 0.5);
+        char bar[40];
+        int w = 0;
+        for (int i = 0; i < BAR; i++)
+            bar[w++] = (i < filled) ? '#' : '.';
+        bar[w] = 0;
+        char cur_h[24], tot_h[24];
+        human_bytes(cur, cur_h, sizeof(cur_h));
+        human_bytes(total, tot_h, sizeof(tot_h));
+        clear_line();
+        fprintf(stderr,
+                "  %s⬇%s %s%s%s  %s[%s%s%s]%s %s%d%%%s %s%s/%s%s",
+                C_BLUE, C_RESET,
+                C_BOLD, clip_label(label, 36).c_str(), C_RESET,
+                C_DIM, C_RESET, C_CYAN, bar, C_RESET,
+                C_BOLD, (int)(frac * 100.0), C_RESET,
+                C_DIM, cur_h, tot_h, C_RESET);
+    } else {
+        human_bytes(cur, size_buf, sizeof(size_buf));
+        const char* frame = g_utf8 ? SPIN_UTF8[g_spin_idx % 10]
+                                   : SPIN_ASCII[g_spin_idx % 4];
+        clear_line();
+        fprintf(stderr, "  %s%s%s %s%s%s  %s%s%s",
+                C_CYAN, frame, C_RESET,
+                C_BOLD, clip_label(label, 44).c_str(), C_RESET,
+                C_DIM, size_buf, C_RESET);
+    }
+    fflush(stderr);
+}
+
+void mz_ttyui_progress_end(int ok, const char* label) {
+    if (!allowed()) return;
+    clear_line();
+    const Icon* ic = icon_for(ok ? "ok" : "err");
+    fprintf(stderr, "  %s%s%s %s%s%s\n",
+            ic->color, icon_glyph(ic), C_RESET,
+            ok ? "" : C_RED,
+            clip_label(label, 56).c_str(),
+            ok ? "" : C_RESET);
+    fflush(stderr);
+}
+
+} /* extern "C" */

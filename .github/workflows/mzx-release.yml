@@ -1,9 +1,24 @@
 # MZX library module — reusable build, validate and release workflow.
 #
 # Packages a compiled MZX module (.mzx container) from a package
-# repository and publishes it as a GitHub Release with a SHA-256
-# sidecar and a release manifest. The release is created ONLY when
+# repository and publishes it as a GitHub Release with SHA-256
+# sidecars and a release manifest. The release is created ONLY when
 # compilation, container validation and module tests all pass.
+#
+# Multi-platform (3.15.1+): the build runs on a native x86_64 AND a
+# native arm64 runner; each leg produces the artifact filename declared
+# for its platform triple in the package manifest ([release.platforms]),
+# so `mz install` on any machine downloads the artifact built for it.
+# A release declares platforms like:
+#
+#   [release.platforms]
+#   linux-x86_64  = "mz-http-linux-x86_64.mzx"
+#   linux-aarch64 = "mz-http-linux-aarch64.mzx"
+#
+# Repos without [release.platforms] still release the default single
+# artifact — but the release fails CLOSED when both platforms would
+# produce the same filename (it would silently overwrite one artifact
+# with the other); the error tells the maintainer to add the table.
 #
 # Usage (caller workflow in the package repository):
 #
@@ -53,6 +68,11 @@ on:
         required: false
         default: "main"
         type: string
+      platforms:
+        description: "Runner labels to build on (JSON array; arm64 is what makes linux-aarch64 users installable)"
+        required: false
+        default: "['ubuntu-latest', 'ubuntu-24.04-arm']"
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -64,14 +84,14 @@ defaults:
 
 jobs:
   build:
-    name: Build and validate MZX module
-    runs-on: ubuntu-latest
+    name: Build and validate MZX module (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    outputs:
-      artifact: ${{ steps.meta.outputs.artifact }}
-      version: ${{ steps.meta.outputs.version }}
-      name: ${{ steps.meta.outputs.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platforms) }}
     steps:
       - name: Check out the package repository
         uses: actions/checkout@v4
@@ -105,7 +125,7 @@ jobs:
           case "$LANG_ID" in
             rust) echo "RUST_SETUP=1" >> "$GITHUB_ENV" ;;
             go)   echo "GO_SETUP=1" >> "$GITHUB_ENV" ;;
-            c|cpp|c++|"") : ;;  # gcc/g++ are preinstalled on ubuntu-latest
+            c|cpp|c++|"") : ;;  # gcc/g++ are preinstalled on ubuntu runners
           esac
 
       - name: Install Rust toolchain
@@ -140,6 +160,28 @@ jobs:
       - name: Build the Mozhi interpreter
         run: make -C mozhi-runtime/interpreter -j"$(nproc)" MOZHI_NATIVE=0
 
+      # The container platform triple comes from the BUILDING machine
+      # (uname), exactly like the runtime's mzx_platform_id(): linux-x86_64,
+      # linux-aarch64, darwin-arm64, ... (amd64 is normalized to x86_64).
+      # The [release.platforms] entry for this triple (when present)
+      # becomes THE artifact name for this leg: pkg build (3.15.1+) already
+      # writes the container under that name, and every later step reads
+      # the same name from build-meta.env / GITHUB_ENV.
+      - name: Resolve the platform triple and artifact name
+        id: plat
+        run: |
+          set -euo pipefail
+          TRIPLE="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/^amd64$/x86_64/')"
+          echo "triple=$TRIPLE" >> "$GITHUB_OUTPUT"
+          ART="$(python3 mozhi-runtime/scripts/mzx_release_tools.py \
+                  platform-artifact "${{ inputs.package_dir }}/mozhi.toml" "$TRIPLE")"
+          if [ -z "$ART" ]; then
+            ART="$(sed -n 's/^artifact=//p' "$RUNNER_TEMP/build-meta.env")"
+          fi
+          echo "platform $TRIPLE -> artifact '$ART'"
+          echo "artifact=$ART" >> "$GITHUB_ENV"
+          echo "artifact=$ART" >> "$RUNNER_TEMP/build-meta.env"
+
       - name: Package the MZX library container
         run: |
           set -euo pipefail
@@ -151,19 +193,21 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
+          DIR="${{ inputs.package_dir }}"
           MZ=mozhi-runtime/interpreter/build/mozhi
-          "$MZ" pkg verify "${{ inputs.package_dir }}/build/$artifact"
-          "$MZ" pkg inspect "${{ inputs.package_dir }}/build/$artifact"
+          "$MZ" pkg verify "$DIR/build/$artifact"
+          "$MZ" pkg inspect "$DIR/build/$artifact"
 
       - name: Install binary-only and run module tests
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
+          DIR="${{ inputs.package_dir }}"
           MZ=mozhi-runtime/interpreter/build/mozhi
           export MOZHI_PACKAGES="$RUNNER_TEMP/pkgs"
           export MOZHI_HOME="$RUNNER_TEMP/mozhi-home"
           mkdir -p "$MOZHI_PACKAGES"
-          "$MZ" i "${{ inputs.package_dir }}" --root "$MOZHI_PACKAGES"
+          "$MZ" i "$DIR" --root "$MOZHI_PACKAGES"
           test -f "$MOZHI_PACKAGES/$name/$artifact"
           if find "$MOZHI_PACKAGES/$name" \( -name '*.c' -o -name '*.h' \
               -o -name '*.rs' -o -name '*.go' -o -name '*.mz' \) | grep -q .; then
@@ -184,27 +228,28 @@ jobs:
           cd "${{ inputs.package_dir }}/build"
           sha256sum "$artifact" > "$artifact.sha256"
 
-      - name: Write the release manifest
+      # Per-platform fragment; the release job merges them into
+      # release-manifest.json ({"platforms": {...}}).
+      - name: Write the release manifest fragment
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
           ART="${{ inputs.package_dir }}/build/$artifact"
           SHA="$(cut -d' ' -f1 "$ART.sha256")"
-          PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m \
-                     | sed 's/^amd64$/x86_64/; s/^aarch64$/arm64/')"
           python3 mozhi-runtime/scripts/mzx_release_tools.py release-manifest \
-            "$name" "$version" "$artifact" "$SHA" "$PLATFORM" \
-            > "${{ inputs.package_dir }}/build/release-manifest.json"
-          cat "${{ inputs.package_dir }}/build/release-manifest.json"
+            "$name" "$version" "$artifact" "$SHA" \
+            "${{ steps.plat.outputs.triple }}" \
+            > "${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
+          cat "${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
 
-      - name: Upload build outputs
+      - name: Upload build outputs (per-platform bundle)
         uses: actions/upload-artifact@v4
         with:
-          name: mzx-release
+          name: mzx-release-${{ steps.plat.outputs.triple }}
           path: |
-            ${{ inputs.package_dir }}/build/${{ steps.meta.outputs.artifact }}
-            ${{ inputs.package_dir }}/build/${{ steps.meta.outputs.artifact }}.sha256
-            ${{ inputs.package_dir }}/build/release-manifest.json
+            ${{ inputs.package_dir }}/build/${{ env.artifact }}
+            ${{ inputs.package_dir }}/build/${{ env.artifact }}.sha256
+            ${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json
           if-no-files-found: error
 
   release:
@@ -215,20 +260,38 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download build outputs
+      - name: Check out the Mozhi runtime (merge tool)
+        uses: actions/checkout@v4
+        with:
+          repository: crossberry-in/mozhi
+          ref: ${{ inputs.mozhi_ref }}
+          path: mozhi-runtime
+
+      - name: Download all platform bundles
         uses: actions/download-artifact@v4
         with:
-          name: mzx-release
+          pattern: mzx-release-*
           path: dist
 
-      - name: Publish the release with the .mzx artifact and metadata
+      - name: Merge the release manifest (fails on colliding filenames)
+        run: |
+          set -euo pipefail
+          FRAGS="$(find dist -name 'release-manifest.*.json' | sort)"
+          echo "fragments:"; echo "$FRAGS"
+          # shellcheck disable=SC2086
+          python3 mozhi-runtime/scripts/mzx_release_tools.py \
+            merge-release-manifest dist/release-manifest.json $FRAGS
+
+      - name: Publish the release with the .mzx artifacts and metadata
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          ls -la dist
+          ls -la dist dist/*
+          ASSETS="$(find dist -type f \( -name '*.mzx' -o -name '*.mzx.sha256' -o -name 'release-manifest.json' \) | sort)"
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "MZX module release $TAG" \
               --generate-notes --verify-tag
-          gh release upload "$TAG" dist/* --clobber
+          gh release upload "$TAG" $ASSETS --clobber
