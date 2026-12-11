@@ -3,6 +3,7 @@
 #include "parser.h"
 #include "object.h"
 #include "mz_pkg.h"
+#include "mzx_module.h"
 #include "py_frontend.h"
 #include <stdio.h>
 #include <string.h>
@@ -521,6 +522,35 @@ static Object* eval_selective_import(Interpreter* interp, ImportStatement* imp,
         snprintf(filepath, sizeof(filepath), "%s/%s", pkg_info.root, pkg_info.entry);
         snprintf(found_root, sizeof(found_root), "%s", pkg_info.root);
         is_package = 1;
+    }
+
+    /* 2b. Installed binary module: an MZX library container entry.
+     * Selected symbols are bound from the export table; the module is
+     * initialized once per process (duplicate imports share it). */
+    if (filepath[0] && is_package && mzx_is_container_path(filepath)) {
+        Object* mod = mzx_module_load(filepath);
+        if (mod && mod->type == OBJ_ERROR) return mod;
+        if (!mod) {
+            return object_error_new("binary module import failed");
+        }
+        for (int i = 0; i < imp->select_count; i++) {
+            const char* sym = imp->select_names[i];
+            Object* val = env_get(mod->as.module.env, sym);
+            if (!val) {
+                if (interp->diag) {
+                    mz_diag_emit_code(interp->diag, "PKG010", line, col, line, col + 1,
+                                      "exported symbol '%s' not found in module '%s'",
+                                      sym, mod_name);
+                }
+                char err[512];
+                snprintf(err, sizeof(err),
+                         "Cannot import '%s' from '%s': exported symbol not found",
+                         sym, mod_name);
+                return object_error_new(err);
+            }
+            env_set(interp->env, sym, object_clone(val));
+        }
+        return object_null_new();
     }
 
     /* 3. Native stdlib members (`from math import sqrt`). */
@@ -1098,6 +1128,23 @@ static Object* eval_statement(Interpreter* interp, ASTNode* node) {
                                      want);
                 }
                 return object_error_new(err);
+            }
+
+            /* MZX library container: an installed package whose entry is
+             * a verified binary module. Binds the OBJ_MODULE (namespace
+             * semantics, same as source packages and native modules). */
+            if (found && is_package && mzx_is_container_path(filepath)) {
+                Object* mod = mzx_module_load(filepath);
+                if (mod && mod->type == OBJ_ERROR) return mod;
+                if (!mod) {
+                    return object_error_new("binary module import failed");
+                }
+                const char* bind_name = (imp->import_alias && imp->import_alias[0])
+                    ? imp->import_alias
+                    : (alias[0] ? alias
+                                : (is_namespace_import ? alias : mod_name));
+                env_set(interp->env, bind_name, mod);
+                return object_null_new();
             }
 
             /* Read the library file */

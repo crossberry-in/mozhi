@@ -381,10 +381,14 @@ class PkgManagerTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
     def test_pkg_build_mzx_format_honest_error(self):
+        # `--format mzx` is implemented since 3.14.1 (MZX library
+        # containers). Without the [release]/[mzx] configuration it must
+        # still fail with a structured error, never pretend success.
         self.mz('pkg', 'create', 'mp')
         r = self.mz('pkg', 'build', './mp', '--format', 'mzx')
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('BLD001', r.stderr)
+        self.assertTrue('PKG002' in r.stderr or 'BLD001' in r.stderr)
+        self.assertIn('[release]', r.stderr)
 
     # ---------- cache / installed.toml ----------
 

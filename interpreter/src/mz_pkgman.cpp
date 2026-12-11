@@ -17,6 +17,7 @@
 #include "mz_diag.h"
 #include "mz_errors.h"
 #include "mz_version.h"
+#include "mzx_module.h"
 #include "lexer.h"
 #include "parser.h"
 
@@ -24,6 +25,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+
+extern "C" {
+#include "sha.h"
+}
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,6 +122,17 @@ static bool valid_pkg_name(const string& n) {
     return n[0] != '-' && n[n.size() - 1] != '-';
 }
 
+/* [mzx.exports] entry names: C-identifier style (the module's export
+ * symbols are C identifiers; Mozhi-side names use the same set). */
+static bool valid_mzx_export_name(const string& n) {
+    if (n.empty() || n.size() > 128) return false;
+    for (char c : n) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+}
+
 static bool valid_semver(const string& v) {
     /* X[.Y[.Z]][-suffix]: digits and dots with optional -suffix */
     size_t dash = v.find('-');
@@ -205,6 +221,23 @@ struct Manifest {
     string error;                       /* PKG002 reason when !ok */
     string name, version, description, main, type;
     vector<std::pair<string, string>> dependencies; /* name -> source spec */
+
+    /* binary release configuration ([release] / [build] / [mzx]) —
+     * all optional; a plain source package has none of these */
+    bool release_enabled = false;
+    string release_format;      /* "mzx" when enabled */
+    string release_artifact;    /* e.g. "mz-http.mzx" */
+    string release_install;     /* "binary-only" | "source" | "both" */
+    bool exclude_source = false;
+    string build_language;      /* "c", "cpp", "rust", "go", ... */
+    string build_workflow;      /* e.g. ".github/workflows/release.yml" */
+    string mzx_module;          /* import-facing module name ("mz_http") */
+    string mzx_abi;             /* "1" */
+    string mzx_entry;           /* artifact filename ([mzx] entry) */
+    string exports_module;      /* [exports] module (advisory) */
+    /* declared exports for container metadata ([mzx.exports] name = arity;
+     * arity "variadic" or a negative int means any argument count) */
+    vector<std::pair<string, int>> mzx_exports;
 };
 
 /* Parse one unquoted/quoted scalar value starting at s. */
@@ -243,7 +276,9 @@ static bool valid_entry_path(const string& p) {
     if (p[0] == '/' || p[0] == '~') return false;
     if (p.find("..") != string::npos) return false;
     if (p.find('\\') != string::npos) return false;
-    return p.size() > 3 && p.compare(p.size() - 3, 3, ".mz") == 0;
+    if (p.size() > 3 && p.compare(p.size() - 3, 3, ".mz") == 0) return true;
+    if (p.size() > 4 && p.compare(p.size() - 4, 4, ".mzx") == 0) return true;
+    return false;
 }
 
 static Manifest parse_manifest_text(const string& text, const string& src) {
@@ -293,6 +328,36 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
                    section == "build-dependencies") {
             if (key == "name" || key == "version") continue; /* junk guard */
             m.dependencies.push_back({key, value});
+        } else if (section == "release") {
+            if (key == "enabled") m.release_enabled = (value == "true" || value == "1");
+            else if (key == "format") m.release_format = value;
+            else if (key == "artifact") m.release_artifact = value;
+            else if (key == "install") m.release_install = value;
+            else if (key == "exclude_source") m.exclude_source = (value == "true" || value == "1");
+            /* unknown release keys are ignored (forward compatibility) */
+        } else if (section == "build") {
+            if (key == "language") m.build_language = value;
+            else if (key == "workflow") m.build_workflow = value;
+        } else if (section == "mzx") {
+            if (key == "module") m.mzx_module = value;
+            else if (key == "abi") m.mzx_abi = value;
+            else if (key == "entry") m.mzx_entry = value;
+        } else if (section == "mzx.exports") {
+            int arity = -1;
+            if (value == "variadic" || value == "*") {
+                arity = -1;
+            } else {
+                try { arity = std::stoi(value); } catch (...) { arity = -2; }
+            }
+            if (arity == -2) {
+                m.error = src + ":" + std::to_string(lineno) +
+                          ": [mzx.exports] arity for '" + key +
+                          "' must be an integer or \"variadic\"";
+                return m;
+            }
+            m.mzx_exports.push_back({key, arity});
+        } else if (section == "exports") {
+            if (key == "module") m.exports_module = value;
         }
     }
 
@@ -313,7 +378,8 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
     }
     if (!valid_entry_path(m.main)) {
         m.error = "manifest [package] main entry '" + m.main +
-                  "' must be a relative .mz path inside the package";
+                  "' must be a relative .mz path (or .mzx library container) "
+                  "inside the package";
         return m;
     }
     if (!m.type.empty() && m.type != "library" && m.type != "executable") {
@@ -326,6 +392,60 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             m.error = "manifest [dependencies] entry '" + dep.first +
                       "' is not a valid package name";
             return m;
+        }
+    }
+
+    /* binary release validation ([release]/[build]/[mzx]) */
+    if (m.release_enabled || !m.mzx_module.empty() || !m.mzx_exports.empty()) {
+        if (!m.release_enabled) {
+            m.error = "manifest declares [mzx]/[mzx.exports] but [release] "
+                      "enabled is not true";
+            return m;
+        }
+        if (m.release_format != "mzx") {
+            m.error = "manifest [release] format must be \"mzx\" (got '" +
+                      (m.release_format.empty() ? string("(missing)") : m.release_format) +
+                      "')";
+            return m;
+        }
+        if (!m.release_install.empty() && m.release_install != "binary-only" &&
+            m.release_install != "source" && m.release_install != "both") {
+            m.error = "manifest [release] install must be \"binary-only\", "
+                      "\"source\" or \"both\" (got '" + m.release_install + "')";
+            return m;
+        }
+        if (m.mzx_module.empty() || m.mzx_module.find('-') != string::npos) {
+            m.error = "manifest [mzx] module must be the import-facing module "
+                      "name (letters, digits, '_', max 128 chars, e.g. "
+                      "mz_http)";
+            return m;
+        }
+        if (!m.mzx_abi.empty() && m.mzx_abi != "1") {
+            m.error = "manifest [mzx] abi must be \"1\" (the ABI this runtime "
+                      "implements)";
+            return m;
+        }
+        if (m.mzx_exports.empty()) {
+            m.error = "manifest [mzx.exports] must declare at least one "
+                      "exported function";
+            return m;
+        }
+        if (m.mzx_exports.size() > 128) {
+            m.error = "manifest [mzx.exports] declares more than 128 exports";
+            return m;
+        }
+        for (auto& ex : m.mzx_exports) {
+            if (!valid_mzx_export_name(ex.first)) {
+                m.error = "manifest [mzx.exports] entry '" + ex.first +
+                          "' is not a valid export name (letters, digits, "
+                          "'_', max 128 chars)";
+                return m;
+            }
+            if (ex.second < -1 || ex.second > 64) {
+                m.error = "manifest [mzx.exports] arity for '" + ex.first +
+                          "' out of range (-1 = variadic, 0..64)";
+                return m;
+            }
         }
     }
     m.ok = true;
@@ -701,6 +821,13 @@ static bool parse_source(const string& raw, PkgSource* out, string* err) {
     out->raw = raw;
     string s = raw;
 
+    /* @user/repo shorthand: same meaning as github:user/repo (the form
+     * used by the binary release docs; scope-like prefix, not a path) */
+    if (s.rfind("@", 0) == 0 && s.find('/', 1) != string::npos) {
+        string mapped = "github:" + s.substr(1);
+        return parse_source(mapped, out, err);
+    }
+
     /* local path: contains '/', './', '~' or ends with a known archive ext */
     if (s.rfind("./", 0) == 0 || s.rfind("/", 0) == 0 ||
         s.rfind("../", 0) == 0 || s.rfind("~/", 0) == 0 ||
@@ -1035,6 +1162,514 @@ static bool extract_archive(const string& archive, string* err, string* tree_out
     return true;
 }
 
+/* ------------------------------------------------------------------ */
+/* binary release installation (MZX library containers)                */
+/* ------------------------------------------------------------------ */
+
+static const unsigned long long MZX_ARTIFACT_CAP = 64ull * 1024 * 1024;
+
+/* curl a URL to a file (execvp, no shell). Returns false with err set. */
+static bool curl_to_file(const string& url, const string& dest, string* err) {
+    string out = run_capture({"curl", "-fsSL", "--max-time", "120",
+                              "--max-filesize", std::to_string(MZX_ARTIFACT_CAP),
+                              url, "-o", dest});
+    (void)out;
+    if (!file_exists(dest)) {
+        *err = "download failed or empty: " + url +
+               " (network error, missing release asset, or offline)";
+        return false;
+    }
+    return true;
+}
+
+static bool file_sha256_hex(const string& path, string* hex) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    SHA256Context ctx;
+    SHA256Reset(&ctx);
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        SHA256Input(&ctx, buf, (unsigned int)n);
+    }
+    uint8_t digest[SHA256HashSize];
+    int rc = SHA256Result(&ctx, digest);
+    fclose(f);
+    if (rc != shaSuccess) return false;
+    static const char* hx = "0123456789abcdef";
+    hex->clear();
+    for (int i = 0; i < SHA256HashSize; i++) {
+        *hex += hx[digest[i] >> 4];
+        *hex += hx[digest[i] & 15];
+    }
+    return true;
+}
+
+/* Extract "user/repo" from an https github URL. */
+static bool github_slug(const PkgSource& src, string* slug) {
+    const string& u = src.repo_url;
+    const string prefix = "https://github.com/";
+    if (u.rfind(prefix, 0) != 0) return false;
+    string rest = u.substr(prefix.size());
+    if (rest.rfind(".git") == rest.size() - 4 && rest.size() > 4) {
+        rest = rest.substr(0, rest.size() - 4);
+    }
+    size_t slash = rest.find('/');
+    if (slash == string::npos || slash == 0 || slash + 1 >= rest.size() ||
+        rest.find('/', slash + 1) != string::npos) return false;
+    *slug = rest;
+    return true;
+}
+
+/* Fetch the mozhi.toml manifest for user/repo at ref (HEAD when empty). */
+static bool fetch_remote_manifest(const string& slug, const string& ref,
+                                  string* text_out, string* err) {
+    string url = "https://raw.githubusercontent.com/" + slug + "/" +
+                 (ref.empty() ? string("HEAD") : ref) + "/mozhi.toml";
+    string tmp = mozhi_home() + "/cache/manifest-" +
+                 std::to_string((long)getpid()) + ".toml";
+    mkdirs(mozhi_home() + "/cache");
+    unlink(tmp.c_str());
+    if (!curl_to_file(url, tmp, err)) return false;
+    string text = read_file(tmp);
+    unlink(tmp.c_str());
+    if (text.empty() || text.find("[package]") == string::npos) {
+        *err = "manifest fetch returned no readable mozhi.toml";
+        return false;
+    }
+    *text_out = text;
+    return true;
+}
+
+/* Parse the first whitespace token of a .sha256 sidecar ("abc123... name"). */
+static string sidecar_checksum(const string& content) {
+    string v = trim(strip_comment(content));
+    size_t sp = v.find_first_of(" \t");
+    if (sp != string::npos) v = v.substr(0, sp);
+    for (char& c : v) c = (char)tolower((unsigned char)c);
+    return v;
+}
+
+/* Validate an artifact filename: relative, [A-Za-z0-9._-], .mzx suffix. */
+static bool valid_artifact_name(const string& a) {
+    if (a.size() < 6 || a.size() > 128) return false;
+    if (a.compare(a.size() - 4, 4, ".mzx") != 0) return false;
+    if (a.find('/') != string::npos || a.find('\\') != string::npos ||
+        a.find("..") != string::npos) return false;
+    for (char c : a) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Resolve the release tag for a binary install: explicit tag, or the
+ * repo's latest GitHub release. */
+static bool resolve_release_tag(const string& slug, const string& ref,
+                                const string& ref_kind, string* tag, string* err) {
+    if (ref_kind == "tag" && !ref.empty()) {
+        *tag = ref;
+        return true;
+    }
+    string api = "https://api.github.com/repos/" + slug + "/releases/latest";
+    string tmp = mozhi_home() + "/cache/release-" +
+                 std::to_string((long)getpid()) + ".json";
+    mkdirs(mozhi_home() + "/cache");
+    unlink(tmp.c_str());
+    if (!curl_to_file(api, tmp, err)) {
+        *err = "cannot resolve the latest release for " + slug +
+               " (" + *err + ") — pin a version: mz install github:" + slug +
+               "@v1.0.0";
+        return false;
+    }
+    string body = read_file(tmp);
+    unlink(tmp.c_str());
+    size_t pos = body.find("\"tag_name\"");
+    if (pos == string::npos) {
+        *err = "latest release lookup returned no tag_name for " + slug +
+               " — pin a version: mz install github:" + slug + "@v1.0.0";
+        return false;
+    }
+    size_t q1 = body.find('"', pos + 10);
+    size_t q2 = q1 == string::npos ? string::npos : body.find('"', q1 + 1);
+    if (q2 == string::npos || q2 == q1 + 1) {
+        *err = "latest release lookup returned an invalid tag_name for " + slug;
+        return false;
+    }
+    *tag = body.substr(q1 + 1, q2 - q1 - 1);
+    for (char c : *tag) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' ||
+              c == '+')) {
+            *err = "release tag contains invalid characters";
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Download the artifact + sidecar from the GitHub release and verify the
+ * checksum. Returns the temp artifact path via *out. */
+static bool download_release_artifact(const string& slug, const string& tag,
+                                      const string& artifact,
+                                      string* out_path, string* sha_hex,
+                                      string* err) {
+    string cache = mozhi_home() + "/cache";
+    mkdirs(cache);
+    string art = cache + "/artifact-" + std::to_string((long)getpid()) + ".mzx";
+    string sum = art + ".sha256";
+    unlink(art.c_str());
+    unlink(sum.c_str());
+
+    string url = "https://github.com/" + slug + "/releases/download/" + tag +
+                 "/" + artifact;
+    if (!curl_to_file(url, art, err)) {
+        *err = "release artifact '" + artifact + "' not available for tag " +
+               tag + " (" + *err + ")";
+        return false;
+    }
+    struct stat st;
+    if (stat(art.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
+        (unsigned long long)st.st_size > MZX_ARTIFACT_CAP ||
+        (unsigned long long)st.st_size == 0) {
+        *err = "downloaded artifact is missing, empty or exceeds the 64 MiB cap";
+        unlink(art.c_str());
+        return false;
+    }
+    if (!curl_to_file(url + ".sha256", sum, err)) {
+        *err = "checksum sidecar '" + artifact + ".sha256' not published for " +
+               tag + " — refusing to install an unverified binary";
+        unlink(art.c_str());
+        return false;
+    }
+    string expected = sidecar_checksum(read_file(sum));
+    unlink(sum.c_str());
+    if (expected.size() != 64) {
+        *err = "checksum sidecar for " + artifact + " is not a SHA-256 hex string";
+        unlink(art.c_str());
+        return false;
+    }
+    string actual;
+    if (!file_sha256_hex(art, &actual)) {
+        *err = "cannot hash the downloaded artifact";
+        unlink(art.c_str());
+        return false;
+    }
+    if (expected != actual) {
+        *err = "SHA-256 mismatch for " + artifact + " (expected " + expected +
+               ", got " + actual + ") — the download is corrupted or was "
+               "tampered with (PKG016)";
+        unlink(art.c_str());
+        return false;
+    }
+    *out_path = art;
+    *sha_hex = actual;
+    return true;
+}
+
+/* Install exactly: mozhi.toml + <artifact>.mzx + metadata.json.
+ * No source files, no scripts, nothing executed. Atomic (staging +
+ * rename). Returns the same contract as install_binary_release. */
+static int install_binary_from_manifest(const PkgSource& src,
+                                        const Manifest& m,
+                                        const string& artifact_path,
+                                        const string& artifact_name,
+                                        const string& sha_hex,
+                                        const string& tag,
+                                        const string& description,
+                                        InstallCtx* ctx, string* err,
+                                        int* out_installed = NULL) {
+    if (!m.dependencies.empty()) {
+        *err = "binary-only release '" + m.name +
+               "' declares [dependencies] — binary modules cannot have "
+               "package dependencies in this runtime version";
+        pkg_diag("PKG004", *err, NULL);
+        return -1;
+    }
+
+    /* container integrity + identity validation (no execution) */
+    MzxContainer c;
+    char cerr[640] = {0};
+    if (mzx_container_read(artifact_path.c_str(), &c, cerr, sizeof(cerr)) != 0) {
+        *err = string("downloaded artifact failed container verification: ") + cerr;
+        pkg_diag("PKG012", *err, NULL);
+        return -1;
+    }
+    string ident_err;
+    if (strcmp(c.name, m.name.c_str()) != 0 ||
+        strcmp(c.version, m.version.c_str()) != 0) {
+        ident_err = "container identity mismatch: manifest says " + m.name +
+                    " " + m.version + " but the artifact metadata says " +
+                    c.name + " " + c.version + " (PKG002)";
+        mzx_container_free(&c);
+        pkg_diag("PKG002", ident_err,
+                 "the release artifact does not match its manifest — do not "
+                 "install mismatched releases");
+        *err = ident_err;
+        return -1;
+    }
+    if (strcmp(c.platform, mzx_platform_id()) != 0) {
+        ident_err = string("container was built for platform '") + c.platform +
+                    "' but this machine is '" + mzx_platform_id() + "' (PKG013)";
+        mzx_container_free(&c);
+        pkg_diag("PKG013", ident_err,
+                 "install a release built for your platform (the release "
+                 "manifest lists platform artifacts)");
+        *err = ident_err;
+        return -1;
+    }
+    mzx_container_free(&c);
+
+    /* already installed? */
+    string root_dir = ctx->root.empty() ? packages_root() : ctx->root;
+    string pkg_dir = root_dir + "/" + m.name;
+    vector<InstalledEntry> installed = load_records(ctx->global_scope);
+    bool already = false;
+    for (auto& e : installed) if (e.name == m.name) already = true;
+    if (already && dir_exists(pkg_dir) && !ctx->force && !ctx->update_mode) {
+        string reason = "package '" + m.name + "' is already installed (" +
+                        m.version + ")";
+        string help = "use 'mz update " + m.name + "' to refresh it, or "
+                      "'mz install " + src.raw + " --force' to reinstall";
+        pkg_diag("PKG008", reason, help.c_str());
+        *err = reason;
+        return -1;
+    }
+
+    /* canonical installed manifest (values are charset-validated upstream) */
+    string manifest_text;
+    manifest_text += "# installed by `mz install` (binary-only release; "
+                     "source code excluded)\n";
+    manifest_text += "[package]\n";
+    manifest_text += "name = \"" + m.name + "\"\n";
+    manifest_text += "version = \"" + m.version + "\"\n";
+    manifest_text += "entry = \"" + artifact_name + "\"\n";
+    manifest_text += "type = \"library\"\n\n";
+    manifest_text += "[release]\n";
+    manifest_text += "enabled = true\n";
+    manifest_text += "format = \"mzx\"\n";
+    manifest_text += "artifact = \"" + artifact_name + "\"\n";
+    manifest_text += "install = \"binary-only\"\n";
+    manifest_text += "exclude_source = true\n\n";
+    manifest_text += "[mzx]\n";
+    manifest_text += "module = \"" + m.mzx_module + "\"\n";
+    manifest_text += "abi = \"1\"\n";
+    if (!m.mzx_exports.empty()) {
+        manifest_text += "\n[mzx.exports]\n";
+        for (auto& ex : m.mzx_exports) {
+            manifest_text += ex.first + " = " +
+                (ex.second < 0 ? string("\"variadic\"") : std::to_string(ex.second)) + "\n";
+        }
+    }
+
+    /* metadata.json */
+    string meta;
+    meta += "{\n";
+    meta += "  \"name\": \"" + json_escape(m.name) + "\",\n";
+    meta += "  \"version\": \"" + json_escape(m.version) + "\",\n";
+    meta += "  \"module\": \"" + json_escape(m.mzx_module) + "\",\n";
+    meta += "  \"description\": \"" + json_escape(description) + "\",\n";
+    meta += "  \"source\": \"" + json_escape(src.display) + "\",\n";
+    meta += "  \"tag\": \"" + json_escape(tag) + "\",\n";
+    meta += "  \"artifact\": \"" + json_escape(artifact_name) + "\",\n";
+    meta += "  \"artifact_sha256\": \"" + sha_hex + "\",\n";
+    meta += "  \"platform\": \"" + json_escape(mzx_platform_id()) + "\",\n";
+    meta += "  \"abi\": 1,\n";
+    meta += "  \"installed_at\": \"" + now_iso() + "\"\n";
+    meta += "}\n";
+
+    /* atomic install: stage the three files, then rename */
+    mkdirs(root_dir);
+    string staging = root_dir + "/.staging-" + m.name + "-" +
+                     std::to_string((long)getpid());
+    remove_tree(staging);
+    mkdirs(staging);
+    string cerr2;
+    if (!write_file_atomic(staging + "/mozhi.toml", manifest_text)) {
+        remove_tree(staging);
+        *err = "cannot write installed manifest";
+        pkg_diag("PKG001", *err, NULL);
+        return -1;
+    }
+    /* copy the verified artifact into the staging dir (no symlinks) */
+    {
+        string copied = staging + "/" + artifact_name;
+        FILE* in = fopen(artifact_path.c_str(), "rb");
+        if (!in) { remove_tree(staging); *err = "artifact vanished"; return -1; }
+        FILE* out = fopen(copied.c_str(), "wb");
+        if (!out) { fclose(in); remove_tree(staging);
+            *err = "cannot write artifact into the install root"; return -1; }
+        char buf[65536];
+        size_t n;
+        bool ok = true;
+        while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+            if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+        }
+        fclose(in);
+        fclose(out);
+        if (!ok) { remove_tree(staging); *err = "artifact copy failed"; return -1; }
+        chmod(copied.c_str(), 0600);
+    }
+    if (!write_file_atomic(staging + "/metadata.json", meta)) {
+        remove_tree(staging);
+        *err = "cannot write metadata.json";
+        pkg_diag("PKG001", *err, NULL);
+        return -1;
+    }
+
+    string backup = root_dir + "/.backup-" + m.name + "-" +
+                    std::to_string((long)getpid());
+    if (dir_exists(pkg_dir)) {
+        if (rename(pkg_dir.c_str(), backup.c_str()) != 0) {
+            remove_tree(staging);
+            *err = "cannot replace the installed package directory";
+            return -1;
+        }
+    }
+    if (rename(staging.c_str(), pkg_dir.c_str()) != 0) {
+        remove_tree(staging);
+        if (dir_exists(backup)) rename(backup.c_str(), pkg_dir.c_str());
+        *err = "cannot finalize the binary package install";
+        pkg_diag("PKG001", *err, NULL);
+        return -1;
+    }
+    remove_tree(backup);
+
+    /* records (same registry as source installs) */
+    InstalledEntry e;
+    e.name = m.name;
+    e.version = m.version;
+    e.source = src.display;
+    e.repo = src.repo_url;
+    e.ref = tag;
+    e.installed_at = now_iso();
+    vector<InstalledEntry> updated;
+    for (auto& old : load_records(ctx->global_scope)) {
+        if (old.name != m.name) updated.push_back(old);
+    }
+    updated.push_back(e);
+    save_records(updated, ctx->global_scope);
+
+    ctx->installed_count++;
+    ctx->installed_names.push_back(m.name);
+    if (out_installed) (*out_installed)++;
+    printf("installed %s %s (binary-only, MZX library module, %s)\n",
+           m.name.c_str(), m.version.c_str(), artifact_name.c_str());
+    return 1;
+}
+
+/* Detect a binary release for this source and install it if required.
+ * Returns 1 = binary-only install completed, 0 = no binary release
+ * config (caller continues with the source path), -1 = hard failure.
+ * Never executes package code and never falls back to a source install
+ * when the manifest demands binary-only. */
+static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
+                                  string* err, int* out_installed) {
+    Manifest m;
+    string artifact;        /* downloaded/staged artifact path */
+    string sha_hex;
+    string tag;
+
+    if (src.is_local && dir_exists(src.local_path)) {
+        string text = read_file(src.local_path + "/mozhi.toml");
+        if (text.empty()) text = read_file(src.local_path + "/package.toml");
+        if (text.empty()) return 0; /* no manifest — source path reports it */
+        m = parse_manifest_text(text, src.local_path + "/mozhi.toml");
+        if (!m.ok) return 0; /* invalid manifest — source path reports PKG002 */
+        if (!m.release_enabled || m.release_format != "mzx") return 0;
+        if (m.release_install == "source") return 0;
+        /* local binary-only: the artifact must already be in the tree */
+        string a = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+        if (a.empty()) a = m.name + ".mzx";
+        if (!valid_artifact_name(a)) {
+            *err = "manifest [release] artifact '" + a + "' is not a valid "
+                   "artifact filename";
+            pkg_diag("PKG002", *err, NULL);
+            return -1;
+        }
+        string cand = src.local_path + "/" + a;
+        if (!file_exists(cand)) {
+            cand = src.local_path + "/build/" + a;
+            if (!file_exists(cand)) {
+                if (m.release_install == "both") return 0;
+                *err = "binary-only manifest but no artifact at " + a +
+                       " (run 'mz pkg build --format mzx' first)";
+                pkg_diag("PKG012", *err, NULL);
+                return -1;
+            }
+        }
+        if (m.release_install == "both") {
+            /* prefer binary; fall back to source on failure */
+            string lerr;
+            string empty_sha, empty_tag = src.ref;
+            int rc = install_binary_from_manifest(src, m, cand, a, empty_sha,
+                                                  empty_tag, m.description,
+                                                  ctx, &lerr);
+            if (rc == 1) { if (out_installed) (*out_installed)++; return 1; }
+            fprintf(stderr,
+                    "warning: binary artifact rejected (%s) — falling back "
+                    "to the source install ([release] install = \"both\")\n",
+                    lerr.c_str());
+            return 0;
+        }
+        /* checksum of a local artifact is computed (informational) */
+        string local_sha;
+        file_sha256_hex(cand, &local_sha);
+        int rc = install_binary_from_manifest(src, m, cand, a, local_sha,
+                                              src.ref, m.description, ctx, err);
+        if (rc == 1 && out_installed) (*out_installed)++;
+        return rc;
+    }
+
+    if (src.is_local) return 0; /* archives: source path */
+
+    /* remote git source: manifest-first, no clone when binary-only */
+    string slug;
+    if (!github_slug(src, &slug)) return 0;
+    string text;
+    string merr;
+    if (!fetch_remote_manifest(slug, src.ref, &text, &merr)) {
+        return 0; /* unreachable/offline/404: source path handles it */
+    }
+    m = parse_manifest_text(text, slug + "/mozhi.toml@" +
+                            (src.ref.empty() ? "HEAD" : src.ref));
+    if (!m.ok) return 0; /* invalid manifest — the git path reports PKG002 */
+    if (!m.release_enabled || m.release_format != "mzx") return 0;
+    if (m.release_install == "source") return 0;
+
+    string a = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+    if (a.empty()) a = m.name + ".mzx";
+    if (!valid_artifact_name(a)) {
+        *err = "manifest [release] artifact '" + a + "' is not a valid "
+               "artifact filename";
+        pkg_diag("PKG002", *err, NULL);
+        return -1;
+    }
+    if (!resolve_release_tag(slug, src.ref, src.ref_kind, &tag, err)) {
+        if (m.release_install == "both") return 0;
+        pkg_diag("PKG005", *err, NULL);
+        return -1;
+    }
+    if (!download_release_artifact(slug, tag, a, &artifact, &sha_hex, err)) {
+        if (m.release_install == "both") {
+            fprintf(stderr,
+                    "warning: binary release unavailable (%s) — falling back "
+                    "to the source install ([release] install = \"both\")\n",
+                    err->c_str());
+            return 0;
+        }
+        pkg_diag("PKG012", *err, NULL);
+        return -1;
+    }
+    int rc = install_binary_from_manifest(src, m, artifact, a, sha_hex, tag,
+                                          m.description, ctx, err);
+    unlink(artifact.c_str());
+    if (rc == 1 && out_installed) (*out_installed)++;
+    return rc;
+}
+
 static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
                         int* out_installed = NULL) {
     if (ctx->depth > 16) {
@@ -1048,10 +1683,20 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     string perr;
     if (!parse_source(raw_source, &src, &perr)) {
         pkg_diag("PKG001", perr,
-                 "valid forms: github:<user>/<repo>[@tag|#ref], https://…git, "
-                 "./local-dir, ./archive.tar.gz");
+                 "valid forms: github:<user>/<repo>[@tag|#ref], @user/repo, "
+                 "https://…git, ./local-dir, ./archive.tar.gz");
         *err = perr;
         return false;
+    }
+
+    /* Binary release path: when the manifest enables an MZX binary-only
+     * release, install exactly the manifest + artifact + metadata and
+     * never the source tree. Checked before any clone/download of source. */
+    {
+        string berr;
+        int brc = install_binary_release(src, ctx, &berr, out_installed);
+        if (brc == 1) return true;
+        if (brc == -1) { *err = berr; return false; }
     }
 
     string tree, commit;
@@ -1227,11 +1872,16 @@ int cmd_install(int argc, char** argv) {
                    "sources:\n"
                    "  github:<user>/<repo>          GitHub repository (default branch)\n"
                    "  github:<user>/<repo>@v1.0.0   pinned release tag\n"
+                   "  @user/repo                    shorthand for github:<user>/<repo>\n"
                    "  github:<user>/<repo>#main     branch\n"
                    "  github:<user>/<repo>#<sha>    commit\n"
                    "  https://host/user/repo.git    any HTTPS Git URL\n"
                    "  ./my-package                  local directory\n"
                    "  ./my-package.tar.gz           local archive\n\n"
+                   "Binary releases: a manifest with [release] enabled = true and\n"
+                   "install = \"binary-only\" installs only the verified MZX\n"
+                   "library container (.mzx) from the GitHub Release — no source\n"
+                   "code, no compiler toolchain needed on this machine.\n\n"
                    "Every install auto-writes a pkg.json registry (package, version,\n"
                    "source, commit) that 'mz pkg info' and 'mz pkg list' read.\n");
             return 0;
@@ -1343,6 +1993,14 @@ int cmd_uninstall(int argc, char** argv) {
             return 1;
         }
         string root = global_scope ? packages_root() : string(local_packages_root());
+        /* --root DIR installs register as local-scope records but live in
+         * DIR (or $MOZHI_PACKAGES), not ./.pkg — fall through to the
+         * packages root when the local dir does not hold the package. */
+        if (!global_scope && !dir_exists(root + "/" + name) &&
+            dir_exists(packages_root() + "/" + name)) {
+            root = packages_root();
+            global_scope = true;
+        }
         /* protect packages that others depend on (both scopes) */
         string dependents;
         vector<InstalledEntry> others = load_records(false);
@@ -1784,6 +2442,158 @@ static int pkg_sub_create(int argc, char** argv) {
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* mz pkg build --format mzx                                           */
+/* ------------------------------------------------------------------ */
+
+/* Read a binary file (up to cap bytes). Returns false on failure/oversize. */
+static bool read_binary_file(const string& path, string* out, string* err) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { *err = "cannot open " + path; return false; }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); *err = "cannot stat " + path; return false; }
+    if ((unsigned long long)sz > 64ull * 1024 * 1024) {
+        fclose(f);
+        *err = path + " exceeds the 64 MiB container payload cap";
+        return false;
+    }
+    fseek(f, 0, SEEK_SET);
+    out->resize((size_t)sz);
+    size_t rd = sz ? fread(&(*out)[0], 1, (size_t)sz, f) : 0;
+    fclose(f);
+    if (rd != (size_t)sz) { *err = "read failed: " + path; return false; }
+    return true;
+}
+
+/* mz pkg build --format mzx: wrap an already-compiled platform shared
+ * library (build/<name>.so) into a verified MZX library container. The
+ * compilation itself belongs to the language toolchain (local build or
+ * CI); this step validates the manifest release configuration, embeds
+ * the declared export table as metadata and never executes module code. */
+static int pkg_build_mzx(const string& dir, const Manifest& m) {
+    if (!m.release_enabled) {
+        pkg_diag("PKG002", "[release] enabled = true is required for "
+                 "--format mzx", "add the [release] section to mozhi.toml");
+        return 1;
+    }
+    if (m.release_format != "mzx") {
+        pkg_diag("PKG002", "manifest [release] format must be \"mzx\"", NULL);
+        return 1;
+    }
+    if (m.mzx_module.empty() || m.mzx_exports.empty()) {
+        pkg_diag("PKG002", "binary modules need [mzx] module and "
+                 "[mzx.exports] declarations", NULL);
+        return 1;
+    }
+    string so = dir + "/build/" + m.name + ".so";
+    string payload;
+    string rerr;
+    if (!read_binary_file(so, &payload, &rerr)) {
+        pkg_diag("BLD001",
+                 "compiled module library missing or unreadable: " + rerr,
+                 ("compile your language sources into build/" + m.name + ".so "
+                  "first (C: cc -shared -fPIC, Rust: cargo build --release, "
+                  "Go: go build -buildmode=c-shared), then run "
+                  "'mz pkg build --format mzx'").c_str());
+        return 1;
+    }
+
+    /* container metadata (values are charset-validated by the parser) */
+    string meta = "{";
+    meta += "\"name\":\"" + m.name + "\",";
+    meta += "\"version\":\"" + m.version + "\",";
+    meta += "\"module\":\"" + m.mzx_module + "\",";
+    meta += "\"exports\":[";
+    for (size_t i = 0; i < m.mzx_exports.size(); i++) {
+        if (i) meta += ",";
+        meta += "{\"name\":\"" + m.mzx_exports[i].first + "\",\"arity\":" +
+                std::to_string(m.mzx_exports[i].second) + "}";
+    }
+    meta += "]}";
+
+    char ebuf[512] = {0};
+    size_t out_len = 0;
+    unsigned char* enc = mzx_container_encode(meta.c_str(), mzx_platform_id(),
+                                              (const unsigned char*)payload.data(),
+                                              payload.size(), &out_len,
+                                              ebuf, sizeof(ebuf));
+    if (!enc) {
+        pkg_diag("PKG012", string("MZX container encoding failed: ") + ebuf, NULL);
+        return 1;
+    }
+    string artifact = m.release_artifact.empty() ? m.mzx_entry : m.release_artifact;
+    if (artifact.empty()) artifact = m.name + ".mzx";
+    if (artifact.compare(0, 4, "/") == 0 || artifact.find("..") != string::npos ||
+        artifact.find('/') != string::npos ||
+        artifact.size() < 5 ||
+        artifact.compare(artifact.size() - 4, 4, ".mzx") != 0) {
+        free(enc);
+        pkg_diag("PKG002", "manifest [release] artifact must be a bare "
+                 "'<name>.mzx' filename", NULL);
+        return 1;
+    }
+    string out_path = dir + "/build/" + artifact;
+    string content((const char*)enc, out_len);
+    free(enc);
+    if (!write_file_atomic(out_path, content)) {
+        pkg_diag("PKG001", "cannot write " + out_path, NULL);
+        return 1;
+    }
+
+    /* defense in depth: re-read and verify the written container */
+    MzxContainer check;
+    if (mzx_container_read(out_path.c_str(), &check, ebuf, sizeof(ebuf)) != 0) {
+        pkg_diag("PKG012", string("written container failed verification: ") + ebuf,
+                 ("delete build/" + artifact + " and rebuild").c_str());
+        return 1;
+    }
+    int declared = check.export_count;
+    mzx_container_free(&check);
+
+    printf("pkg build: %s %s — MZX library container written\n", m.name.c_str(),
+           m.version.c_str());
+    printf("module: %s (ABI 1, platform %s, %d declared export(s))\n",
+           m.mzx_module.c_str(), mzx_platform_id(), declared);
+    printf("container: %s (%zu bytes)\n", out_path.c_str(), out_len);
+    printf("next: mz pkg verify %s   |   attach to a GitHub Release with a "
+           ".sha256 sidecar\n", artifact.c_str());
+    return 0;
+}
+
+/* mz pkg verify/inspect on a .mzx container file (no code execution). */
+static int pkg_verify_mzx_file(const string& path, bool inspect) {
+    char ebuf[640] = {0};
+    MzxContainer c;
+    if (mzx_container_read(path.c_str(), &c, ebuf, sizeof(ebuf)) != 0) {
+        pkg_diag("PKG012", string("MZX container verification failed: ") + ebuf,
+                 "check the file integrity and its SHA-256 sidecar");
+        return 1;
+    }
+    printf("%s: MZX library container %s %s\n",
+           inspect ? "inspect" : "verify OK",
+           c.name, c.version);
+    printf("  module:    %s\n", c.module);
+    printf("  format:    MZXL v%u, ABI v%u\n", c.fmt_version, c.abi_version);
+    printf("  platform:  %s (this runtime: %s)\n", c.platform, mzx_platform_id());
+    char hex[65];
+    mzx_payload_sha256_hex(&c, hex);
+    printf("  payload:   %zu bytes, sha256 %s\n", c.payload_size, hex);
+    printf("  exports:   %d declared (authoritative table comes from "
+           "mz_module_init at import)\n", c.export_count);
+    for (int i = 0; i < c.export_count && i < 32; i++) {
+        printf("    %s(%d)\n", c.exports[i].name, c.exports[i].arity);
+    }
+    if (c.export_count > 32) printf("    ... (%d more)\n", c.export_count - 32);
+    if (inspect) {
+        printf("  note: inspecting does not load or execute the module\n");
+    } else {
+        printf("  container integrity verified; module code was not executed\n");
+    }
+    mzx_container_free(&c);
+    return 0;
+}
+
 static int pkg_sub_build(int argc, char** argv) {
     string arg, format = "source";
     for (int i = 0; i < argc; i++) {
@@ -1801,12 +2611,12 @@ static int pkg_sub_build(int argc, char** argv) {
                  "example: mz pkg build math   |   mz pkg build ./my-package");
         return 1;
     }
-    if (format != "source") {
+    if (format != "source" && format != "mzx") {
         pkg_diag("BLD001",
-                 "--format " + format + " is not available in this build: library "
-                 "MZX artifact encoding ships in a later 3.14.0 alpha",
+                 "--format " + format + " is not supported: use 'source' or 'mzx'",
                  "use --format source (validates the package and records its "
-                 "exports) until the MZX library encoder lands");
+                 "exports) or --format mzx (wraps a compiled module into an "
+                 "MZX library container)");
         return 1;
     }
     string err;
@@ -1819,6 +2629,9 @@ static int pkg_sub_build(int argc, char** argv) {
     if (!m.ok) {
         pkg_diag("PKG002", m.error, NULL);
         return 1;
+    }
+    if (format == "mzx") {
+        return pkg_build_mzx(dir, m);
     }
     vector<string> pub_fns, all_fns;
     int parsed_files = 0;
@@ -1851,9 +2664,15 @@ static int pkg_sub_build(int argc, char** argv) {
 
 static int pkg_sub_verify(int argc, char** argv) {
     if (argc < 1) {
-        pkg_diag("CLI003", "'mz pkg verify' needs a package name or directory",
-                 "example: mz pkg verify math");
+        pkg_diag("CLI003", "'mz pkg verify' needs a package name, directory or "
+                 ".mzx container file",
+                 "example: mz pkg verify math | mz pkg verify ./build/mz-http.mzx");
         return 1;
+    }
+    string arg0 = argv[0];
+    if (arg0.size() > 4 && arg0.compare(arg0.size() - 4, 4, ".mzx") == 0 &&
+        file_exists(arg0)) {
+        return pkg_verify_mzx_file(arg0, false);
     }
     string err;
     bool gs = false;
@@ -1902,11 +2721,17 @@ static int pkg_sub_verify(int argc, char** argv) {
 
 static int pkg_sub_inspect(int argc, char** argv) {
     if (argc < 1) {
-        pkg_diag("CLI003", "'mz pkg inspect' needs a package name or directory",
-                 "example: mz pkg inspect math   |   mz pkg inspect ./mypkg");
+        pkg_diag("CLI003", "'mz pkg inspect' needs a package name, directory or "
+                 ".mzx container file",
+                 "example: mz pkg inspect math   |   mz pkg inspect ./mypkg   |   "
+                 "mz pkg inspect ./build/mz-http.mzx");
         return 1;
     }
     string arg = argv[0];
+    if (arg.size() > 4 && arg.compare(arg.size() - 4, 4, ".mzx") == 0 &&
+        file_exists(arg)) {
+        return pkg_verify_mzx_file(arg, true);
+    }
     string err;
     bool gs = false;
     string dir = resolve_pkg_dir_arg(arg, &err, &gs);

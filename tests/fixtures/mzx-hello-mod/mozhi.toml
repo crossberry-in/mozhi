@@ -1,0 +1,37 @@
+[package]
+name = "hello-mod"
+version = "1.0.0"
+description = "Reference MZX library module (prototype and test fixture)"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+artifact = "hello-mod.mzx"
+install = "binary-only"
+exclude_source = true
+
+[build]
+language = "c"
+workflow = ".github/workflows/release.yml"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+add = 2
+pi = 0
+toggle = 1
+clear = 0
+sum_all = 1
+stats = 1
+map_sum = 1
+fail_with = 1
+round_trip = "variadic"
+init_count = 0
+shutdown_count = 0
+
+[exports]
+module = "hello_mod"

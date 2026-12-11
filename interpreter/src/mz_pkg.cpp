@@ -99,7 +99,8 @@ static char* read_text_file(const char* path, size_t max_bytes) {
 }
 
 /* Validate a manifest entry path: must be relative, stay inside the
- * package, and point at a plain source file. Returns 1 when OK. */
+ * package, and point at a plain source file or an MZX library container
+ * (.mzx). Returns 1 when OK. */
 static int entry_path_ok(const char* entry) {
     if (!entry || !entry[0]) return 0;
     if (strlen(entry) > 256) return 0;
@@ -109,8 +110,8 @@ static int entry_path_ok(const char* entry) {
         unsigned char c = (unsigned char)*p;
         if (c < 0x20 || c == '\\') return 0;
     }
-    /* only allow plausible source extensions */
-    static const char* exts[] = { ".mz", ".mozhi", NULL };
+    /* only allow plausible source extensions + MZX library containers */
+    static const char* exts[] = { ".mz", ".mozhi", ".mzx", NULL };
     int ok = 0;
     for (int i = 0; exts[i]; i++) {
         size_t elen = strlen(exts[i]);
@@ -194,6 +195,32 @@ static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
             }
         }
     }
+    if (!have_entry) {
+        /* MZX library containers: after all source probes failed, accept
+         * a binary module. Source entries keep priority (backward
+         * compatibility): manifest entry -> .mz probes -> <name>.mzx
+         * -> manifest artifact/release filename. */
+        const char* mzx_probes[4];
+        int mn = 0;
+        char flat_named_mzx[256], src_named_mzx[256];
+        snprintf(flat_named_mzx, sizeof(flat_named_mzx), "%s.mzx", name_for_probe);
+        snprintf(src_named_mzx, sizeof(src_named_mzx), "src/%s.mzx", name_for_probe);
+        mzx_probes[mn++] = flat_named_mzx;
+        mzx_probes[mn++] = src_named_mzx;
+        char* artifact = manifest_get(text, "artifact");
+        if (artifact && entry_path_ok(artifact)) mzx_probes[mn++] = artifact;
+        free(artifact);
+        mzx_probes[mn] = NULL;
+        for (int i = 0; mzx_probes[i] && i < 3; i++) {
+            char p[2304];
+            snprintf(p, sizeof(p), "%s/%s", pkg_dir, mzx_probes[i]);
+            if (package_file_ok(pkg_dir, p)) {
+                snprintf(cand, sizeof(cand), "%s", mzx_probes[i]);
+                have_entry = 1;
+                break;
+            }
+        }
+    }
     free(entry);
     free(text);
 
@@ -272,35 +299,54 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
               (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return 0;
     }
     char alt[129];
+    char alt2[129];
     const char* alt_name = NULL;
+    const char* alt2_name = NULL;
     if (strchr(pkg_name, '-')) {
+        /* hyphenated import name also matches underscored directories
+         * (mz-http <-> mz_http) */
         snprintf(alt, sizeof(alt), "%s", pkg_name);
         for (char* p = alt; *p; p++) if (*p == '-') *p = '_';
         alt_name = alt;
+    } else if (strchr(pkg_name, '_')) {
+        /* underscored import name (binary modules import by their
+         * [mzx] module name) also matches hyphenated package dirs:
+         * import mz_http resolves the mz-http package directory */
+        snprintf(alt2, sizeof(alt2), "%s", pkg_name);
+        for (char* p = alt2; *p; p++) if (*p == '_') *p = '-';
+        alt2_name = alt2;
     }
 
     /* Project-local installs from `mz install <source>` (the default
      * destination is the command directory's .pkg/; -g installs globally). */
     if (resolve_in_root("./.pkg", pkg_name, alt_name, out)) return 1;
+    if (alt2_name && resolve_in_root("./.pkg", pkg_name, alt2_name, out)) return 1;
     if (resolve_in_root("./.mozhi/pkg", pkg_name, alt_name, out)) return 1;
+    if (alt2_name && resolve_in_root("./.mozhi/pkg", pkg_name, alt2_name, out)) return 1;
     const char* context = mz_pkg_current_dir();
     if (context && resolve_nx_ancestors(context, pkg_name, alt_name, out)) return 1;
+    if (context && alt2_name && resolve_nx_ancestors(context, pkg_name, alt2_name, out)) return 1;
     if (resolve_nx_ancestors(".", pkg_name, alt_name, out)) return 1;
+    if (alt2_name && resolve_nx_ancestors(".", pkg_name, alt2_name, out)) return 1;
 
     /* Explicit package-root override (mz install --root, sandboxes). */
     const char* pkgroot = getenv("MOZHI_PACKAGES");
     if (pkgroot && pkgroot[0] && resolve_in_root(pkgroot, pkg_name, alt_name, out)) return 1;
+    if (pkgroot && pkgroot[0] && alt2_name && resolve_in_root(pkgroot, pkg_name, alt2_name, out)) return 1;
 
     /* Spec-layout project-local installs (.mozhi/packages/<name>). */
     if (resolve_in_root("./.mozhi/packages", pkg_name, alt_name, out)) return 1;
+    if (alt2_name && resolve_in_root("./.mozhi/packages", pkg_name, alt2_name, out)) return 1;
 
     const char* mzlib = getenv("MZ_LIB");
     if (mzlib && mzlib[0]) {
         char root[2048];
         int n = snprintf(root, sizeof(root), "%s/pkg", mzlib);
         if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
+        if (n > 0 && (size_t)n < sizeof(root) && alt2_name && resolve_in_root(root, pkg_name, alt2_name, out)) return 1;
         /* nxc install -d custom; MZ_LIB=custom (not just custom/pkg). */
         if (resolve_in_root(mzlib, pkg_name, alt_name, out)) return 1;
+        if (alt2_name && resolve_in_root(mzlib, pkg_name, alt2_name, out)) return 1;
     }
     const char* home = getenv("HOME");
     if (home && home[0]) {
@@ -309,8 +355,10 @@ int mz_pkg_resolve(const char* pkg_name, MzPkgInfo* out) {
          * ~/.mozhi/pkg/<name> used by earlier installers. */
         int n = snprintf(root, sizeof(root), "%s/.mozhi/packages", home);
         if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
+        if (n > 0 && (size_t)n < sizeof(root) && alt2_name && resolve_in_root(root, pkg_name, alt2_name, out)) return 1;
         n = snprintf(root, sizeof(root), "%s/.mozhi/pkg", home);
         if (n > 0 && (size_t)n < sizeof(root) && resolve_in_root(root, pkg_name, alt_name, out)) return 1;
+        if (n > 0 && (size_t)n < sizeof(root) && alt2_name && resolve_in_root(root, pkg_name, alt2_name, out)) return 1;
     }
     return 0;
 }

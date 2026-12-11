@@ -271,6 +271,10 @@ Object* object_clone(Object* obj) {
         case OBJ_BUILTIN: {
             Object* b = object_new(OBJ_BUILTIN);
             b->as.builtin.name = strdup(obj->as.builtin.name);
+            /* preserve direct dispatch: a name-only clone silently lost
+             * the fn pointer and broke selective imports of module
+             * members that are not global builtins */
+            b->as.builtin.fn = obj->as.builtin.fn;
             return b;
         }
         case OBJ_RETURN: {

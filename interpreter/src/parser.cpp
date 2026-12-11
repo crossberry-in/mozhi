@@ -968,7 +968,14 @@ static ASTNode* parser_parse_import(Parser* parser) {
         parser_next_token(parser); /* skip from, cur = string */
 
         if (!parser_cur_token_is(parser, TOKEN_STRING)) {
-            parser_add_error(parser, "Expected package name string after 'from'");
+            /* `import X` followed by a `from <pkg> import ...` statement:
+             * the 'from' the import parser sees belongs to the NEXT
+             * statement. Say so instead of a confusing token error. */
+            parser_add_error(parser,
+                "Expected quoted package name after 'from' (syntax: "
+                "import alias from \"package-name\"). If you meant a "
+                "selective import, write it as its own statement "
+                "(from <pkg> import name) placed before other imports");
             return NULL;
         }
 
