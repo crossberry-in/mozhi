@@ -16,6 +16,7 @@ import {
   PackageCheck,
   Waypoints,
 } from "lucide-react";
+import { ActivityFeed } from "@/components/activity-feed";
 import { ExampleWindow, Faq, InstallCommand } from "@/components/ui";
 
 export default function Home() {
@@ -110,6 +111,7 @@ export default function Home() {
           </span>
         </div>
       </section>
+      <ActivityFeed />
       <section className="principles-strip">
         <div className="container">
           <span>
