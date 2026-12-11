@@ -1,3 +1,30 @@
+## [3.16.0] — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks)
+
+### Added
+
+- MZX ABI v2 behind an explicit compatibility boundary: optional
+  `mz_module_init2(const mz_host_api*)` negotiation (v2 bind or
+  graceful v1 downgrade), `MZ_VALUE_CALLBACK` handles for Mozhi
+  functions passed to v2-bound exports, `mz_host_api` with host-owned
+  value constructors, `callback_invoke`/`callback_release` and
+  request scopes; optional `mz_module_capabilities()` (`MZX_CAP_CALLBACKS`).
+- `[mzx] abi = "2"` manifest stamp; container header ABI stamp tracks
+  the build tool's ABI level (informational).
+- Design + reference docs: `docs/MZX_ABI_V2.md`, MZX_MODULES.md §3.1.
+
+### Fixed
+
+- Runtime lock is now owner-thread recursive (callback → export →
+  nested callback chains no longer deadlock; the builtin web module
+  benefits too).
+- Future-ABI containers are rejected with an actionable message; v1
+  containers built by newer toolchains keep loading.
+
+### Compatibility
+
+- ABI v1 modules and containers are unchanged and fully supported.
+- A v2 module on a pre-3.16 runtime fails with PKG013 "update Mozhi".
+
 # Changelog
 
 All notable changes to the Mozhi programming language will be documented in this file.
