@@ -1,0 +1,234 @@
+# MZX library module — reusable build, validate and release workflow.
+#
+# Packages a compiled MZX module (.mzx container) from a package
+# repository and publishes it as a GitHub Release with a SHA-256
+# sidecar and a release manifest. The release is created ONLY when
+# compilation, container validation and module tests all pass.
+#
+# Usage (caller workflow in the package repository):
+#
+#   jobs:
+#     release:
+#       uses: crossberry-in/mozhi/.github/workflows/mzx-release.yml@main
+#       with:
+#         build_command: "make module-so"      # produces build/<name>.so
+#         test_command:  "make module-test"    # optional; non-zero fails the release
+#         mozhi_ref: "main"
+#       secrets: inherit
+#
+# Triggered by version tags (v1.0.0, v1.1.0, v2.0.0, ...) or manually
+# via workflow_dispatch. The tag must match the manifest version
+# (v1.2.3 <-> 1.2.3) when triggered by a tag.
+#
+# Permissions: least privilege — the build job only reads; only the
+# release job writes contents (the release).
+
+name: MZX module release
+
+on:
+  workflow_call:
+    inputs:
+      package_dir:
+        description: "Directory holding mozhi.toml (package root)"
+        required: false
+        default: "."
+        type: string
+      build_command:
+        description: "Command that compiles the module into build/<name>.so"
+        required: false
+        default: ""
+        type: string
+      test_command:
+        description: "Module loading/API tests (non-zero exit aborts the release)"
+        required: false
+        default: ""
+        type: string
+      smoke_import:
+        description: "Optional Mozhi smoke program run against the installed module"
+        required: false
+        default: ""
+        type: string
+      mozhi_ref:
+        description: "Mozhi runtime ref used for packaging/validation"
+        required: false
+        default: "main"
+        type: string
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and validate MZX module
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.meta.outputs.artifact }}
+      version: ${{ steps.meta.outputs.version }}
+      name: ${{ steps.meta.outputs.name }}
+    steps:
+      - name: Check out the package repository
+        uses: actions/checkout@v4
+
+      - name: Check out the Mozhi runtime
+        uses: actions/checkout@v4
+        with:
+          repository: crossberry-in/mozhi
+          ref: ${{ inputs.mozhi_ref }}
+          path: mozhi-runtime
+
+      - name: Read and validate mozhi.toml
+        id: meta
+        run: |
+          set -euo pipefail
+          DIR="${{ inputs.package_dir }}"
+          TOOLS=mozhi-runtime/scripts/mzx_release_tools.py
+          python3 "$TOOLS" validate-meta "$DIR/mozhi.toml" "${{ github.ref }}" \
+            --env-file "$RUNNER_TEMP/build-meta.env"
+          source "$RUNNER_TEMP/build-meta.env"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "version=$version"  >> "$GITHUB_OUTPUT"
+          echo "name=$name"        >> "$GITHUB_OUTPUT"
+
+      - name: Detect the implementation language and set up toolchains
+        run: |
+          set -euo pipefail
+          LANG_ID="$(python3 mozhi-runtime/scripts/mzx_release_tools.py \
+                     detect-language "${{ inputs.package_dir }}/mozhi.toml")"
+          echo "language: ${LANG_ID:-<build_command only>}"
+          case "$LANG_ID" in
+            rust) echo "RUST_SETUP=1" >> "$GITHUB_ENV" ;;
+            go)   echo "GO_SETUP=1" >> "$GITHUB_ENV" ;;
+            c|cpp|c++|"") : ;;  # gcc/g++ are preinstalled on ubuntu-latest
+          esac
+
+      - name: Install Rust toolchain
+        if: env.RUST_SETUP == '1'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Go toolchain
+        if: env.GO_SETUP == '1'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Compile the module into build/<name>.so
+        run: |
+          set -euo pipefail
+          DIR="${{ inputs.package_dir }}"
+          source "$RUNNER_TEMP/build-meta.env"
+          if [ -n "${{ inputs.build_command }}" ]; then
+            bash -c "${{ inputs.build_command }}"
+          else
+            # default build: C/C++ sources in src/ -> build/<name>.so
+            mkdir -p build
+            case "$(python3 mozhi-runtime/scripts/mzx_release_tools.py \
+                    detect-language "$DIR/mozhi.toml")" in
+              c)          cc -shared -fPIC -O2 -Iinclude -o "build/$name.so" src/*.c ;;
+              cpp|c++)    c++ -shared -fPIC -O2 -Iinclude -o "build/$name.so" src/*.cpp ;;
+              *) echo "::error::set build_command for this language"; exit 1 ;;
+            esac
+          fi
+          test -f "build/$name.so" || { echo "::error::build/<name>.so missing"; exit 1; }
+
+      - name: Build the Mozhi interpreter
+        run: make -C mozhi-runtime/interpreter -j"$(nproc)" MOZHI_NATIVE=0
+
+      - name: Package the MZX library container
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/build-meta.env"
+          mozhi-runtime/interpreter/build/mozhi pkg build --format mzx "${{ inputs.package_dir }}"
+          test -f "${{ inputs.package_dir }}/build/$artifact"
+
+      - name: Validate the container (integrity, ABI, identity — no execution)
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/build-meta.env"
+          MZ=mozhi-runtime/interpreter/build/mozhi
+          "$MZ" pkg verify "${{ inputs.package_dir }}/build/$artifact"
+          "$MZ" pkg inspect "${{ inputs.package_dir }}/build/$artifact"
+
+      - name: Install binary-only and run module tests
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/build-meta.env"
+          MZ=mozhi-runtime/interpreter/build/mozhi
+          export MOZHI_PACKAGES="$RUNNER_TEMP/pkgs"
+          export MOZHI_HOME="$RUNNER_TEMP/mozhi-home"
+          mkdir -p "$MOZHI_PACKAGES"
+          "$MZ" i "${{ inputs.package_dir }}" --root "$MOZHI_PACKAGES"
+          test -f "$MOZHI_PACKAGES/$name/$artifact"
+          if find "$MOZHI_PACKAGES/$name" \( -name '*.c' -o -name '*.h' \
+              -o -name '*.rs' -o -name '*.go' -o -name '*.mz' \) | grep -q .; then
+            echo "::error::source files leaked into the binary-only install"; exit 1
+          fi
+          if [ -n "${{ inputs.smoke_import }}" ]; then
+            printf '%s\n' "${{ inputs.smoke_import }}" > "$RUNNER_TEMP/smoke.mz"
+            (cd "$RUNNER_TEMP" && "$MZ" smoke.mz)
+          fi
+          if [ -n "${{ inputs.test_command }}" ]; then
+            bash -c "${{ inputs.test_command }}"
+          fi
+
+      - name: Generate SHA-256 checksums
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/build-meta.env"
+          cd "${{ inputs.package_dir }}/build"
+          sha256sum "$artifact" > "$artifact.sha256"
+
+      - name: Write the release manifest
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/build-meta.env"
+          ART="${{ inputs.package_dir }}/build/$artifact"
+          SHA="$(cut -d' ' -f1 "$ART.sha256")"
+          PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m \
+                     | sed 's/^amd64$/x86_64/; s/^aarch64$/arm64/')"
+          python3 mozhi-runtime/scripts/mzx_release_tools.py release-manifest \
+            "$name" "$version" "$artifact" "$SHA" "$PLATFORM" \
+            > "${{ inputs.package_dir }}/build/release-manifest.json"
+          cat "${{ inputs.package_dir }}/build/release-manifest.json"
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: mzx-release
+          path: |
+            ${{ inputs.package_dir }}/build/${{ steps.meta.outputs.artifact }}
+            ${{ inputs.package_dir }}/build/${{ steps.meta.outputs.artifact }}.sha256
+            ${{ inputs.package_dir }}/build/release-manifest.json
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: success() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: mzx-release
+          path: dist
+
+      - name: Publish the release with the .mzx artifact and metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "MZX module release $TAG" \
+              --generate-notes --verify-tag
+          gh release upload "$TAG" dist/* --clobber
