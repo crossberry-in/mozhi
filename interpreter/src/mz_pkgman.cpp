@@ -3513,18 +3513,20 @@ static int pkg_sub_clean(int argc, char** argv) {
 
 int cmd_pkg(int argc, char** argv) {
     if (argc < 1) {
-        printf("usage: mz pkg <create|build|verify|inspect|info|list|clean> [args]\n\n"
+        printf("usage: mz pkg <install|create|build|verify|inspect|info|list|clean> [args]\n\n"
+               "  mz pkg install <source>...   same as 'mz install' (binary MZX or source)\n"
                "  mz pkg create <name>         scaffold a new package\n"
-               "  mz pkg build <pkg> [--format source]\n"
-               "                               validate the package and record exports\n"
+               "  mz pkg build <pkg> [--format source|mzx]\n"
+               "                               validate / compile / wrap the package\n"
                "  mz pkg verify <pkg>          manifest + sources + dependencies check\n"
-               "  mz pkg inspect <pkg>         manifest, source, exports\n"
+               "  mz pkg inspect <pkg>         manifest, source, exports (no execution)\n"
                "  mz pkg info [name]           pkg.json registry (or one package's detail)\n"
                "  mz pkg list                  installed packages\n"
                "  mz pkg clean                 remove leftover staging directories\n");
         return 0;
     }
     string sub = argv[0];
+    if (sub == "install" || sub == "i") return cmd_install(argc - 1, argv + 1);
     if (sub == "create") return pkg_sub_create(argc - 1, argv + 1);
     if (sub == "build") return pkg_sub_build(argc - 1, argv + 1);
     if (sub == "verify") return pkg_sub_verify(argc - 1, argv + 1);

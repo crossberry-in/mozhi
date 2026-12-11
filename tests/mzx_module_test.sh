@@ -743,6 +743,13 @@ OUT="$(cd "$WORK/app" && "$MZ" p_tplat.mz 2>&1)"
 [ "$OUT" = "42" ] && ok || fail "import after platform-table install: got [$OUT]"
 "$MZ" uninstall hello-mod > /dev/null 2>&1
 
+# 19a'. the same install through the `mz pkg install` alias
+"$MZ" pkg install "$PKGPLAT" --root "$MOZHI_PACKAGES" > "$WORK/p1b.out" 2>&1
+expect_eq "mz pkg install alias exits 0" "0" "$?"
+expect_has "mz pkg install alias installs" \
+    "installed hello-mod 1.0.0 (binary-only" "$WORK/p1b.out"
+"$MZ" uninstall hello-mod > /dev/null 2>&1
+
 # 19b. platforms table WITHOUT an entry for this machine and no default
 #      artifact → PKG013 fail-closed listing the published platforms
 if [ -f "$WORK/hello-mod-aarch64.mzx" ]; then
