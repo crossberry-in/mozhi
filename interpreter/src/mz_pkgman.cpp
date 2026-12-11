@@ -994,6 +994,7 @@ static bool parse_source(const string& raw, PkgSource* out, string* err) {
     /* local path: contains '/', './', '~' or ends with a known archive ext */
     if (s.rfind("./", 0) == 0 || s.rfind("/", 0) == 0 ||
         s.rfind("../", 0) == 0 || s.rfind("~/", 0) == 0 ||
+        s == "." || s == ".." ||           /* bare relative dirs: mz i . */
         (s.find(".tar.gz") == s.size() - 7 && s.size() > 7) ||
         (s.rfind(".tgz") == s.size() - 4 && s.size() > 4)) {
         out->is_local = true;
@@ -3275,8 +3276,10 @@ static int pkg_build_mzx(const string& dir, const Manifest& m,
     /* defense in depth: re-read and verify the written container */
     MzxContainer check;
     if (mzx_container_read(out_path.c_str(), &check, ebuf, sizeof(ebuf)) != 0) {
-        pkg_diag("PKG012", string("written container failed verification: ") + ebuf,
-                 ("delete build/" + artifact + " and rebuild").c_str());
+        remove(out_path.c_str()); /* refuse to leave a broken artifact behind */
+        pkg_diag("PKG012", string("written container failed verification: ") + ebuf
+                           + " — the broken artifact was deleted",
+                 NULL);
         return 1;
     }
     int declared = check.export_count;

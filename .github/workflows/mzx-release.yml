@@ -103,11 +103,20 @@ jobs:
           ref: ${{ inputs.mozhi_ref }}
           path: mozhi-runtime
 
+      # Resolve package_dir to an absolute path once: bare relative dirs
+      # (".", "pkg/") must install and package identically on every leg.
+      - name: Resolve the absolute package directory
+        run: |
+          set -euo pipefail
+          PKG_DIR="$(cd "${{ inputs.package_dir }}" && pwd)"
+          echo "package dir: $PKG_DIR"
+          echo "PKG_DIR=$PKG_DIR" >> "$GITHUB_ENV"
+
       - name: Read and validate mozhi.toml
         id: meta
         run: |
           set -euo pipefail
-          DIR="${{ inputs.package_dir }}"
+          DIR="${{ env.PKG_DIR }}"
           TOOLS=mozhi-runtime/scripts/mzx_release_tools.py
           python3 "$TOOLS" validate-meta "$DIR/mozhi.toml" "${{ github.ref }}" \
             --env-file "$RUNNER_TEMP/build-meta.env"
@@ -120,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           LANG_ID="$(python3 mozhi-runtime/scripts/mzx_release_tools.py \
-                     detect-language "${{ inputs.package_dir }}/mozhi.toml")"
+                     detect-language "${{ env.PKG_DIR }}/mozhi.toml")"
           echo "language: ${LANG_ID:-<build_command only>}"
           case "$LANG_ID" in
             rust) echo "RUST_SETUP=1" >> "$GITHUB_ENV" ;;
@@ -141,7 +150,7 @@ jobs:
       - name: Compile the module into build/<name>.so
         run: |
           set -euo pipefail
-          DIR="${{ inputs.package_dir }}"
+          DIR="${{ env.PKG_DIR }}"
           source "$RUNNER_TEMP/build-meta.env"
           if [ -n "${{ inputs.build_command }}" ]; then
             bash -c "${{ inputs.build_command }}"
@@ -174,7 +183,7 @@ jobs:
           TRIPLE="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/^amd64$/x86_64/')"
           echo "triple=$TRIPLE" >> "$GITHUB_OUTPUT"
           ART="$(python3 mozhi-runtime/scripts/mzx_release_tools.py \
-                  platform-artifact "${{ inputs.package_dir }}/mozhi.toml" "$TRIPLE")"
+                  platform-artifact "${{ env.PKG_DIR }}/mozhi.toml" "$TRIPLE")"
           if [ -z "$ART" ]; then
             ART="$(sed -n 's/^artifact=//p' "$RUNNER_TEMP/build-meta.env")"
           fi
@@ -186,14 +195,14 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
-          mozhi-runtime/interpreter/build/mozhi pkg build --format mzx "${{ inputs.package_dir }}"
-          test -f "${{ inputs.package_dir }}/build/$artifact"
+          mozhi-runtime/interpreter/build/mozhi pkg build --format mzx "${{ env.PKG_DIR }}"
+          test -f "${{ env.PKG_DIR }}/build/$artifact"
 
       - name: Validate the container (integrity, ABI, identity — no execution)
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
-          DIR="${{ inputs.package_dir }}"
+          DIR="${{ env.PKG_DIR }}"
           MZ=mozhi-runtime/interpreter/build/mozhi
           "$MZ" pkg verify "$DIR/build/$artifact"
           "$MZ" pkg inspect "$DIR/build/$artifact"
@@ -202,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
-          DIR="${{ inputs.package_dir }}"
+          DIR="${{ env.PKG_DIR }}"
           MZ=mozhi-runtime/interpreter/build/mozhi
           export MOZHI_PACKAGES="$RUNNER_TEMP/pkgs"
           export MOZHI_HOME="$RUNNER_TEMP/mozhi-home"
@@ -225,7 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
-          cd "${{ inputs.package_dir }}/build"
+          cd "${{ env.PKG_DIR }}/build"
           sha256sum "$artifact" > "$artifact.sha256"
 
       # Per-platform fragment; the release job merges them into
@@ -234,22 +243,22 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/build-meta.env"
-          ART="${{ inputs.package_dir }}/build/$artifact"
+          ART="${{ env.PKG_DIR }}/build/$artifact"
           SHA="$(cut -d' ' -f1 "$ART.sha256")"
           python3 mozhi-runtime/scripts/mzx_release_tools.py release-manifest \
             "$name" "$version" "$artifact" "$SHA" \
             "${{ steps.plat.outputs.triple }}" \
-            > "${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
-          cat "${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
+            > "${{ env.PKG_DIR }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
+          cat "${{ env.PKG_DIR }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json"
 
       - name: Upload build outputs (per-platform bundle)
         uses: actions/upload-artifact@v4
         with:
           name: mzx-release-${{ steps.plat.outputs.triple }}
           path: |
-            ${{ inputs.package_dir }}/build/${{ env.artifact }}
-            ${{ inputs.package_dir }}/build/${{ env.artifact }}.sha256
-            ${{ inputs.package_dir }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json
+            ${{ env.PKG_DIR }}/build/${{ env.artifact }}
+            ${{ env.PKG_DIR }}/build/${{ env.artifact }}.sha256
+            ${{ env.PKG_DIR }}/build/release-manifest.${{ steps.plat.outputs.triple }}.json
           if-no-files-found: error
 
   release:

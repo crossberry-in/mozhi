@@ -370,7 +370,11 @@ and `ubuntu-24.04-arm` legs natively (per-platform `.sha256` sidecars,
 merged `release-manifest.json`). Two legs that would publish the same
 filename fail the release. For manual cross builds, `MOZHI_MZX_PLATFORM`
 stamps the container's platform metadata — the payload must really
-target that platform, every load-time check fails closed on a lie.
+target that platform: the container layer cross-checks the payload's
+binary format AND machine architecture against the stamped triple, so
+a lie (an x86_64 payload stamped `linux-aarch64`) is rejected with
+PKG012 by `pkg build`, `pkg verify`, `pkg inspect`, install and import
+— the broken artifact is never left behind, let alone executed.
 
 ## 9. Security
 

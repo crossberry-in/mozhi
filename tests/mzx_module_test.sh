@@ -231,12 +231,21 @@ t = bytearray(src); t[-100] ^= 0x01
 open(work + "/tampered.mzx", "wb").write(bytes(t))
 # truncated container
 open(work + "/truncated.mzx", "wb").write(src[:len(src) // 2])
-# platform mismatch (checksum-consistent)
+# platform mismatch (checksum-consistent): x86_64 payload stamped
+# 'sunos-sparc' — a LIE the container layer now rejects with PKG012
+# before the host-platform (PKG013) check ever runs
 so_bytes = bytearray(src)
 meta_size = struct.unpack_from('<I', so_bytes, 52)[0]
 payload = bytes(so_bytes[160 + meta_size:])
 open(work + "/wrongplatform.mzx", "wb").write(
     build_container(meta_for("wrongplat"), "sunos-sparc", payload))
+# honest foreign platform: same payload bytes but e_machine patched to
+# EM_SPARC (2) so the container is self-consistent — install must still
+# reject it with PKG013 (built for another machine)
+foreign_payload = bytearray(payload)
+foreign_payload[18:20] = b'\x02\x00'
+open(work + "/wrongplatform-honest.mzx", "wb").write(
+    build_container(meta_for("wrongplat"), "sunos-sparc", bytes(foreign_payload)))
 # ABI mismatch (checksum-consistent)
 open(work + "/wrongabi.mzx", "wb").write(
     build_container(meta_for("hello-mod"), "linux-x86_64", payload, abi=2))
@@ -261,10 +270,14 @@ expect_has "ABI mismatch rejected" "module ABI 2 newer than runtime ABI 1" "$WOR
 "$MZ" pkg verify "$WORK/program.mzx" > "$WORK/t4.out" 2>&1
 expect_has "MZX 2.0 program rejected as library" "not an importable MZX library module" "$WORK/t4.out"
 
-# platform mismatch must fail at install time (PKG013)
+"$MZ" pkg verify "$WORK/wrongplatform.mzx" > "$WORK/t5b.out" 2>&1
+expect_has "stamped platform lie rejected" "payload/platform mismatch" "$WORK/t5b.out"
+
+# platform mismatch must fail at install time (PKG013) — honest container
+# for a foreign machine (self-consistent payload, different platform)
 BADPKG="$WORK/pkg/wrongplat"
 mkdir -p "$BADPKG"
-cp "$WORK/wrongplatform.mzx" "$BADPKG/wrongplat.mzx"
+cp "$WORK/wrongplatform-honest.mzx" "$BADPKG/wrongplat.mzx"
 cat > "$BADPKG/mozhi.toml" <<'EOF'
 [package]
 name = "wrongplat"
@@ -288,7 +301,8 @@ EOF
 "$MZ" i "$BADPKG" --root "$MOZHI_PACKAGES" > "$WORK/t5.out" 2>&1
 expect_has "platform mismatch install rejected" "PKG013" "$WORK/t5.out"
 
-# invalid payload rejected before dlopen (pre-checked magic)
+# invalid payload rejected before dlopen (container-level check now
+# catches a non-binary payload at verification, PKG012)
 BADSO="$MOZHI_PACKAGES/badso"
 mkdir -p "$BADSO"
 cp "$WORK/not-so.mzx" "$BADSO/badso.mzx"
@@ -306,7 +320,7 @@ EOF
 cat > "$WORK/app/t_badso.mz" <<'EOF'
 import badso
 EOF
-(cd "$WORK/app" && "$MZ" t_badso.mz 2>&1) | grep -q "not a valid shared library" && ok || fail "invalid payload rejected pre-dlopen"
+(cd "$WORK/app" && "$MZ" t_badso.mz 2>&1) | grep -q "payload/platform mismatch" && ok || fail "invalid payload rejected pre-dlopen"
 
 # checksum-sidecar rejection: binary-only install without artifact must fail
 NOPKG="$WORK/pkg/noartifact"
@@ -822,12 +836,15 @@ sed 's/linux-aarch64 = "hello-mod-aarch64.mzx"/bad triple! = "x.mzx"/' \
 expect_has "invalid platform triple rejected" "not a platform triple" "$WORK/p4.out"
 
 # 19d. MOZHI_MZX_PLATFORM stamps the container platform (cross-build
-#      metadata); inspect reports the stamped triple without executing
-if [ "$NATIVE_PLAT" != "linux-aarch64" ]; then
+#      metadata). An honest stamp (payload really targets the platform)
+#      builds and verifies; a lying stamp (host payload stamped as a
+#      foreign arch) fails closed with PKG012 at build/verify time.
+CROSS_GCC="$(command -v aarch64-linux-gnu-gcc || true)"
+if [ -n "$CROSS_GCC" ] && [ "$NATIVE_PLAT" != "linux-aarch64" ]; then
     PKGST="$WORK/pkg/platstamp"
     mkdir -p "$PKGST/build"
     cp "$REPO_ROOT/tests/fixtures/mzx-hello-mod/module/hello_module.c" "$PKGST/module.c"
-    cc -shared -fPIC -I"$INTERP_INC" "$PKGST/module.c" \
+    "$CROSS_GCC" -shared -fPIC -I"$INTERP_INC" "$PKGST/module.c" \
         -o "$PKGST/build/hello-mod.so" 2> "$WORK/stamp_cc.err"
     if [ $? -eq 0 ]; then
         cat > "$PKGST/mozhi.toml" <<'EOF'
@@ -862,7 +879,42 @@ EOF
         ok; ok; ok; ok
     fi
 else
-    ok; ok; ok; ok
+    # no cross compiler: assert the LIE is rejected instead — a host
+    # payload stamped as linux-aarch64 must fail the post-write verify
+    PKGST="$WORK/pkg/platlie"
+    mkdir -p "$PKGST/build"
+    cp "$REPO_ROOT/tests/fixtures/mzx-hello-mod/module/hello_module.c" "$PKGST/module.c"
+    cc -shared -fPIC -I"$INTERP_INC" "$PKGST/module.c" \
+        -o "$PKGST/build/hello-mod.so" 2> "$WORK/stamp_cc.err"
+    if [ $? -eq 0 ]; then
+        cat > "$PKGST/mozhi.toml" <<'EOF'
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+        MOZHI_MZX_PLATFORM=linux-aarch64 "$MZ" pkg build --format mzx "$PKGST" \
+            > "$WORK/p5.out" 2>&1
+        expect_eq "stamped platform lie exits nonzero" "1" "$?"
+        expect_has "stamped platform lie reports PKG012" \
+            "PKG012" "$WORK/p5.out"
+        [ -f "$PKGST/build/hello-mod.mzx" ] && fail "lying container left behind" || ok
+        ok
+    else
+        ok; ok; ok; ok
+    fi
 fi
 
 echo "mzx_module: $PASS passed, $FAIL failed"

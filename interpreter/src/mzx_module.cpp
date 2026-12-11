@@ -296,6 +296,10 @@ void mzx_payload_sha256_hex(const MzxContainer* c, char out[65]) {
     sha256_hex(c->payload_sha256, out);
 }
 
+static int payload_matches_platform(const unsigned char* p, size_t plen,
+                                    const char* platform, char* reason,
+                                    size_t rlen);
+
 int mzx_container_read(const char* path, MzxContainer* c,
                        char* errbuf, size_t errlen) {
     memset(c, 0, sizeof(*c));
@@ -405,6 +409,18 @@ int mzx_container_read(const char* path, MzxContainer* c,
     if (memcmp(cont_sha, b + 104, 32) != 0) {
         set_err(errbuf, errlen, "container SHA-256 mismatch (PKG012)");
         return -1;
+    }
+
+    /* self-consistency: the declared platform triple must match the
+     * payload binary format and machine architecture (PKG012) */
+    {
+        char reason[160];
+        if (!payload_matches_platform(b + payload_off, (size_t)payload_size,
+                                      platform, reason, sizeof(reason))) {
+            set_err(errbuf, errlen,
+                    "payload/platform mismatch: %s (PKG012)", reason);
+            return -1;
+        }
     }
 
     std::vector<char> meta((size_t)meta_size + 1);
@@ -940,22 +956,98 @@ int mzx_is_container_path(const char* path) {
 
 /* Verify the payload looks like a shared library for this platform
  * before it is ever written to disk or dlopen()ed. */
-static int payload_magic_ok(const MzxContainer& c, const char* platform) {
-    if (c.payload_size < 4) return 0;
-    const unsigned char* p = c.payload;
-    if (strncmp(platform, "linux-", 6) == 0 ||
-        strncmp(platform, "windows-", 8) == 0) {
-        return p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F';
+/* Platform <-> payload consistency: the container's own platform triple
+ * must agree with the binary format AND the machine architecture of its
+ * payload. A x86_64 payload stamped 'linux-aarch64' must fail closed at
+ * verify/inspect/install time, not only when dlopen finally chokes.
+ * Returns 1 = consistent, 0 = contradicts (reason filled). Unknown
+ * formats (e.g. FAT Mach-O bundles) pass — dlopen stays the authority. */
+static int payload_matches_platform(const unsigned char* p, size_t plen,
+                                    const char* platform, char* reason,
+                                    size_t rlen) {
+    if (plen < 4) {
+        snprintf(reason, rlen, "payload smaller than any binary format");
+        return 0;
     }
-    if (strncmp(platform, "darwin-", 7) == 0) {
-        unsigned long m = ((unsigned long)p[0] << 24) | ((unsigned long)p[1] << 16) |
+    const char* dash = platform ? strrchr(platform, '-') : NULL;
+    const char* arch = dash ? dash + 1 : "";
+    unsigned long em = 0, mh_cpu = 0;
+    int is_elf = p[0] == 0x7f && p[1] == 'E' && p[2] == 'L' && p[3] == 'F';
+    unsigned long magic = ((unsigned long)p[0] << 24) |
+                          ((unsigned long)p[1] << 16) |
                           ((unsigned long)p[2] << 8) | (unsigned long)p[3];
-        /* MH_MAGIC / MH_CIGAM / MH_MAGIC_64 / MH_CIGAM_64 / FAT */
-        return m == 0xfeedface || m == 0xcefaedfe ||
-               m == 0xfeedfacf || m == 0xcffaedfe ||
-               m == 0xcafebabe || m == 0xbebafeca;
+    int is_macho = (magic == 0xfeedfacf || magic == 0xcffaedfe ||
+                    magic == 0xfeedface || magic == 0xcefaedfe);
+    int is_fat   = (magic == 0xcafebabe || magic == 0xbebafeca);
+    if (!is_elf && !is_macho && !is_fat) {
+        snprintf(reason, rlen, "payload is not an ELF, Mach-O or FAT binary");
+        return 0;
     }
-    return 1; /* unknown platform id: rely on dlopen failure */
+    if (is_fat) return 1; /* multi-arch bundle: arch cannot be cheaply read */
+    if (is_elf) {
+        if (plen < 20) {
+            snprintf(reason, rlen, "ELF payload truncated before e_machine");
+            return 0;
+        }
+        em = (unsigned long)p[18] | ((unsigned long)p[19] << 8);
+        if (strncmp(platform, "darwin-", 7) == 0) {
+            snprintf(reason, rlen, "ELF payload in a darwin container");
+            return 0;
+        }
+        if (em == 62) {
+            if (strcmp(arch, "x86_64") != 0 && strcmp(arch, "amd64") != 0) {
+                snprintf(reason, rlen, "x86_64 payload does not match "
+                                        "platform '%s'", platform);
+                return 0;
+            }
+            return 1;
+        }
+        if (em == 183) {
+            if (strcmp(arch, "aarch64") != 0 && strcmp(arch, "arm64") != 0) {
+                snprintf(reason, rlen, "aarch64 payload does not match "
+                                        "platform '%s'", platform);
+                return 0;
+            }
+            return 1;
+        }
+        return 1; /* other machines: rely on dlopen failure */
+    }
+    /* 64-bit Mach-O: cputype at offset 4 (host byte order = magic order) */
+    if (plen < 8) {
+        snprintf(reason, rlen, "Mach-O payload truncated before cputype");
+        return 0;
+    }
+    mh_cpu = ((unsigned long)p[4] << 24) | ((unsigned long)p[5] << 16) |
+             ((unsigned long)p[6] << 8) | (unsigned long)p[7];
+    int little = (magic == 0xcffaedfe || magic == 0xcefaedfe);
+    if (little) mh_cpu = __builtin_bswap32((unsigned)mh_cpu);
+    if (strncmp(platform, "darwin-", 7) != 0) {
+        snprintf(reason, rlen, "Mach-O payload in a non-darwin container");
+        return 0;
+    }
+    if (mh_cpu == 0x01000007) {
+        if (strcmp(arch, "x86_64") != 0 && strcmp(arch, "amd64") != 0) {
+            snprintf(reason, rlen, "x86_64 payload does not match "
+                                    "platform '%s'", platform);
+            return 0;
+        }
+        return 1;
+    }
+    if (mh_cpu == 0x0100000C) {
+        if (strcmp(arch, "arm64") != 0 && strcmp(arch, "aarch64") != 0) {
+            snprintf(reason, rlen, "arm64 payload does not match "
+                                    "platform '%s'", platform);
+            return 0;
+        }
+        return 1;
+    }
+    return 1; /* other cputypes: rely on dlopen failure */
+}
+
+static int payload_magic_ok(const MzxContainer& c, const char* platform) {
+    char reason[160];
+    return payload_matches_platform(c.payload, c.payload_size, platform,
+                                    reason, sizeof(reason));
 }
 
 /* Build a fresh OBJ_MODULE wrapper from an already-initialized instance.
