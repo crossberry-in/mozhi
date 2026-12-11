@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   title: "Install Mozhi",
   description:
     "Official compiled Mozhi installer for Linux x86_64 and ARM64. Verified native 3.12.0 downloads, home-only installation, updates and safe removal.",
-  alternates: { canonical: "https://cbmozhi.netlify.app/install" },
+  alternates: { canonical: "https://crossberry.vercel.app/install" },
 };
 
 export default function Install() {
