@@ -73,7 +73,15 @@ def main() -> int:
 
     items.sort(key=lambda item: item.get("committed_at") or "", reverse=True)
     items = items[:20]
-    updated_at = datetime.now(timezone.utc).isoformat()
+    activity_path = OUT / "activity.json"
+    previous = {}
+    if activity_path.exists():
+        try:
+            previous = json.loads(activity_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+    same_items = previous.get("items") == items and previous.get("repositories") == list(REPOSITORIES)
+    updated_at = previous.get("updated_at") if same_items else datetime.now(timezone.utc).isoformat()
     activity = {
         "ok": True,
         "updated_at": updated_at,
@@ -92,7 +100,7 @@ def main() -> int:
     }
 
     changed = write_if_changed(OUT / "activity.json", activity)
-    # Health changes only when the feed changes, preventing unnecessary deploys.
+    # Keep the timestamp stable when commits are unchanged, avoiding needless site deploys.
     write_if_changed(OUT / "health.json", health)
     print(f"Activity entries: {len(items)}; feed changed: {changed}")
     return 0
