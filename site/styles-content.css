@@ -1293,7 +1293,9 @@
   background: #f0f3eb;
   border-block: 1px solid #e1e7d9;
 }
-.activity-inner { max-width: 1050px; }
+.activity-inner {
+  max-width: 1050px;
+}
 .activity-heading {
   display: flex;
   align-items: end;
@@ -1311,14 +1313,18 @@
   color: #64705e;
   font-size: 12px;
 }
-.activity-health, .activity-foot, .activity-foot a {
+.activity-health,
+.activity-foot,
+.activity-foot a {
   display: flex;
   align-items: center;
   gap: 8px;
   color: #65705e;
   font-size: 10px;
 }
-.activity-dot-off { background: #b47a45; }
+.activity-dot-off {
+  background: #b47a45;
+}
 .activity-list {
   border: 1px solid #dfe6d7;
   border-radius: 8px;
@@ -1331,7 +1337,9 @@
   padding: 16px 19px;
   border-bottom: 1px solid #e8ece3;
 }
-.activity-item:last-child { border-bottom: 0; }
+.activity-item:last-child {
+  border-bottom: 0;
+}
 .activity-icon {
   width: 31px;
   height: 31px;
@@ -1342,7 +1350,10 @@
   background: #edf3e6;
   color: #52714a;
 }
-.activity-content { min-width: 0; flex: 1; }
+.activity-content {
+  min-width: 0;
+  flex: 1;
+}
 .activity-message {
   display: inline-flex;
   align-items: center;
@@ -1352,7 +1363,10 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.activity-message:hover, .activity-foot a:hover { color: #276347; }
+.activity-message:hover,
+.activity-foot a:hover {
+  color: #276347;
+}
 .activity-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1361,7 +1375,9 @@
   color: #798174;
   font-size: 9px;
 }
-.activity-meta code { font: 9px var(--mono); }
+.activity-meta code {
+  font: 9px var(--mono);
+}
 .activity-empty {
   padding: 22px;
   color: #687260;
@@ -1372,10 +1388,22 @@
   justify-content: space-between;
   padding: 14px 2px 0;
 }
-.activity-foot a { color: #526b45; }
+.activity-foot a {
+  color: #526b45;
+}
 @media (max-width: 650px) {
-  .activity-heading { align-items: flex-start; flex-direction: column; }
-  .activity-heading h2 { font-size: 26px; }
-  .activity-item { padding: 13px; }
-  .activity-foot { align-items: flex-start; flex-direction: column; }
+  .activity-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .activity-heading h2 {
+    font-size: 26px;
+  }
+  .activity-item {
+    padding: 13px;
+  }
+  .activity-foot {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
