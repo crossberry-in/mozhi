@@ -61,6 +61,21 @@ Test totals in this tree: `mzx_module_test.sh` **80/80** (incl. §15–18 single
 
 ## 2026-12-12 (latest): MZX ABI v2 — dynamic per-request Mozhi callbacks
 
+**RELEASED**: Mozhi **v3.16.0** (runtime, released by CI — mozhi-doc
+`releases/latest` resolves v3.16.0, 12 assets, checksum-verified
+download smoke-tested: installed the v2 container, dynamic handler
+served live HTTP from the released binary) and Mz-http **v1.1.0**
+(module, released by CI —
+`github.com/crossberry-in/Mz-http/releases/tag/v1.1.0`: both
+`mz-http-linux-x86_64.mzx` + `mz-http-linux-aarch64.mzx` with .sha256
+sidecars + merged `release-manifest.json` (abi: 2); checksums verified
+against the sidecars after download). Both platform CI legs green on
+the released code (validation dispatch run 48894068752 + release run
+48895307554; the arm64 leg ran the full 31-check suite on real
+aarch64 hardware). Local aarch64 cross-verification additionally
+performed with an extracted cross-gcc (payload `e_machine=183`,
+honest `linux-aarch64` stamp).
+
 Shipped on the runtime and on Mz-http v1.1.0. Design:
 `docs/MZX_ABI_V2.md` (audit findings + negotiation + ownership rules).
 Runtime docs: MZX_MODULES.md §3.1.
