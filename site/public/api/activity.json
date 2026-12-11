@@ -1,11 +1,41 @@
 {
   "ok": true,
-  "updated_at": "2026-12-11T19:53:06.769845+00:00",
+  "updated_at": "2026-12-11T19:53:42.734568+00:00",
   "repositories": [
     "crossberry-in/mozhi",
     "crossberry-in/mozhi-doc"
   ],
   "items": [
+    {
+      "sha": "48976129243e9e6791d2a8402f6afada6e55c64d",
+      "short_sha": "4897612",
+      "message": "Update official install page canonical URL",
+      "author": "crossberry-in",
+      "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
+      "committed_at": "2026-12-11T19:53:15Z",
+      "url": "https://github.com/crossberry-in/mozhi/commit/48976129243e9e6791d2a8402f6afada6e55c64d",
+      "repository": "crossberry-in/mozhi"
+    },
+    {
+      "sha": "f4aca7f12fb0ccd058eda5dd035f5ad5e4d349ea",
+      "short_sha": "f4aca7f",
+      "message": "Format activity feed styles for site quality checks",
+      "author": "crossberry-in",
+      "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
+      "committed_at": "2026-12-11T19:53:09Z",
+      "url": "https://github.com/crossberry-in/mozhi/commit/f4aca7f12fb0ccd058eda5dd035f5ad5e4d349ea",
+      "repository": "crossberry-in/mozhi"
+    },
+    {
+      "sha": "1ce9f652750561624513f93384fbd09bbc328dd0",
+      "short_sha": "1ce9f65",
+      "message": "chore(site): refresh GitHub activity feed",
+      "author": "github-actions[bot]",
+      "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
+      "committed_at": "2026-12-11T19:53:07Z",
+      "url": "https://github.com/crossberry-in/mozhi/commit/1ce9f652750561624513f93384fbd09bbc328dd0",
+      "repository": "crossberry-in/mozhi"
+    },
     {
       "sha": "328f85d3dc7fc3a01636023d40dca9726f5f69f7",
       "short_sha": "328f85d",
@@ -94,36 +124,6 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
       "committed_at": "2026-12-11T19:52:01Z",
       "url": "https://github.com/crossberry-in/mozhi/commit/26d7370d3f975340f31e154dc2c6d3351f11c350",
-      "repository": "crossberry-in/mozhi"
-    },
-    {
-      "sha": "26f512a500d458aa5b70979ac3aa6c2cc3ac168f",
-      "short_sha": "26f512a",
-      "message": "Show latest Mozhi and documentation commits on homepage",
-      "author": "crossberry-in",
-      "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
-      "committed_at": "2026-12-11T19:51:58Z",
-      "url": "https://github.com/crossberry-in/mozhi/commit/26f512a500d458aa5b70979ac3aa6c2cc3ac168f",
-      "repository": "crossberry-in/mozhi"
-    },
-    {
-      "sha": "ae4a4bb7b38f33fd58c1ffbd8563a23e049719fa",
-      "short_sha": "ae4a4bb",
-      "message": "Style the official site activity feed",
-      "author": "crossberry-in",
-      "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
-      "committed_at": "2026-12-11T19:51:49Z",
-      "url": "https://github.com/crossberry-in/mozhi/commit/ae4a4bb7b38f33fd58c1ffbd8563a23e049719fa",
-      "repository": "crossberry-in/mozhi"
-    },
-    {
-      "sha": "d43fa3c48c618ce1510ff604ecb70b00464070d3",
-      "short_sha": "d43fa3c",
-      "message": "Add live repository activity feed to official homepage",
-      "author": "crossberry-in",
-      "avatar_url": "https://avatars.githubusercontent.com/u/217699430?v=4",
-      "committed_at": "2026-12-11T19:51:46Z",
-      "url": "https://github.com/crossberry-in/mozhi/commit/d43fa3c48c618ce1510ff604ecb70b00464070d3",
       "repository": "crossberry-in/mozhi"
     },
     {
