@@ -145,6 +145,48 @@ C authors get ready-made constructors in
 Rust authors bind `mzx_abi.h` with `bindgen` and build a `cdylib`;
 Go authors use `-buildmode=c-shared` with cgo.
 
+### 3.1 Module ABI version 2 — dynamic Mozhi callbacks
+
+ABI v2 adds a module→host call direction: a Mozhi function can be
+handed to an export and invoked later (per HTTP request, per timer
+tick, ...). The full design is `docs/MZX_ABI_V2.md`; the short form:
+
+- `mz_module_init2(const mz_host_api* host)` (optional, preferred by
+  the loader when present) receives the host API; the module returns
+  its descriptor with `abi = MZX_ABI_LATEST` (2) to bind as v2, or
+  `abi = MZX_ABI_VERSION` (1) to downgrade to the plain v1 binding.
+  `MZX_ABI_VERSION` is frozen at 1 — a rebuilt v1 module still reports
+  1 and old runtimes keep loading it.
+- Passing a Mozhi function to an export of a v2-bound module converts
+  it to `MZ_VALUE_CALLBACK` (an opaque 64-bit handle in `as.i`, type 8;
+  never sent to v1 bindings). Only DIRECT arguments convert; a function
+  nested inside an array/map is rejected with a clear message.
+- `host->callback_invoke(handle, args, ctx, errbuf, errlen)` runs the
+  Mozhi callback serialized under the runtime lock (owner-thread
+  recursive — nested export→callback chains on one thread are safe).
+  It takes ownership of the host-allocated `args` array and `ctx`
+  value, and returns a host-allocated value: the handler's result
+  converted, or `MZ_VALUE_ERROR` when the handler failed. NULL +
+  errbuf only for host-side misuse (unknown/released handle).
+- `host->value_*` constructors allocate HOST memory; free trees with
+  `host->value_free` — never with the module's `mz_value_free`
+  (separate allocators, no cross-freeing).
+- `host->callback_release(handle)` frees a callback (deferred while an
+  invocation is in flight); unreleased handles are swept at process
+  exit after `mz_module_shutdown`.
+- `host->request_begin/request_end` bracket per-request scopes.
+- Optional `unsigned mz_module_capabilities(void)` reports intent
+  (`MZX_CAP_CALLBACKS`); recorded by the loader, shown by
+  `mz pkg inspect`.
+- Manifest: `[mzx] abi = "2"` stamps the container; the header field is
+  informational — the loader binds by the descriptor. A v2 module on a
+  pre-3.16 runtime fails with PKG013 "update Mozhi" (actionable), and a
+  container stamped newer than the runtime's ABI is rejected at
+  verify/install/import.
+
+Reference implementation: the Mz-http module (`on_request` — dynamic
+per-request Mozhi handlers with HTTP 500 on callback failure).
+
 ## 4. Manifest configuration (mozhi.toml)
 
 ```toml

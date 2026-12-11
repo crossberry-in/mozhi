@@ -57,3 +57,4 @@ bindings/**/target/
 bindings/tests/fixtures/*.mzx
 bindings/examples/mzx-portable/*.mzx
 bindings/examples/mzx-portable/*.sha256
+pkg.json

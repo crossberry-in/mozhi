@@ -551,9 +551,14 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
                       "mz_http)";
             return m;
         }
-        if (!m.mzx_abi.empty() && m.mzx_abi != "1") {
-            m.error = "manifest [mzx] abi must be \"1\" (the ABI this runtime "
-                      "implements)";
+        /* [mzx] abi: "1" = plain v1 exports; "2" = MZX_ABI_LATEST (the
+         * module uses the v2 host API, e.g. dynamic Mozhi callbacks).
+         * Newer values are rejected — the container would be unloadable
+         * by this runtime. The stamp is informational: the loader binds
+         * by the descriptor's abi at import. */
+        if (!m.mzx_abi.empty() && m.mzx_abi != "1" && m.mzx_abi != "2") {
+            m.error = "manifest [mzx] abi must be \"1\" or \"2\" (the ABI "
+                      "levels this runtime implements)";
             return m;
         }
         if (m.mzx_exports.empty()) {

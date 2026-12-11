@@ -59,6 +59,55 @@ Test totals in this tree: `mzx_module_test.sh` **80/80** (incl. §15–18 single
   invalid platform entries, stamping + inspect (**77/77**, up from
   64). `pkg_test.sh` 78/78, `pkg_native_test.sh` 80/80 unchanged.
 
+## 2026-12-12 (latest): MZX ABI v2 — dynamic per-request Mozhi callbacks
+
+Shipped on the runtime and on Mz-http v1.1.0. Design:
+`docs/MZX_ABI_V2.md` (audit findings + negotiation + ownership rules).
+Runtime docs: MZX_MODULES.md §3.1.
+
+- **Negotiation**: `MZX_ABI_VERSION` stays frozen at 1; new
+  `MZX_ABI_LATEST` = 2. Optional `mz_module_init2(const mz_host_api*)`
+  receives the host API and its descriptor decides the binding
+  (2 = v2 callbacks, 1 = graceful downgrade to v1). Optional
+  `mz_module_capabilities()` reports `MZX_CAP_CALLBACKS`.
+- **Callbacks**: Mozhi functions passed to v2-bound exports convert to
+  `MZ_VALUE_CALLBACK` handles (type 8, `as.i` — zero `mz_value` layout
+  change; never sent to v1 bindings; nested functions rejected with a
+  precise message). `host->callback_invoke` evaluates the handler under
+  the now owner-thread-recursive runtime lock, converts args/return via
+  the existing marshaling pair, and returns host-allocated values;
+  handler runtime errors surface as `MZ_VALUE_ERROR` (the adapter maps
+  them to HTTP 500 and keeps serving). `callback_release` is deferred
+  while in flight; the atexit sweep releases leaks after
+  `mz_module_shutdown`. Host value constructors copy strings — host and
+  module allocators never cross-free.
+- **Mz-http v1.1.0**: `on_request(app, handler)` dynamic per-request
+  Mozhi handlers (request map {method, path, query, client_ip, headers,
+  body} + ctx {request_id, server}; response map {status,
+  content_type, body} or a bare string); static routes (v1 surface)
+  unchanged and dispatched first; handler replacement releases the old
+  handle; `on_request(app, 0)` clears. C core gains a dynamic-handler
+  fallback and peer-IP capture. Vendored SDK header refreshed
+  (byte-identical). aarch64 cross-verified locally (extracted
+  cross-gcc: payload `e_machine=183`, honest `linux-aarch64` stamp,
+  container verifies ABI v2) — CI's real arm64 leg re-proves it.
+- **Tests**: Mz-http `module_test.sh` grew 16 -> 31 checks (dynamic
+  request map/query/client_ip, method visibility, failure→500 + server
+  survives + stderr log, replacement cycles + clear→404, nested
+  function rejection, 50 repeated requests, 15+15 simultaneous
+  dynamic/static requests). The suite's server-pid capture was fixed
+  (backgrounded `cd && cmd` made `$!` a subshell — kills missed the
+  server and orphans broke subsequent runs). Runtime suites all green
+  after the change: mzx_module 80/80, pkg 78/78, pkg_native 80/80,
+  integration 29/29, hardening 13/13, lang_features 30/30,
+  import_mzx 3/3, app 22/22, ai 21/21.
+- Two latent v1-path bugs fixed by the ABI v2 work: the runtime lock
+  was non-recursive (a callback that re-entered an export would have
+  deadlocked — now owner-thread recursive), and the container-read ABI
+  gate compared the informational header stamp against the runtime ABI
+  (now gated on MZX_ABI_LATEST; binding remains desc->abi only, so v1
+  containers built by newer toolchains keep loading).
+
 ## 2026-12-12 (later): fork mozhi-cb/Mz-http-1 unblocked — per-platform kit applied, CI green
 
 - **Fork push access was granted** (branch push verified). The complete

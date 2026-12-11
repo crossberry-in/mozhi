@@ -246,9 +246,11 @@ foreign_payload = bytearray(payload)
 foreign_payload[18:20] = b'\x02\x00'
 open(work + "/wrongplatform-honest.mzx", "wb").write(
     build_container(meta_for("wrongplat"), "sunos-sparc", bytes(foreign_payload)))
-# ABI mismatch (checksum-consistent)
+# ABI mismatch (checksum-consistent): ABI 3 is a FUTURE ABI (the
+# runtime implements up to ABI 2 now — ABI 2 containers are valid and
+# loadable, so the future-ABI probe stamps 3)
 open(work + "/wrongabi.mzx", "wb").write(
-    build_container(meta_for("hello-mod"), "linux-x86_64", payload, abi=2))
+    build_container(meta_for("hello-mod"), "linux-x86_64", payload, abi=3))
 # MZX 2.0 program artifact
 prog = bytearray(200); prog[0:4] = b'MZX\x00'
 struct.pack_into('<H', prog, 4, 2)
@@ -266,7 +268,7 @@ expect_has "tampered payload rejected" "PKG012" "$WORK/t1.out"
 "$MZ" pkg verify "$WORK/truncated.mzx" > "$WORK/t2.out" 2>&1
 expect_has "truncated container rejected" "size field mismatch" "$WORK/t2.out"
 "$MZ" pkg verify "$WORK/wrongabi.mzx" > "$WORK/t3.out" 2>&1
-expect_has "ABI mismatch rejected" "module ABI 2 newer than runtime ABI 1" "$WORK/t3.out"
+expect_has "ABI mismatch rejected" "module ABI 3 newer than runtime ABI 2" "$WORK/t3.out"
 "$MZ" pkg verify "$WORK/program.mzx" > "$WORK/t4.out" 2>&1
 expect_has "MZX 2.0 program rejected as library" "not an importable MZX library module" "$WORK/t4.out"
 

@@ -189,10 +189,58 @@ char* mz_url_encode(const char* s) {
 
 /* ================= runtime lock ================= */
 
+/* Owner-thread recursive lock. The interpreter is single-threaded; all
+ * Mozhi evaluation (built-in web workers, MZX ABI v2 callbacks) must
+ * hold this lock. Recursion is required for the MZX ABI v2 call chain
+ * callback -> module export -> nested callback on the SAME thread, and
+ * it removes a latent deadlock in the built-in web module where a
+ * handler could call back into the module. Ownership is tracked with a
+ * TID + depth counter guarded by a plain mutex; PTHREAD_RECURSIVE
+ * mutexes are avoided because their initializer is not portable. */
 static pthread_mutex_t g_runtime_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_runtime_owner_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_runtime_owner;
+static int g_runtime_depth = 0;
 
-void mz_runtime_lock(void)   { pthread_mutex_lock(&g_runtime_lock); }
-void mz_runtime_unlock(void) { pthread_mutex_unlock(&g_runtime_lock); }
+static int pthread_same(pthread_t a, pthread_t b) {
+#if defined(__linux__)
+    return pthread_equal(a, b);
+#else
+    return pthread_equal(a, b) != 0;
+#endif
+}
+
+void mz_runtime_lock(void) {
+    pthread_t self = pthread_self();
+    pthread_mutex_lock(&g_runtime_owner_lock);
+    if (g_runtime_depth > 0 && pthread_same(g_runtime_owner, self)) {
+        g_runtime_depth++;
+        pthread_mutex_unlock(&g_runtime_owner_lock);
+        return;
+    }
+    pthread_mutex_unlock(&g_runtime_owner_lock);
+    pthread_mutex_lock(&g_runtime_lock);
+    pthread_mutex_lock(&g_runtime_owner_lock);
+    g_runtime_owner = self;
+    g_runtime_depth = 1;
+    pthread_mutex_unlock(&g_runtime_owner_lock);
+}
+
+void mz_runtime_unlock(void) {
+    pthread_t self = pthread_self();
+    pthread_mutex_lock(&g_runtime_owner_lock);
+    if (g_runtime_depth == 0 || !pthread_same(g_runtime_owner, self)) {
+        /* unbalanced unlock: ignore rather than corrupt state */
+        pthread_mutex_unlock(&g_runtime_owner_lock);
+        return;
+    }
+    if (--g_runtime_depth == 0) {
+        pthread_mutex_unlock(&g_runtime_owner_lock);
+        pthread_mutex_unlock(&g_runtime_lock);
+        return;
+    }
+    pthread_mutex_unlock(&g_runtime_owner_lock);
+}
 
 /* dev-reload handshake */
 static volatile int g_reload_requested = 0;
