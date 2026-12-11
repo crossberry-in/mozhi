@@ -99,19 +99,32 @@ Test totals in this tree: `mzx_module_test.sh` **77/77** (incl. §15–18 single
    changes; its publish gate therefore never ran. linux-x86_64,
    linux-arm64, alpine-x86_64 and alpine-arm64 built green on both
    tarball dispatches.
+   **v3.15.1 shipped the same way** (2026-12-11): `release.yml`
+   component=binaries from tag `v3.15.1` → 12 assets published on
+   mozhi-doc (interpreter linux x86_64/arm64, alpine x86_64/arm64,
+   macos x86_64/arm64 + tui builds + checksums), `releases/latest`
+   resolves v3.15.1, live installer smoke returned `Mozhi 3.15.1`.
 3. Multi-platform release manifest (several artifacts per release with
    platform selection) — DONE in 3.15.1: `[release.platforms]` in
    mozhi.toml + installer selection + arm64 CI leg + merged
    `release-manifest.json`. Remaining: a mozhi-cb/Mz-http-1 release
-   that publishes both platform artifacts.
+   that publishes both platform artifacts (the token has push=False on
+   the fork, verified 2026-12-11; the maintainer adds
+   `[release.platforms]` and pushes a tag — the updated
+   `mzx-release.yml` then publishes both artifacts automatically).
 4. Dynamic per-request Mozhi callbacks in the HTTP adapter (the
    built-in `web` module covers dynamic handlers today; MZX ABI v2
    design point).
 
 ## Blocked
 
-- Push to `crossberry-in/Mz-http` (no write permission for the
-  available credentials) — see Pending #1.
+- Push to `crossberry-in/Mz-http` and to the fork `mozhi-cb/Mz-http-1`
+  (no write permission for the available credentials; push=False
+  verified 2026-12-11) — see Pending #1/#3. Until the fork publishes
+  per-platform artifacts, `mz install @mozhi-cb/Mz-http-1` on aarch64
+  gets 3.15.1's fail-closed PKG013 with the maintainer fix in the help
+  text; on x86_64 the install + `import mz_http` run end-to-end
+  (re-verified live against the v1.0.0 release on 3.15.1).
 
 ## Tested items summary
 
