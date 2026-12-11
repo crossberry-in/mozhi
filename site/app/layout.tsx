@@ -11,7 +11,7 @@ export const metadata: Metadata = {
     process.env.SITE_URL ||
       process.env.DEPLOY_PRIME_URL ||
       process.env.URL ||
-      "https://cbmozhi.netlify.app",
+      "https://crossberry.vercel.app",
   ),
   title: { default: "Mozhi — Code in your language.", template: "%s · Mozhi" },
   description:
