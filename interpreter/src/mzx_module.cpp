@@ -86,6 +86,21 @@ static void sha256_hex(const unsigned char in[32], char out[65]) {
 /* platform id                                                         */
 /* ------------------------------------------------------------------ */
 
+/* ASCII case-insensitive equality — portable replacement for
+ * strcasecmp, which is not declared on all release targets (macOS
+ * strict headers / Windows) and broke cross-compilation in CI. */
+static int mzx_case_eq(const char* a, const char* b) {
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
 const char* mzx_platform_id(void) {
     static char id[24] = {0};
     if (!id[0]) {
@@ -97,11 +112,11 @@ const char* mzx_platform_id(void) {
             mach = u.machine;
         }
         const char* sysl = "unknown";
-        if (strcasecmp(sys, "Linux") == 0) sysl = "linux";
-        else if (strcasecmp(sys, "Darwin") == 0) sysl = "darwin";
-        else if (strcasecmp(sys, "Windows") == 0 ||
-                 strcasecmp(sys, "MINGW64_NT") == 0 ||
-                 strcasecmp(sys, "CYGWIN_NT") == 0) sysl = "windows";
+        if (mzx_case_eq(sys, "Linux")) sysl = "linux";
+        else if (mzx_case_eq(sys, "Darwin")) sysl = "darwin";
+        else if (mzx_case_eq(sys, "Windows") ||
+                 mzx_case_eq(sys, "MINGW64_NT") ||
+                 mzx_case_eq(sys, "CYGWIN_NT")) sysl = "windows";
         const char* machl = mach;
         if (strcmp(mach, "amd64") == 0) machl = "x86_64";
         else if (strcmp(mach, "arm64") == 0) machl = "arm64";

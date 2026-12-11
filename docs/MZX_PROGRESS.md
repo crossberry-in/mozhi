@@ -23,18 +23,41 @@ Status as of this report; evidence is linked to tests, not claims.
 
 Test totals in this tree: `mzx_module_test.sh` **64/64** (incl. §15–18 single-command builds), `pkg_manager_test.py` **32/32**, `pkg_test.sh` **78/78**, `pkg_native_test.sh` **80/80**, `integration_test.sh` **29/29**, `hardening_test.sh` **13/13**, `lang_features_test.sh` **30/30**, Mz-http `module_test.sh` **16/16**.
 
+## Release 3.15.0 (single-command builds)
+
+- `mz pkg build --format mzx` compiles from the `[build]` manifest
+  section (c / cpp / rust / go / build_command argv) before wrapping —
+  one command from sources to a verified container; `--rebuild`
+  supported. See MZX_MODULES.md §5 and tests §15–§18 (64/64).
+- Version banner `3.15.0` (MOZHI_VERSION), tag `v3.15.0` pushed;
+  `tarball-release.yml` dispatched for the multi-platform binaries on
+  the public distribution repo (mozhi-doc releases, install.sh
+  resolves `releases/latest`).
+- First real CI exercise found and fixed two issues:
+  `strcasecmp` is not declared on macOS/Windows strict headers
+  (portable `mzx_case_eq` now used in mzx_module.cpp), and
+  `cpp_migration_test.py` counted translation units stale
+  (27 -> 28 for mzx_module.cpp).
+- Fork `Mz-http-1` v1.0.1 release rebuilt with the single-command
+  pipeline (vendored `sdk/include/mzx_abi.h`); live end-to-end proof
+  repeated on 3.15.0: `mz install @mozhi-cb/Mz-http-1` (latest release
+  resolution, checksum + identity verified, 3 files in ./.pkg) ->
+  `import mz_http` -> real HTTP response.
+
 ## Pending
 
-1. **Upstream publish of Mz-http**: the available token has read-only
-   access to `crossberry-in/Mz-http` (403 on push). All Phase F work is
-   pushed to the fork `mozhi-cb/Mz-http-1` (v1.0.0 release published)
-   and must be applied upstream by a maintainer (same files, ready to
-   PR). Until then the documented `@crossberry-in/Mz-http` install
-   resolves only after upstream merges; `@mozhi-cb/Mz-http-1` works
-   today.
-2. **CI run on GitHub infrastructure**: the workflow is validated
-   (YAML + tools + full local simulation) but has not executed on
-   Actions runners yet; first `v*` tag push will exercise it.
+1. **Upstream publish of Mz-http**: the token still has read-only
+   access to `crossberry-in/Mz-http` (verified again: push=False on
+   2026-12-11). All Phase F work + the v1.0.1 single-command build
+   config live on the fork `mozhi-cb/Mz-http-1` (v1.0.1 release
+   published) and must be applied upstream by a maintainer (same
+   files, drop-in ready). Until then the documented
+   `@crossberry-in/Mz-http` install resolves only after upstream
+   merges; `@mozhi-cb/Mz-http-1` works today.
+2. **CI release run for v3.15.0**: linux-x86_64/linux-arm64/alpine
+   targets compiled green on the first dispatch; macOS/Windows failed
+   on the `strcasecmp` issue above (fixed this revision — re-dispatch
+   pending at write time) and the publish gate requires every target.
 3. Multi-platform release manifest (several artifacts per release with
    platform selection) — loader/installer logic is platform-aware;
    release metadata wiring is roadmap.
