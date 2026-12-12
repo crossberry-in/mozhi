@@ -225,28 +225,22 @@ Object* env_get_local(Environment* env, const char* name) {
 
 int env_assign(Environment* env, const char* name, Object* value) {
     /* Update in the current frame if it already exists here. */
-    EnvEntry* entry = env->entries;
-    while (entry) {
-        if (entry->name == name || strcmp(entry->name, name) == 0) {
-            object_free(entry->value);
-            entry->value = value;
-            return 1;
-        }
-        entry = entry->next;
+    EnvEntry* entry = env_find(env, name);
+    if (entry) {
+        object_free(entry->value);
+        entry->value = value;
+        return 1;
     }
     /* Loop frames (for / for-in bodies) assign through to enclosing scopes
      * so accumulator patterns like `total = total + n` work as expected. */
     if (env->loop_frame) {
         Environment* outer = env->outer;
         while (outer) {
-            EnvEntry* o = outer->entries;
-            while (o) {
-                if (o->name == name || strcmp(o->name, name) == 0) {
-                    object_free(o->value);
-                    o->value = value;
-                    return 1;
-                }
-                o = o->next;
+            EnvEntry* o = env_find(outer, name);
+            if (o) {
+                object_free(o->value);
+                o->value = value;
+                return 1;
             }
             if (!outer->loop_frame) break;   /* stop at function boundary */
             outer = outer->outer;
@@ -257,21 +251,17 @@ int env_assign(Environment* env, const char* name, Object* value) {
      * overwrite the caller's `i`), matching the documented scoping rules. */
     entry = env_alloc_entry(name, value, env->entries);
     env->entries = entry;
+    env_index_add(env, entry);
     return 1;
 }
 
 int env_update(Environment* env, const char* name, Object* value) {
-    EnvEntry* entry = env->entries;
-    while (entry) {
-        if (entry->name == name || strcmp(entry->name, name) == 0) {
-            object_free(entry->value);
-            entry->value = value;
-            return 1;
-        }
-        entry = entry->next;
+    EnvEntry* entry = env_find(env, name);
+    if (entry) {
+        object_free(entry->value);
+        entry->value = value;
+        return 1;
     }
-    if (env->outer) {
-        return env_update(env->outer, name, value);
-    }
+    if (env && env->outer) return env_update(env->outer, name, value);
     return 0;
 }
