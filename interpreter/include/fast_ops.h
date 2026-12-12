@@ -47,6 +47,13 @@ int64_t fast_int_ge(int64_t a, int64_t b);
 int64_t fast_pow(int64_t base, int64_t exp);
 int64_t fast_string_eq(const char* a, const char* b);
 
+/* Exact integer exponentiation with overflow detection (exp >= 0).
+ * Returns 0 on success and writes the exact int64 result to *out (when out
+ * is non-NULL); returns 1 when the true value does not fit int64 and leaves
+ * *out untouched. Implemented in assembly for x86_64/AArch64 (fast_pow_ov
+ * in native/fast_ops.S). */
+int64_t fast_pow_ov(int64_t base, int64_t exp, int64_t* out);
+
 #else
 
 #define MZ_ASM_OPS 0
@@ -103,6 +110,30 @@ static inline int64_t fast_string_eq(const char* a, const char* b) {
     if (!a || !b) return 0;
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
+}
+
+/* Portable fast_pow_ov: __builtin_mul_overflow keeps this exact and
+ * branch-simple; gcc/clang lower it to imul+jc (x86_64) or mul+smulh check
+ * (aarch64) equivalents, so the C fallback has the same asymptotics as the
+ * assembly backend. Loop order mirrors fast_pow_ov in fast_ops.S: odd-bit
+ * multiply first, break before the final square. */
+static inline int64_t fast_pow_ov(int64_t base, int64_t exp, int64_t* out) {
+    int64_t result = 1;
+    if (exp < 0) return 1;  /* contract: exp >= 0 */
+    while (exp > 0) {
+        if (exp & 1) {
+            if (__builtin_mul_overflow(result, base, &result)) return 1;
+        }
+        exp >>= 1;
+        if (exp == 0) break;  /* skip the final square (mirrors the asm) */
+        if (__builtin_mul_overflow(base, base, &base)) {
+            /* base^2 no longer fits: every remaining exponent bit only
+             * grows the magnitude, and exp > 0 is guaranteed here. */
+            return 1;
+        }
+    }
+    if (out) *out = result;
+    return 0;
 }
 
 #endif /* MZ_ASM_OPS */

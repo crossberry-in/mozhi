@@ -46,11 +46,16 @@ UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
 ifeq ($(MZ_NO_ASM_OPS),1)
   ASM_OPS :=
+  # The header picks the asm declarations unless MZ_NO_ASM_OPS is visible
+  # to the compiler; without this the fallback link fails on undefined
+  # fast_int_* symbols.
+  override CPPFLAGS += -DMZ_NO_ASM_OPS
 else ifneq (,$(filter Linux,$(UNAME_S)))
   ifneq (,$(filter x86_64 aarch64,$(UNAME_M)))
     ASM_OPS := $(BUILD_DIR)/native/fast_ops.o
   endif
 endif
+ASM_OPS_SRC := $(if $(ASM_OPS),native/fast_ops.S,)
 OBJS += $(ASM_OPS)
 
 $(BUILD_DIR)/native/fast_ops.o: native/fast_ops.S include/fast_ops.h
@@ -113,7 +118,19 @@ $(BUILD_DIR)/native-emit-before: ../benchmarks/native/emit.rs ../benchmarks/nati
 test-native-integers: $(BIN) $(BUILD_DIR)/native-emit $(BUILD_DIR)/native-emit-before
 	MOZHI_BIN="$(abspath $(BIN))" MOZHI_NATIVE_EMITTER="$(abspath $(BUILD_DIR)/native-emit)" MOZHI_NATIVE_BASELINE_EMITTER="$(abspath $(BUILD_DIR)/native-emit-before)" python3 ../tests/native_integer_test.py
 
-test: $(BIN) test-native-integers
+# v3.13 speed regression suite: verified mz-vs-python3 workloads with
+# relative + absolute regression guards (tests/speed_regression_test.py).
+test-speed: $(BIN)
+	MOZHI_BIN="$(abspath $(BIN))" python3 ../tests/speed_regression_test.py
+
+# Executes the arch backend harness (assembly on x86_64/aarch64 Linux,
+# C fallbacks elsewhere); CI arm64 runners run the real aarch64 .S here.
+test-fastops: $(BIN)
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(INC_DIR) ../bench/fast_ops_harness.c $(ASM_OPS_SRC) -o $(BUILD_DIR)/fast_ops_harness
+	$(BUILD_DIR)/fast_ops_harness
+
+test: $(BIN) test-native-integers test-speed test-fastops
 	python3 ../tests/asm_ops_test.py
 	python3 ../tests/unified_build_test.py
 	python3 ../tests/pkg_resolve_test.py

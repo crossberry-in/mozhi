@@ -128,7 +128,14 @@ def check_asm_wiring():
     if not os.path.exists(obj):
         return  # binary built by another pipeline; wiring check not applicable
     r = subprocess.run(["nm", MZ_BIN], capture_output=True, text=True)
-    if "fast_pow_ov" not in (r.stdout or ""):
+    out = r.stdout or ""
+    # Only assert when the binary actually uses the asm backend (the
+    # portable fallback inlines everything: no fast_* T symbols). The asm
+    # primitives are the reliable mode marker, not the stale object file.
+    if " T fast_int_lt" not in out:
+        print("  (portable C fallback build: asm wiring check skipped)")
+        return
+    if "fast_pow_ov" not in out:
         fail("assembly wiring: fast_pow_ov not linked into the binary")
     else:
         passes += 1

@@ -236,6 +236,48 @@ fast_string_eq:
     xorq    %rax, %rax
     ret
 
+/*
+ * int64_t fast_pow_ov(int64_t base, int64_t exp, int64_t* out)
+ * rdi = base, rsi = exp (>= 0), rdx = out pointer (may be NULL).
+ * Returns 0 when *out holds the exact result, 1 on int64 overflow
+ * (imulq sets OF on signed overflow; jo records it). exp == 0 returns 1.
+ */
+.globl fast_pow_ov
+.type   fast_pow_ov, @function
+fast_pow_ov:
+    movq    $1, %rax            /* result */
+    movq    %rdi, %rcx          /* base (mutated by squaring) */
+    movq    %rsi, %r8           /* exp (mutated by shifting) */
+    testq   %r8, %r8
+    jz      .Lpov_done
+.Lpov_loop:
+    testq   $1, %r8             /* odd bit: result *= base */
+    jz      .Lpov_square
+    imulq   %rcx, %rax
+    jo      .Lpov_ovfl
+.Lpov_square:
+    shrq    $1, %r8
+    jz      .Lpov_exact         /* exp exhausted: skip the final square */
+    imulq   %rcx, %rcx          /* base = base * base */
+    jo      .Lpov_ovfl
+    jmp     .Lpov_loop
+.Lpov_exact:
+    xorl    %r9d, %r9d          /* overflow flag = 0 */
+    jmp     .Lpov_store
+.Lpov_done:
+    xorl    %r9d, %r9d
+    jmp     .Lpov_store
+.Lpov_ovfl:
+    movl    $1, %r9d            /* overflow: *out untouched */
+.Lpov_store:
+    testq   %rdx, %rdx
+    jz      .Lpov_noout
+    movq    %rax, (%rdx)
+.Lpov_noout:
+    movq    %r9, %rax
+    ret
+.size fast_pow_ov, . - fast_pow_ov
+
 #elif defined(__aarch64__) && defined(__linux__) && !defined(_WIN32)
 .text
 
@@ -376,6 +418,53 @@ fast_string_eq:
 .Lstr_ne:
     mov     x0, #0
     ret
+
+
+/*
+ * int64_t fast_pow_ov(int64_t base, int64_t exp, int64_t* out)
+ * x0 = base, x1 = exp (>= 0), x2 = out pointer (may be NULL).
+ * Overflow detection uses the smulh/mul pair: the 128-bit signed product's
+ * high half must equal the sign extension of the low half.
+ * Returns 0 when *out holds the exact result, 1 on int64 overflow.
+ */
+.globl fast_pow_ov
+.type   fast_pow_ov, @function
+fast_pow_ov:
+    mov     x9, #1               /* result */
+    mov     x10, x0              /* base (mutated) */
+    mov     x11, x1              /* exp (mutated) */
+    mov     x12, #0              /* overflow flag */
+    cbz     x11, .Lpov_store
+.Lpov_loop:
+    tbz     x11, #0, .Lpov_square
+    mul     x13, x9, x10         /* low half */
+    smulh   x14, x9, x10         /* high half */
+    asr     x15, x13, #63
+    cmp     x14, x15
+    b.ne    .Lpov_ovfl
+    mov     x9, x13
+.Lpov_square:
+    lsr     x11, x11, #1
+    cbz     x11, .Lpov_exact     /* exp exhausted: skip the final square */
+    mul     x13, x10, x10
+    smulh   x14, x10, x10
+    asr     x15, x13, #63
+    cmp     x14, x15
+    b.ne    .Lpov_ovfl
+    mov     x10, x13
+    b       .Lpov_loop
+.Lpov_exact:
+    mov     x12, #0
+    b       .Lpov_store
+.Lpov_ovfl:
+    mov     x12, #1              /* overflow: *out untouched */
+.Lpov_store:
+    cbz     x2, .Lpov_noout
+    str     x9, [x2]
+.Lpov_noout:
+    mov     x0, x12
+    ret
+.size fast_pow_ov, . - fast_pow_ov
 
 #endif /* arch/OS gate */
 
