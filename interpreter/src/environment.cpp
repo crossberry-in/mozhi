@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "environment.h"
 #include <string.h>
+#include <stdint.h>
 
 /* ---- Name interning (v3.5 performance) ----
  * Function calls strdup the same parameter names on every invocation.
@@ -47,6 +48,42 @@ static const char* env_intern(const char* name) {
     return mz_intern(name);
 }
 
+#define ENV_INDEX_BUCKETS 32u
+static unsigned env_index_bucket(const char* name) {
+    uintptr_t x = (uintptr_t)name;
+    x ^= x >> 17;
+    x *= (uintptr_t)0xed5ad4bbU;
+    x ^= x >> 11;
+    return (unsigned)x & (ENV_INDEX_BUCKETS - 1u);
+}
+
+static EnvEntry* env_find(Environment* env, const char* name) {
+    if (!env || !name) return NULL;
+    unsigned bucket = env_index_bucket(name);
+    for (EnvEntry* e = env->index[bucket]; e; e = e->hash_next) {
+        if (e->name == name) return e;
+    }
+    /* Preserve callers that pass equal, non-interned C strings. */
+    for (EnvEntry* e = env->entries; e; e = e->next) {
+        if (e->name != name && strcmp(e->name, name) == 0) return e;
+    }
+    return NULL;
+}
+
+static void env_index_add(Environment* env, EnvEntry* entry) {
+    unsigned bucket = env_index_bucket(entry->name);
+    entry->hash_next = env->index[bucket];
+    env->index[bucket] = entry;
+}
+
+static void env_index_remove(Environment* env, EnvEntry* entry) {
+    unsigned bucket = env_index_bucket(entry->name);
+    EnvEntry** link = &env->index[bucket];
+    while (*link && *link != entry) link = &(*link)->hash_next;
+    if (*link) *link = entry->hash_next;
+    entry->hash_next = NULL;
+}
+
 /* ---- Environment/entry shell pools (same rationale as the object pool
  * in object.cpp: per-thread free lists, no locking) ---- */
 static thread_local Environment* g_env_pool = NULL;
@@ -67,6 +104,7 @@ static EnvEntry* env_alloc_entry(const char* name, Object* value, EnvEntry* next
     }
     entry->name = (char*)env_intern(name);
     entry->value = value;
+    entry->hash_next = NULL;
     entry->next = next;
     return entry;
 }
@@ -82,6 +120,7 @@ Environment* env_new(Environment* outer) {
         env = static_cast<Environment*>(malloc(sizeof(Environment)));
     }
     env->entries = NULL;
+    memset(env->index, 0, sizeof(env->index));
     env->outer = outer;
     env->loop_frame = 0;
     env->refs = 1;
@@ -110,6 +149,7 @@ void env_release(Environment* env) {
         }
         entry = next;
     }
+    memset(env->index, 0, sizeof(env->index));
     Environment* outer = env->outer;
     if (g_env_pool_len < ENV_POOL_MAX) {
         env->outer = g_env_pool;          /* freelist next pointer */
@@ -137,6 +177,7 @@ Object* env_take_local(Environment* env, Object* v) {
         EnvEntry* e = *link;
         if (e->value == v) {
             *link = e->next;
+            env_index_remove(env, e);
             /* e->name is interned — never freed; recycle the shell. */
             if (g_entry_pool_len < ENV_POOL_MAX) {
                 e->next = g_entry_pool;
