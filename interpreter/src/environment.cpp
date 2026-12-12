@@ -198,43 +198,29 @@ void env_set_loop_frame(Environment* env) {
 }
 
 int env_set(Environment* env, const char* name, Object* value) {
-    EnvEntry* entry = env->entries;
-    while (entry) {
-        if (entry->name == name || strcmp(entry->name, name) == 0) {
-            object_free(entry->value);
-            entry->value = value;
-            return 1;
-        }
-        entry = entry->next;
+    name = env_intern(name);
+    EnvEntry* entry = env_find(env, name);
+    if (entry) {
+        object_free(entry->value);
+        entry->value = value;
+        return 1;
     }
     entry = env_alloc_entry(name, value, env->entries);
     env->entries = entry;
+    env_index_add(env, entry);
     return 1;
 }
 
 Object* env_get(Environment* env, const char* name) {
-    EnvEntry* entry = env->entries;
-    while (entry) {
-        if (entry->name == name || strcmp(entry->name, name) == 0) {
-            return entry->value;
-        }
-        entry = entry->next;
-    }
-    if (env->outer) {
-        return env_get(env->outer, name);
-    }
+    EnvEntry* entry = env_find(env, name);
+    if (entry) return entry->value;
+    if (env && env->outer) return env_get(env->outer, name);
     return NULL;
 }
 
 Object* env_get_local(Environment* env, const char* name) {
-    EnvEntry* entry = env->entries;
-    while (entry) {
-        if (entry->name == name || strcmp(entry->name, name) == 0) {
-            return entry->value;
-        }
-        entry = entry->next;
-    }
-    return NULL;
+    EnvEntry* entry = env_find(env, name);
+    return entry ? entry->value : NULL;
 }
 
 int env_assign(Environment* env, const char* name, Object* value) {
