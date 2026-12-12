@@ -6,6 +6,7 @@
 #include "mz_pkg.h"
 #include "mzx_module.h"
 #include "py_frontend.h"
+#include "fast_ops.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -1584,14 +1585,26 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
                 }
                 return object_int_new(a % b);
             case TOKEN_POWER:
-                /* ** goes through double math (documented); keep the int
-                 * type when the result fits int64. */
-                overflow = __builtin_mul_overflow(a, a, &s); /* cheap sanity */
-                (void)overflow;
+                /* ** stays exact integer arithmetic when the result fits
+                 * int64 (documented numeric semantics): fast_pow_ov computes
+                 * the exact power with overflow detection — assembly on
+                 * x86_64/aarch64, portable C elsewhere. Overflow, negative
+                 * exponents and values outside the historical window fall
+                 * back to the documented double path below. */
+                if (b >= 0) {
+                    int64_t p = 0;
+                    if (fast_pow_ov(a, b, &p) == 0) {
+                        double pd = (double)p;
+                        if (pd >= -9.2e18 && pd <= 9.2e18) return object_int_new((long long)p);
+                    }
+                    double p2 = pow((double)a, (double)b);
+                    if (p2 >= -9.2e18 && p2 <= 9.2e18) return object_int_new((long long)p2);
+                    return object_float_new(p2);
+                }
                 {
-                    double p = pow((double)a, (double)b);
-                    if (p >= -9.2e18 && p <= 9.2e18) return object_int_new((long long)p);
-                    return object_float_new(p);
+                    double p2 = pow((double)a, (double)b);
+                    if (p2 >= -9.2e18 && p2 <= 9.2e18) return object_int_new((long long)p2);
+                    return object_float_new(p2);
                 }
             case TOKEN_LT: return object_boolean_new(fast_int_lt(a, b));
             case TOKEN_GT: return object_boolean_new(fast_int_gt(a, b));

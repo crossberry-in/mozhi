@@ -17,7 +17,7 @@ BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 MZ_BIN="${1:-$BENCH_DIR/../interpreter/build/mozhi}"
 PY_BIN="${2:-python3}"
 shift 2 2>/dev/null || shift $#
-WORKLOADS="${@:-hello int_arith float_arith loop1m funcalls recursion arrays strings fileio startup}"
+WORKLOADS="${@:-hello int_arith float_arith loop1m funcalls recursion arrays strings pow_int fileio startup}"
 REPS="${BENCH_REPS:-7}"
 WARMUP="${BENCH_WARMUP:-2}"
 
@@ -31,6 +31,7 @@ expected_for() { # expected value per workload (verified before timing)
         recursion)  echo "6765" ;;
         arrays)     echo "4999950000" ;;
         strings)    echo "20000" ;;
+        pow_int)    echo "9987029391" ;;
         fileio)     echo "20000" ;;
         startup)    echo "" ;;
         *)          echo "" ;;

@@ -1,3 +1,7 @@
+# Changelog
+
+All notable changes to the Mozhi programming language will be documented in this file.
+
 ## [Unreleased] — interpreter performance round
 
 ### Performance (interpreted `mz run`, measured on the dev container, verified loop 1..1,000,000)
@@ -46,6 +50,25 @@ C stays far ahead of any interpreter — for compiled-code speed use
   the assembly parity gate, produces the four-language chart from a real
   run and uploads CSV+PNG artifacts.
 
+### Round 2: exact integer pow, speed regression suite, asm harness
+
+- Integer `**` now computes exact int64 exponentiation with overflow
+  detection (`fast_pow_ov`) on the generic int fast path instead of calling
+  libm `pow()` in double math; overflow, negative exponents and the
+  historical window keep the documented double path, so results are
+  unchanged (verified for `2**63`, `(-2)**63 = INT64_MIN`, `(-2)**64`,
+  `INT64_MIN**2/3`, `0**0`).
+- `bench/pow_int.{mz,py}` workload added to `bench/run_bench.sh` (exercises
+  the pow path; local median mz 4.1 ms vs python3 15.2 ms, ratio 0.27).
+- `tests/speed_regression_test.py` (`make -C interpreter test-speed`, also in
+  `make test`): verified-workload speed regression guards (mz/py ratio <=
+  1.25, <= 300 ms absolute), `**` semantics checks, and a `fast_pow_ov`
+  link-presence check on x86_64/aarch64 builds.
+- `bench/fast_ops_harness.c` (`make -C interpreter test-fastops`, also in
+  `make test`): differential harness cross-checking every backend against a
+  naive reference over a 61x64 base/exponent grid plus fixed edge cases;
+  runs the real x86_64 assembly locally and the real aarch64 assembly on the
+  CI arm64 runner.
 ---
 
 ## [3.16.0] — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks) — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks)

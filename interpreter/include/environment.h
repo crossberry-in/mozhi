@@ -28,6 +28,10 @@ Environment* env_new(Environment* outer);
  * pointers first. Interned strings live for the whole process. */
 const char* mz_intern(const char* name);
 void env_free(Environment* env);
+/* Canonical name interning shared by the environment and the lexer/parser:
+ * equal strings always map to the same pointer, so interned names can be
+ * compared with pointer equality (see mz_name_eq in environment.cpp). */
+const char* mz_intern(const char* name);
 /* Closure capture support: a captured environment is kept alive until the
  * last holder (function object) releases it. env_free is an alias of
  * env_release so existing call sites stay valid. */

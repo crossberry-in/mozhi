@@ -169,3 +169,64 @@ NxMirror/publishing tasks need credentials/network and are outside offline
 runtime correctness tests. No package publication or npm release is performed
 by this work. Merge/release should wait for maintainers to review the documented
 limitations and platform CI results.
+
+---
+
+## v3.13 interpreter speed work (2026-12)
+
+Scope: the public `mozhi` C++ tree-walking interpreter — the engine that
+executes user scripts by default. The contributor-only Rust VM above is
+unchanged by this work and remains non-default.
+
+### Changes
+
+1. `-O3 -flto` default build flags (was `-O2`; `make debug` unchanged).
+2. Lexer ↔ environment name interning: identifier token literals are interned
+   through the same table as environment entry names, so scope-chain lookups
+   compare canonical pointers first and only fall back to strcmp for callers
+   that pass non-interned names (`env_get`, `env_get_local`, `env_set`,
+   `env_assign`, `env_update` in `interpreter/src/environment.cpp`).
+3. Arch hot-path helpers in `interpreter/native/`: hand-written System V
+   assembly for x86_64 and aarch64 plus a portable C fallback (identical
+   symbols/contracts; `MOZHI_ASM=0` forces the C backend). The interpreter
+   wires `fast_pow_ov` into the integer `**` fast path: exact int64
+   exponentiation with overflow detection, replacing the previous libm
+   `pow()` double call. Overflow, negative exponents and values outside the
+   historical window still take the documented double path, so observable
+   semantics are unchanged (verified for `2**63`, `(-2)**63 = INT64_MIN`,
+   `(-2)**64`, `INT64_MIN**2/3`, negative/negative-odd, `0**0`).
+   The simple arithmetic helpers are exported for tooling/benchmarks but are
+   intentionally not substituted into the eval loop: an indirect call costs
+   more than the compiler-inlined `lea`/`imul`.
+
+### Measured result (local sandbox: Linux x86_64, GCC, median-of-7 verified)
+
+| workload   | before (ms) | after (ms) | mz/py before | mz/py after |
+| ---------- | ----------- | ---------- | ------------ | ----------- |
+| int_arith  | 91.4        | 76.6       | 0.67         | 0.54        |
+| float_arith| 106.0       | 87.0       | 0.71         | 0.57        |
+| loop1m     | 87.2        | 76.4       | 0.72         | 0.59        |
+| funcalls   | 40.7        | 36.8       | 0.91         | 0.84        |
+| recursion  | 5.6         | 5.3        | 0.44         | 0.42        |
+| arrays     | 19.6        | 17.5       | 0.60         | 0.47        |
+| strings    | 13.2        | 13.1       | 0.83         | 0.81        |
+| pow_int    | n/a (new)   | 4.8        | n/a          | 0.31        |
+
+Observed on a 2-vCPU container; absolute numbers are environment-specific.
+The guards in `tests/speed_regression_test.py` (ratio ≤ 1.25 and ≤ 300 ms
+absolute) are relative/absolute regression tripwires, not performance
+guarantees.
+
+### Honest limits
+
+- A tree-walking AST interpreter remains far from native-compiled speed;
+  these changes close part of the interpreter-vs-CPython gap. The remaining
+  structural costs are AST dispatch and per-value object churn; a bytecode
+  VM or the native compiler path (`mozhi build`) is the route to
+  C/Rust-level throughput for hot loops.
+- The aarch64 assembly is validated by GNU as assembly, a real cross link of
+  the harness, and disassembly review in this sandbox; real execution runs on
+  the CI arm64 runner via `make test-fastops`.
+- Local runs of `unified_build_test.py`/`native_build_test.py` fail where
+  rustc is unavailable (pre-existing MOZHI_NATIVE=1 requirement); CI covers
+  them.
