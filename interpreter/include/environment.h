@@ -12,10 +12,12 @@ typedef struct EnvEntry {
     char* name;
     Object* value;
     struct EnvEntry* next;
+    struct EnvEntry* hash_next;
 } EnvEntry;
 
 typedef struct Environment {
     EnvEntry* entries;
+    EnvEntry* index[32];
     struct Environment* outer;
     int loop_frame;   /* loop bodies assign through to enclosing scopes */
     int refs;         /* reference count: closures retain their captured env */
