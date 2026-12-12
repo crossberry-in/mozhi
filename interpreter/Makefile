@@ -12,7 +12,7 @@
 CC      ?= gcc
 CXX     ?= g++
 CXXFLAGS ?= -std=c++17
-CFLAGS  ?= -O2 -Wall -Wextra -Wno-unused-parameter
+CFLAGS  ?= -O3 -Wall -Wextra -Wno-unused-parameter
 LDLIBS  ?= -lm -lpthread -lsqlite3 -ldl
 
 # Auto-detect OpenSSL: enables MZ_HAVE_OPENSSL (AI Diagnosis HTTPS).
@@ -35,6 +35,27 @@ SRCS := $(wildcard $(SRC_DIR)/*.cpp) $(wildcard $(MOD_DIR)/*.cpp)
 C_SRCS := $(wildcard $(SHA_VENDOR)/*.c) $(wildcard $(SRC_DIR)/*.c)
 OBJS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(SRCS)) $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 DEPS := $(OBJS:.o=.d)
+
+.DEFAULT_GOAL := all
+
+# Assembly hot-op primitives (native/fast_ops.S: x86_64/AArch64 Linux only;
+# macOS and Windows compile the C fallbacks in include/fast_ops.h).
+# MZ_NO_ASM_OPS=1 forces the C fallbacks everywhere (used by the asm test
+# to compare backends).
+UNAME_S := $(shell uname -s)
+UNAME_M := $(shell uname -m)
+ifeq ($(MZ_NO_ASM_OPS),1)
+  ASM_OPS :=
+else ifneq (,$(filter Linux,$(UNAME_S)))
+  ifneq (,$(filter x86_64 aarch64,$(UNAME_M)))
+    ASM_OPS := $(BUILD_DIR)/native/fast_ops.o
+  endif
+endif
+OBJS += $(ASM_OPS)
+
+$(BUILD_DIR)/native/fast_ops.o: native/fast_ops.S include/fast_ops.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -c $< -o $@
 
 BIN := $(BUILD_DIR)/mozhi
 
@@ -93,6 +114,7 @@ test-native-integers: $(BIN) $(BUILD_DIR)/native-emit $(BUILD_DIR)/native-emit-b
 	MOZHI_BIN="$(abspath $(BIN))" MOZHI_NATIVE_EMITTER="$(abspath $(BUILD_DIR)/native-emit)" MOZHI_NATIVE_BASELINE_EMITTER="$(abspath $(BUILD_DIR)/native-emit-before)" python3 ../tests/native_integer_test.py
 
 test: $(BIN) test-native-integers
+	python3 ../tests/asm_ops_test.py
 	python3 ../tests/unified_build_test.py
 	python3 ../tests/pkg_resolve_test.py
 	MOZHI_BIN="$(abspath $(BIN))" python3 ../tests/native_mz_backend_test.py

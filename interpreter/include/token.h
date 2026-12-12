@@ -100,6 +100,10 @@ typedef struct {
     char* literal;
     int line;
     int column;
+    /* 1 when literal points into the process-wide intern table (identifier
+     * tokens). Interned literals are shared, never owned, and must not be
+     * freed by token_free; env lookups exploit this for pointer equality. */
+    unsigned int interned;
 } Token;
 
 Token* token_create(MZTokenType type, const char* literal, int line, int column);

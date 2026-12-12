@@ -89,3 +89,37 @@ jobs:
           name: runtime-benchmark-${{ matrix.os }}
           path: benchmarks/results/ci-smoke.*
           if-no-files-found: ignore
+
+  polyglot-benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install charting + build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential python3-pip rustc
+          python3 -m pip install --break-system-packages matplotlib
+      - name: Build interpreter (source-only runtime; the benchmark measures `mz run`)
+        run: make -C interpreter -j2 MOZHI_NATIVE=0
+      - name: Assembly primitive parity (x86_64/AArch64 backends)
+        run: python3 tests/asm_ops_test.py
+      - name: Run polyglot benchmark (Mozhi/Python/C/Rust, checksum verified)
+        run: |
+          python3 benchmarks/polyglot/run_bench.py \
+            --mozhi interpreter/build/mozhi --runs 10 --warmups 2 \
+            --output benchmarks/polyglot/results-ci-${{ matrix.os }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: polyglot-benchmark-${{ matrix.os }}
+          path: |
+            benchmarks/polyglot/results-ci-*/results.csv
+            benchmarks/polyglot/results-ci-*/speed-chart.png
+          if-no-files-found: ignore

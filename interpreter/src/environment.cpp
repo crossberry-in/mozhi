@@ -7,25 +7,44 @@
  * Interning keeps ONE canonical copy of each distinct name for the whole
  * process; env entries just point at it, so env_free no longer frees
  * names. The intern table is bounded by the number of distinct
- * identifiers in the program. */
+ * identifiers in the program.
+ *
+ * v3.13 performance: identifier TOKEN literals are interned too (see
+ * token.cpp), so both sides of every env lookup usually hold the SAME
+ * canonical pointer. All scope walks below therefore test pointer
+ * equality first and only fall back to strcmp for non-interned names
+ * (runtime-generated names, host-embedded API users). */
 typedef struct Interned {
     char* str;
     struct Interned* next;
 } Interned;
 
-static Interned* g_intern_buckets[256] = {0};
+#define INTERN_BUCKETS 1024
+static Interned* g_intern_buckets[INTERN_BUCKETS] = {0};
 
-static const char* env_intern(const char* name) {
-    unsigned char h = 0;
-    for (const char* p = name; *p; p++) h = (unsigned char)(h * 31 + (unsigned char)*p);
+static unsigned intern_hash(const char* name) {
+    unsigned h = 2166136261u;   /* FNV-1a */
+    for (const char* p = name; *p; p++) {
+        h ^= (unsigned char)*p;
+        h *= 16777619u;
+    }
+    return h & (INTERN_BUCKETS - 1);
+}
+
+const char* mz_intern(const char* name) {
+    unsigned h = intern_hash(name);
     for (Interned* i = g_intern_buckets[h]; i; i = i->next) {
-        if (strcmp(i->str, name) == 0) return i->str;
+        if (i->str == name || strcmp(i->str, name) == 0) return i->str;
     }
     Interned* i = static_cast<Interned*>(malloc(sizeof(Interned)));
     i->str = strdup(name);
     i->next = g_intern_buckets[h];
     g_intern_buckets[h] = i;
     return i->str;
+}
+
+static const char* env_intern(const char* name) {
+    return mz_intern(name);
 }
 
 /* ---- Environment/entry shell pools (same rationale as the object pool
@@ -140,7 +159,7 @@ void env_set_loop_frame(Environment* env) {
 int env_set(Environment* env, const char* name, Object* value) {
     EnvEntry* entry = env->entries;
     while (entry) {
-        if (strcmp(entry->name, name) == 0) {
+        if (entry->name == name || strcmp(entry->name, name) == 0) {
             object_free(entry->value);
             entry->value = value;
             return 1;
@@ -155,7 +174,7 @@ int env_set(Environment* env, const char* name, Object* value) {
 Object* env_get(Environment* env, const char* name) {
     EnvEntry* entry = env->entries;
     while (entry) {
-        if (strcmp(entry->name, name) == 0) {
+        if (entry->name == name || strcmp(entry->name, name) == 0) {
             return entry->value;
         }
         entry = entry->next;
@@ -169,7 +188,7 @@ Object* env_get(Environment* env, const char* name) {
 Object* env_get_local(Environment* env, const char* name) {
     EnvEntry* entry = env->entries;
     while (entry) {
-        if (strcmp(entry->name, name) == 0) {
+        if (entry->name == name || strcmp(entry->name, name) == 0) {
             return entry->value;
         }
         entry = entry->next;
@@ -181,7 +200,7 @@ int env_assign(Environment* env, const char* name, Object* value) {
     /* Update in the current frame if it already exists here. */
     EnvEntry* entry = env->entries;
     while (entry) {
-        if (strcmp(entry->name, name) == 0) {
+        if (entry->name == name || strcmp(entry->name, name) == 0) {
             object_free(entry->value);
             entry->value = value;
             return 1;
@@ -195,7 +214,7 @@ int env_assign(Environment* env, const char* name, Object* value) {
         while (outer) {
             EnvEntry* o = outer->entries;
             while (o) {
-                if (strcmp(o->name, name) == 0) {
+                if (o->name == name || strcmp(o->name, name) == 0) {
                     object_free(o->value);
                     o->value = value;
                     return 1;
@@ -217,7 +236,7 @@ int env_assign(Environment* env, const char* name, Object* value) {
 int env_update(Environment* env, const char* name, Object* value) {
     EnvEntry* entry = env->entries;
     while (entry) {
-        if (strcmp(entry->name, name) == 0) {
+        if (entry->name == name || strcmp(entry->name, name) == 0) {
             object_free(entry->value);
             entry->value = value;
             return 1;

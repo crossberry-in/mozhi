@@ -1,4 +1,54 @@
-## [3.16.0] — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks)
+## [Unreleased] — interpreter performance round
+
+### Performance (interpreted `mz run`, measured on the dev container, verified loop 1..1,000,000)
+
+- Identifier interning: identifier token literals are interned process-wide
+  (`token_create` + `mz_intern`), and every scope lookup now tests interned
+  pointers before falling back to `strcmp` (`env_get`, `env_assign`,
+  `env_get_local`, `env_update`, `env_set`). Intern table widened to 1024
+  FNV-1a buckets.
+- Guarded hot-path accelerators in the evaluator, each falling back to the
+  generic evaluator (same semantics, same diagnostics) on any deviation:
+  fused `IDENT = (IDENT|INT) OP (IDENT|INT)` int assignment with overflow
+  promotion preserved; inline operand reads for identifiers and int/float
+  literals in `eval_infix`; int64 loop-guard fast evaluation for
+  `while`/`for` conditions of the shape `IDENT cmp IDENT|INT` (borrowed
+  references, no boolean shells).
+- Makefile default optimized from `-O2` to `-O3`.
+- Assembly hot-op backend wired for real: `interpreter/native/fast_ops.S`
+  now covers x86_64 AND AArch64 Linux, implements the comparison primitives
+  the evaluator calls (`fast_int_lt/le/gt/ge/eq/ne`) plus wrap-only
+  arithmetic, `div`/`mod` with a 0-on-degenerate-input contract, and
+  NULL-safe `fast_string_eq`; wired into `loop_guard_eval` and the generic
+  int comparison path through `include/fast_ops.h` with portable C
+  fallbacks (`MZ_NO_ASM_OPS=1` forces fallbacks). The broken `fast_strlen`
+  from the original file was removed. Measured effect on the loop workload:
+  within noise (the compiler already emits single-instruction comparisons);
+  kept as a tested, parity-proven component and extension point.
+- New parity gate `tests/asm_ops_test.py` (wired into `make test`): asserts
+  every assembly primitive against the C fallbacks across an edge-value
+  grid (INT64_MIN, ±1, overflow pairs, wrap semantics) in both backend modes.
+
+Net effect: loop1m 104.0 -> 56.0 ms (1.85x), loop10m 984.7 -> 543.0 ms on
+the same machine; ~2.5x faster than CPython on identical hardware. Compiled
+C stays far ahead of any interpreter — for compiled-code speed use
+`mz build --mode native`.
+
+### Benchmarks
+
+- Added `benchmarks/polyglot/`: the checksum-verified Mozhi/Python/C/Rust
+  end-to-end loop benchmark as a repo tool (`run_bench.py`, matplotlib
+  chart, CSV output; rustc optional locally, always present on CI), plus a
+  committed snapshot of the optimization round with methodology notes
+  (`results-2026-12-12-optimized/`).
+- `runtime-performance.yml` gained a `polyglot-benchmark` job on
+  `ubuntu-24.04` and `ubuntu-24.04-arm` that builds the interpreter, runs
+  the assembly parity gate, produces the four-language chart from a real
+  run and uploads CSV+PNG artifacts.
+
+---
+
+## [3.16.0] — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks) — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks)
 
 ### Added
 

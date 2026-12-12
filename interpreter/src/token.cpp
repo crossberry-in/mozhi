@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "token.h"
+#include "environment.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -7,7 +8,21 @@
 Token* token_create(MZTokenType type, const char* literal, int line, int column) {
     Token* token = static_cast<Token*>(malloc(sizeof(Token)));
     token->type = type;
-    token->literal = literal ? strdup(literal) : NULL;
+    if (!literal) {
+        token->literal = NULL;
+        token->interned = 0;
+    } else if (type == TOKEN_IDENT) {
+        /* Identifiers are interned process-wide: every env entry name and
+         * every identifier token literal shares one canonical pointer, so
+         * scope lookups can compare pointers before falling back to strcmp.
+         * The intern table lives for the whole process; token_free must not
+         * release these. */
+        token->literal = const_cast<char*>(mz_intern(literal));
+        token->interned = 1;
+    } else {
+        token->literal = strdup(literal);
+        token->interned = 0;
+    }
     token->line = line;
     token->column = column;
     return token;
@@ -15,7 +30,7 @@ Token* token_create(MZTokenType type, const char* literal, int line, int column)
 
 void token_free(Token* token) {
     if (token) {
-        free(token->literal);
+        if (token->literal && !token->interned) free(token->literal);
         free(token);
     }
 }

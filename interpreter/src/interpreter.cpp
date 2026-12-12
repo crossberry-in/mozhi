@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "interpreter.h"
+#include "fast_ops.h"
 #include "parser.h"
 #include "object.h"
 #include "mz_pkg.h"
@@ -46,6 +47,70 @@ static void safe_free(Object* obj) {
     if (!obj) return;
     if (is_ref_type(obj->type)) return;  /* might be shared — don't free */
     object_free(obj);
+}
+
+/* ---- Hot-path helpers (v3.13 performance) ----
+ *
+ * The generic expression evaluator is a recursive switch: every operand
+ * read costs a call, a switch dispatch and (for scalars) a pooled shell.
+ * The helpers below shortcut the shapes that dominate real loops while
+ * ALWAYS falling back to the generic evaluator on any deviation, so the
+ * observable semantics — including diagnostics — never change.
+ *
+ * eval_operand_fast: an IDENTIFIER read (interned-name scope walk, shared
+ * reference) or an INT/FLOAT literal (pooled shell) — the two operand
+ * kinds that make up almost all arithmetic. NULL means "not one of the
+ * fast shapes; use the generic evaluator".
+ *
+ * loop_guard_eval: the `while IDENT OP IDENT|INT` guard pattern. Both
+ * operands are read as BORROWED references (the environment keeps its
+ * own; no ref-count traffic, no boolean shell, no infix dispatch) and
+ * the comparison runs on raw int64. */
+static Object* eval_operand_fast(Interpreter* interp, ASTNode* node) {
+    if (!node) return NULL;
+    if (node->type == NODE_IDENTIFIER) {
+        Object* val = env_get(interp->env, node->token->literal);
+        if (!val) return NULL;   /* builtin fallback / NAME001 diagnostics: generic path */
+        val->ref_count++;
+        return val;
+    }
+    if (node->type == NODE_INTEGER)
+        return object_int_new(((IntegerLiteral*)node)->value);
+    if (node->type == NODE_FLOAT)
+        return object_float_new(((FloatLiteral*)node)->value);
+    return NULL;
+}
+
+static int loop_guard_eval(Interpreter* interp, ASTNode* cond, int* out) {
+    if (!cond || cond->type != NODE_INFIX) return 0;
+    MZTokenType op = cond->token->type;
+    if (op != TOKEN_LT && op != TOKEN_LTE && op != TOKEN_GT &&
+        op != TOKEN_GTE && op != TOKEN_EQ && op != TOKEN_NEQ) return 0;
+    ASTNode* l = ((InfixExpression*)cond)->left;
+    ASTNode* r = ((InfixExpression*)cond)->right;
+    if (l->type != NODE_IDENTIFIER) return 0;
+    if (r->type != NODE_IDENTIFIER && r->type != NODE_INTEGER) return 0;
+    Object* lo = env_get(interp->env, l->token->literal);
+    if (!lo || lo->type != OBJ_INT) return 0;
+    long long a = lo->as.int_val;
+    long long b;
+    if (r->type == NODE_INTEGER) {
+        b = ((IntegerLiteral*)r)->value;
+    } else {
+        Object* ro = env_get(interp->env, r->token->literal);
+        if (!ro || ro->type != OBJ_INT) return 0;
+        b = ro->as.int_val;
+    }
+    switch (op) {
+        case TOKEN_LT:  *out = fast_int_lt(a, b); break;
+        case TOKEN_LTE: *out = fast_int_le(a, b); break;
+        case TOKEN_GT:  *out = fast_int_gt(a, b); break;
+        case TOKEN_GTE: *out = fast_int_ge(a, b); break;
+        case TOKEN_EQ:  *out = fast_int_eq(a, b); break;
+        case TOKEN_NEQ: *out = fast_int_ne(a, b); break;
+        default: return 0;
+    }
+    return 1;
 }
 
 Interpreter* interpreter_new(void) {
@@ -1316,9 +1381,9 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         return eval_expression(interp, infix->right);
     }
 
-    Object* left = eval_expression(interp, infix->left);
+    Object* left = eval_operand_fast(interp, infix->left);
+    if (!left) left = eval_expression(interp, infix->left);
     if (left->type == OBJ_ERROR) return left;
-
     /* Short-circuit logic: 'and' skips the right side when the left is
      * falsy, 'or' skips it when the left is truthy. Idiomatic guards like
      * `i > 0 and arr[i - 1]` rely on the right side NOT being evaluated. */
@@ -1354,7 +1419,8 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
         return object_boolean_new(r_truthy);
     }
 
-    Object* right = eval_expression(interp, infix->right);
+    Object* right = eval_operand_fast(interp, infix->right);
+    if (!right) right = eval_expression(interp, infix->right);
     if (right->type == OBJ_ERROR) {
         safe_free(left);
         return right;
@@ -1527,12 +1593,12 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
                     if (p >= -9.2e18 && p <= 9.2e18) return object_int_new((long long)p);
                     return object_float_new(p);
                 }
-            case TOKEN_LT: return object_boolean_new(a < b);
-            case TOKEN_GT: return object_boolean_new(a > b);
-            case TOKEN_LTE: return object_boolean_new(a <= b);
-            case TOKEN_GTE: return object_boolean_new(a >= b);
-            case TOKEN_EQ: return object_boolean_new(a == b);
-            case TOKEN_NEQ: return object_boolean_new(a != b);
+            case TOKEN_LT: return object_boolean_new(fast_int_lt(a, b));
+            case TOKEN_GT: return object_boolean_new(fast_int_gt(a, b));
+            case TOKEN_LTE: return object_boolean_new(fast_int_le(a, b));
+            case TOKEN_GTE: return object_boolean_new(fast_int_ge(a, b));
+            case TOKEN_EQ: return object_boolean_new(fast_int_eq(a, b));
+            case TOKEN_NEQ: return object_boolean_new(fast_int_ne(a, b));
             default:
                 /* operands were already released above — error out here */
                 return rt_error(interp, (ASTNode*)infix, "RUNTIME001",
@@ -1678,19 +1744,25 @@ static Object* eval_if(Interpreter* interp, IfExpression* if_expr) {
 
 static Object* eval_while(Interpreter* interp, WhileExpression* while_expr) {
     while (1) {
-        Object* condition = eval_expression(interp, while_expr->condition);
-        if (condition->type == OBJ_ERROR) return condition;
-        
+        /* Fast guard first: `while IDENT OP IDENT|INT` evaluates the
+         * comparison on raw int64 with borrowed references — no boolean
+         * shell, no infix dispatch. Falls back to the generic evaluator
+         * (same semantics, same diagnostics) for every other shape. */
         int is_true = 0;
-        if (condition->type == OBJ_BOOLEAN) {
-            is_true = condition->as.bool_val;
-        } else if (condition->type == OBJ_INT) {
-            is_true = condition->as.int_val != 0;
-        } else if (condition->type == OBJ_FLOAT) {
-            is_true = condition->as.float_val != 0;
+        if (!loop_guard_eval(interp, while_expr->condition, &is_true)) {
+            Object* condition = eval_expression(interp, while_expr->condition);
+            if (condition->type == OBJ_ERROR) return condition;
+
+            is_true = 0;
+            if (condition->type == OBJ_BOOLEAN) {
+                is_true = condition->as.bool_val;
+            } else if (condition->type == OBJ_INT) {
+                is_true = condition->as.int_val != 0;
+            } else if (condition->type == OBJ_FLOAT) {
+                is_true = condition->as.float_val != 0;
+            }
+            object_free(condition);
         }
-        object_free(condition);
-        
         if (!is_true) break;
         
         Object* result = eval_block(interp, (BlockStatement*)while_expr->body);
@@ -1728,19 +1800,22 @@ static Object* eval_for(Interpreter* interp, ForExpression* for_expr) {
     
     while (1) {
         if (for_expr->condition) {
-            Object* condition = eval_expression(interp, for_expr->condition);
-            if (condition->type == OBJ_ERROR) {
-                env_free(interp->env);
-                interp->env = old_env;
-                return condition;
-            }
             int is_true = 0;
-            if (condition->type == OBJ_BOOLEAN) {
-                is_true = condition->as.bool_val;
-            } else if (condition->type == OBJ_INT) {
-                is_true = condition->as.int_val != 0;
+            if (!loop_guard_eval(interp, for_expr->condition, &is_true)) {
+                Object* condition = eval_expression(interp, for_expr->condition);
+                if (condition->type == OBJ_ERROR) {
+                    env_free(interp->env);
+                    interp->env = old_env;
+                    return condition;
+                }
+                is_true = 0;
+                if (condition->type == OBJ_BOOLEAN) {
+                    is_true = condition->as.bool_val;
+                } else if (condition->type == OBJ_INT) {
+                    is_true = condition->as.int_val != 0;
+                }
+                object_free(condition);
             }
-            object_free(condition);
             if (!is_true) break;
         }
         
@@ -2704,6 +2779,84 @@ static Object* eval_expression(Interpreter* interp, ASTNode* node) {
         
         case NODE_ASSIGN: {
             AssignExpression* assign = (AssignExpression*)node;
+
+            /* Hot-loop fusion: `IDENT = (IDENT|INT) OP (IDENT|INT)` with OP
+             * in + - * / %. Operands are read through the interned-name
+             * scope walk as borrowed references and the arithmetic runs on
+             * raw int64 — no operand shells, no dispatch through
+             * eval_expression/eval_infix. Any deviation (undefined name,
+             * non-int operand, division by zero, int64 overflow promotion)
+             * falls back to the generic evaluation below, which re-runs the
+             * same pure expression with identical semantics. */
+            if (assign->left->type == NODE_IDENTIFIER && assign->value->type == NODE_INFIX) {
+                InfixExpression* fx = (InfixExpression*)assign->value;
+                MZTokenType fop = fx->base.token->type;
+                if (fop == TOKEN_PLUS || fop == TOKEN_MINUS || fop == TOKEN_ASTERISK ||
+                    fop == TOKEN_SLASH || fop == TOKEN_MODULO) {
+                    ASTNode* ln = fx->left;
+                    ASTNode* rn = fx->right;
+                    if ((ln->type == NODE_IDENTIFIER || ln->type == NODE_INTEGER) &&
+                        (rn->type == NODE_IDENTIFIER || rn->type == NODE_INTEGER)) {
+                        long long a = 0, b = 0;
+                        int have = 1;
+                        if (ln->type == NODE_INTEGER) {
+                            a = ((IntegerLiteral*)ln)->value;
+                        } else {
+                            Object* lo = env_get(interp->env, ln->token->literal);
+                            if (!lo || lo->type != OBJ_INT) have = 0;
+                            else a = lo->as.int_val;
+                        }
+                        if (have) {
+                            if (rn->type == NODE_INTEGER) {
+                                b = ((IntegerLiteral*)rn)->value;
+                            } else {
+                                Object* ro = env_get(interp->env, rn->token->literal);
+                                if (!ro || ro->type != OBJ_INT) have = 0;
+                                else b = ro->as.int_val;
+                            }
+                        }
+                        if (have) {
+                            long long s = 0;
+                            int promote = 0;
+                            switch (fop) {
+                                case TOKEN_PLUS:
+                                    promote = __builtin_add_overflow(a, b, &s);
+                                    break;
+                                case TOKEN_MINUS:
+                                    promote = __builtin_sub_overflow(a, b, &s);
+                                    break;
+                                case TOKEN_ASTERISK:
+                                    promote = __builtin_mul_overflow(a, b, &s);
+                                    break;
+                                case TOKEN_SLASH:
+                                    if (b == 0 || (b == -1 && a == (-0x7fffffffffffffffLL - 1))) {
+                                        promote = 1;  /* RUNTIME002 / float promotion: generic path */
+                                    } else {
+                                        s = a / b;
+                                    }
+                                    break;
+                                case TOKEN_MODULO:
+                                    if (b == 0 || (b == -1 && a == (-0x7fffffffffffffffLL - 1))) {
+                                        promote = 1;
+                                    } else {
+                                        s = a % b;
+                                    }
+                                    break;
+                                default:
+                                    break;
+                            }
+                            if (!promote) {
+                                Identifier* fast_ident = (Identifier*)assign->left;
+                                env_assign(interp->env, fast_ident->base.token->literal,
+                                           object_int_new(s));
+                                return object_null_new();
+                            }
+                            /* promote: fall through to the generic path */
+                        }
+                    }
+                }
+            }
+
             Object* value = eval_expression(interp, assign->value);
             if (value->type == OBJ_ERROR) return value;
             

@@ -1,5 +1,10 @@
 # Verified runtime benchmarks
 
+For the end-to-end Mozhi/Python/C/Rust loop chart see
+[polyglot/](polyglot/) (checksum-verified, CI-reproduced on x86_64 and
+ARM64); this directory's harness below additionally verifies every sample
+against a Rust reference and supports before/after optimization pairs.
+
 This suite compares **optimized Rust (`rustc -O`)**, Python, the C interpreter,
 and (optionally) the precompiled Rust bytecode VM. It never substitutes cached
 benchmark answers or invents timings. Existing `bench/` scripts are retained;

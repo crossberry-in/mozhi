@@ -22,6 +22,11 @@ typedef struct Environment {
 } Environment;
 
 Environment* env_new(Environment* outer);
+/* Intern a name process-wide: every call returns the same canonical pointer
+ * for the same string. Env entry names are interned at insert; identifier
+ * token literals are interned by token_create, so scope lookups compare
+ * pointers first. Interned strings live for the whole process. */
+const char* mz_intern(const char* name);
 void env_free(Environment* env);
 /* Closure capture support: a captured environment is kept alive until the
  * last holder (function object) releases it. env_free is an alias of

@@ -1,17 +1,26 @@
 /*
  * Mozhi Assembly Optimized Hot Path Functions
  *
- * These functions replace performance-critical C code with hand-optimized
- * assembly for x86_64. They are called from the interpreter's eval loop.
+ * These leaf functions implement the interpreter's comparison and
+ * arithmetic primitives in hand-written assembly. They are called from
+ * the eval loop through include/fast_ops.h, which falls back to
+ * equivalent C implementations on platforms without a SysV backend.
  *
- * Platform: x86_64 (Linux/macOS/Windows)
- * Calling convention: System V AMD64 ABI
+ * Semantics contract (must match include/fast_ops.h fallbacks):
+ *   - add/sub/mul wrap modulo 2^64 (two's complement). Overflow
+ *     promotion stays the CALLER's job (__builtin_*_overflow in the
+ *     interpreter arithmetic paths) — these primitives are wrap-only.
+ *   - div/mod return 0 on division by zero; the interpreter never calls
+ *     them without checking the divisor first (RUNTIME002 path).
+ *   - comparisons return 0/1.
+ *
+ * Platform: x86_64 and AArch64 on Linux (System V ABI, ELF). macOS uses
+ * different assembler directives and Windows a different ABI; both compile
+ * this file to nothing and use the C fallbacks in fast_ops.h instead.
  */
 
-/* Enable position-independent code for shared libraries */
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__x86_64__) && defined(__linux__) && !defined(_WIN32)
 .text
-#endif
 
 /*
  * fast_int_add(int64_t a, int64_t b) -> int64_t
@@ -46,29 +55,44 @@ fast_int_sub:
 
 /*
  * fast_int_div(int64_t a, int64_t b) -> int64_t
- * Includes divide-by-zero check
+ * Returns 0 for division by zero AND for INT64_MIN / -1 (the hardware
+ * idiv traps on that operand pair; the C fallback in fast_ops.h defines
+ * the 0 contract and the interpreter checks the divisor first anyway).
  */
 .globl fast_int_div
 .type   fast_int_div, @function
 fast_int_div:
     testq   %rsi, %rsi           /* check if b == 0 */
     jz      .div_zero
+    cmpq    $-1, %rsi
+    jne     .div_normal
+    movq    $0x8000000000000000, %rax
+    cmpq    %rax, %rdi
+    je      .div_zero            /* INT64_MIN / -1 would trap */
+.div_normal:
     movq    %rdi, %rax
     cqto                         /* sign-extend rax into rdx:rax */
     idivq   %rsi                 /* rax = rdx:rax / rsi */
     ret
 .div_zero:
-    xorq    %rax, %rax           /* return 0 on division by zero */
+    xorq    %rax, %rax           /* return 0 on degenerate division */
     ret
 
 /*
  * fast_int_mod(int64_t a, int64_t b) -> int64_t
+ * Same degenerate-input contract as fast_int_div.
  */
 .globl fast_int_mod
 .type   fast_int_mod, @function
 fast_int_mod:
     testq   %rsi, %rsi
     jz      .mod_zero
+    cmpq    $-1, %rsi
+    jne     .mod_normal
+    movq    $0x8000000000000000, %rax
+    cmpq    %rax, %rdi
+    je      .mod_zero            /* INT64_MIN % -1 would trap */
+.mod_normal:
     movq    %rdi, %rax
     cqto
     idivq   %rsi
@@ -102,6 +126,17 @@ fast_int_lt:
     ret
 
 /*
+ * fast_int_le(int64_t a, int64_t b) -> int64_t (0 or 1)
+ */
+.globl fast_int_le
+.type   fast_int_le, @function
+fast_int_le:
+    cmpq    %rsi, %rdi
+    setle   %al
+    movzx   %al, %rax
+    ret
+
+/*
  * fast_int_gt(int64_t a, int64_t b) -> int64_t (0 or 1)
  */
 .globl fast_int_gt
@@ -109,6 +144,28 @@ fast_int_lt:
 fast_int_gt:
     cmpq    %rsi, %rdi
     setg    %al
+    movzx   %al, %rax
+    ret
+
+/*
+ * fast_int_ge(int64_t a, int64_t b) -> int64_t (0 or 1)
+ */
+.globl fast_int_ge
+.type   fast_int_ge, @function
+fast_int_ge:
+    cmpq    %rsi, %rdi
+    setge   %al
+    movzx   %al, %rax
+    ret
+
+/*
+ * fast_int_ne(int64_t a, int64_t b) -> int64_t (0 or 1)
+ */
+.globl fast_int_ne
+.type   fast_int_ne, @function
+fast_int_ne:
+    xorq    %rdi, %rsi
+    setne   %al
     movzx   %al, %rax
     ret
 
@@ -123,7 +180,8 @@ fast_pow:
     movq    $1, %rax             /* result = 1 */
     movq    %rdi, %rcx           /* rcx = base */
     movq    %rsi, %rdx           /* rdx = exp */
-    testq   %rdx, %rdx           /* if exp == 0, return 1 */
+    testq   %rdx, %rdx           /* exp == 0 -> 1; exp < 0 -> 0 (contract) */
+    js      .pow_zero
     jz      .pow_done
 .pow_loop:
     testq   $1, %rdx             /* if exp is odd */
@@ -136,16 +194,27 @@ fast_pow:
     jnz     .pow_loop
 .pow_done:
     ret
+.pow_zero:
+    xorq    %rax, %rax
+    ret
 
 /*
  * fast_string_eq(const char* a, const char* b) -> int64_t (0 or 1)
- * Fast string comparison using word-at-a-time comparison
+ * Byte-at-a-time comparison. The interpreter resolves most name lookups
+ * through interned pointers, so this primitive is only reached for
+ * runtime-generated names; libc strcmp stays available as well.
  */
 .globl fast_string_eq
 .type   fast_string_eq, @function
 fast_string_eq:
-    movq    %rdi, %rax           /* rax = a */
-    movq    %rsi, %rdx           /* rdx = b */
+    /* NULL-safe: either pointer NULL -> 0 unless both are NULL-adjacent
+     * equal pointers (handled by the caller for the a == b case in C). */
+    testq   %rdi, %rdi
+    jz      .str_null_a
+    testq   %rsi, %rsi
+    jz      .str_ne
+    movq    %rdi, %rax
+    movq    %rsi, %rdx
 .str_loop:
     movzbq  (%rax), %rcx        /* load byte from a */
     movzbq  (%rdx), %r8          /* load byte from b */
@@ -156,6 +225,10 @@ fast_string_eq:
     incq    %rax
     incq    %rdx
     jmp     .str_loop
+.str_null_a:
+    testq   %rsi, %rsi
+    jz      .str_eq              /* both NULL -> equal */
+    jmp     .str_ne
 .str_eq:
     movq    $1, %rax
     ret
@@ -163,42 +236,148 @@ fast_string_eq:
     xorq    %rax, %rax
     ret
 
+#elif defined(__aarch64__) && defined(__linux__) && !defined(_WIN32)
+.text
+
 /*
- * fast_strlen(const char* s) -> int64_t
- * Optimized string length using SSE2 (16 bytes at a time)
+ * AArch64 (System V) implementations. Same semantics contract as the
+ * x86_64 section above. Ubuntu ARM64 CI exercises this backend.
  */
-.globl fast_strlen
-.type   fast_strlen, @function
-fast_strlen:
-    movq    %rdi, %rax           /* rax = s */
-    pxor    %xmm0, %xmm0         /* zero out xmm0 */
-    andq    $15, %rdi            /* align check */
-    jz      .strlen_aligned
-.strlen_align_loop:
-    cmpb    $0, (%rax)
-    je      .strlen_done
-    incq    %rax
-    incq    %rdi
-    andq    $15, %rdi
-    jnz     .strlen_align_loop
-.strlen_aligned:
-    addq    $16, %rax
-.strlen_sse_loop:
-    pcmpeqb -16(%rax), %xmm0     /* compare 16 bytes with zero */
-    pmovmskb %xmm0, %edi          /* get mask */
-    testl   %edi, %edi
-    jnz     .strlen_found
-    addq    $16, %rax
-    jmp     .strlen_sse_loop
-.strlen_found:
-    bsfl    %edi, %edi            /* find first set bit */
-    leaq    -16(%rax, %rdi), %rax /* rax = s + length */
+
+.globl fast_int_add
+.type   fast_int_add, @function
+fast_int_add:
+    add     x0, x0, x1
     ret
-.strlen_done:
-    subq    %rsi, %rax            /* wait, rsi might be clobbered. fix: */
-    movq    %rax, %rdi
-    /* Actually let's just return rax - original s */
+
+.globl fast_int_sub
+.type   fast_int_sub, @function
+fast_int_sub:
+    sub     x0, x0, x1
     ret
+
+.globl fast_int_mul
+.type   fast_int_mul, @function
+fast_int_mul:
+    mul     x0, x0, x1
+    ret
+
+.globl fast_int_div
+.type   fast_int_div, @function
+fast_int_div:
+    cbz     x1, .Ldiv_zero
+    mov     x2, #0x8000000000000000
+    cmp     x1, #-1
+    b.ne    .Ldiv_normal
+    cmp     x0, x2
+    b.eq    .Ldiv_zero           /* INT64_MIN / -1: defined as 0 */
+.Ldiv_normal:
+    sdiv    x0, x0, x1
+    ret
+.Ldiv_zero:
+    mov     x0, #0
+    ret
+
+.globl fast_int_mod
+.type   fast_int_mod, @function
+fast_int_mod:
+    cbz     x1, .Lmod_zero
+    sdiv    x2, x0, x1
+    msub    x0, x2, x1, x0
+    ret
+.Lmod_zero:
+    mov     x0, #0
+    ret
+
+.globl fast_int_eq
+.type   fast_int_eq, @function
+fast_int_eq:
+    cmp     x0, x1
+    cset    x0, eq
+    ret
+
+.globl fast_int_ne
+.type   fast_int_ne, @function
+fast_int_ne:
+    cmp     x0, x1
+    cset    x0, ne
+    ret
+
+.globl fast_int_lt
+.type   fast_int_lt, @function
+fast_int_lt:
+    cmp     x0, x1
+    cset    x0, lt
+    ret
+
+.globl fast_int_le
+.type   fast_int_le, @function
+fast_int_le:
+    cmp     x0, x1
+    cset    x0, le
+    ret
+
+.globl fast_int_gt
+.type   fast_int_gt, @function
+fast_int_gt:
+    cmp     x0, x1
+    cset    x0, gt
+    ret
+
+.globl fast_int_ge
+.type   fast_int_ge, @function
+fast_int_ge:
+    cmp     x0, x1
+    cset    x0, ge
+    ret
+
+.globl fast_pow
+.type   fast_pow, @function
+fast_pow:
+    mov     x2, #1               /* result = 1 */
+    mov     x3, x0               /* x3 = base */
+    mov     x4, x1               /* x4 = exp */
+    tbnz    x4, #63, .Lpow_zero  /* exp < 0 -> 0 (contract) */
+    cbz     x4, .Lpow_done
+.Lpow_loop:
+    tbz     x4, #0, .Lpow_even
+    mul     x2, x2, x3           /* result *= base (odd bit) */
+.Lpow_even:
+    mul     x3, x3, x3           /* base = base * base */
+    lsr     x4, x4, #1
+    cbnz    x4, .Lpow_loop
+.Lpow_done:
+    mov     x0, x2
+    ret
+.Lpow_zero:
+    mov     x0, #0
+    ret
+
+.globl fast_string_eq
+.type   fast_string_eq, @function
+fast_string_eq:
+    cbz     x0, .Lstr_null_a
+    cbz     x1, .Lstr_ne
+    mov     x2, x0
+    mov     x3, x1
+.Lstr_loop:
+    ldrb    w4, [x2], #1
+    ldrb    w5, [x3], #1
+    cmp     w4, w5
+    b.ne    .Lstr_ne
+    cbz     w4, .Lstr_eq
+    b       .Lstr_loop
+.Lstr_null_a:
+    cbz     x1, .Lstr_eq
+    b       .Lstr_ne
+.Lstr_eq:
+    mov     x0, #1
+    ret
+.Lstr_ne:
+    mov     x0, #0
+    ret
+
+#endif /* arch/OS gate */
 
 /* Mark end of functions for some linkers */
 .section .note.GNU-stack,"",@progbits
