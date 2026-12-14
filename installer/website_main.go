@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const usage = `mz-installer 0.3.1 — Mozhi 3.12.0 experimental native installer
@@ -35,6 +36,64 @@ Update reinstalls this installer's approved 3.12.0 release, not arbitrary latest
 
 var installerContext = context.Background()
 
+var installSteps = []string{
+	"Resolve pinned release",
+	"Download official archive",
+	"Verify checksum and payload",
+	"Stage and test runtime",
+	"Activate installation",
+	"Complete",
+}
+
+func installerProgress(message string) {
+	for i, step := range installSteps {
+		if step == message {
+			fmt.Printf("  %s  %d/%d  %s\n", []string{"○", "◔", "◑", "◕", "●", "✓"}[i], i+1, len(installSteps), step)
+			return
+		}
+	}
+	fmt.Printf("  ·  %s\n", message)
+}
+
+func (c *config) progress(message string) {
+	if c.Progress != nil {
+		c.Progress(message)
+	}
+}
+
+func downloadWithSpinner(c *config, v versionRecord) ([]byte, error) {
+	if info, err := os.Stdout.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return c.download(v)
+	}
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	var downloadErr error
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(90 * time.Millisecond)
+		defer tick.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				if downloadErr != nil {
+					fmt.Printf("\r  ×  Download failed.                             \n")
+				} else {
+					fmt.Printf("\r  ✓  Download complete.                           \n")
+				}
+				return
+			case <-tick.C:
+				fmt.Printf("\r  %s  Downloading verified release…", frames[i%len(frames)])
+			}
+		}
+	}()
+	data, err := c.download(v)
+	downloadErr = err
+	close(stop)
+	<-done
+	return data, err
+}
+
 func userConfig(target string) (config, error) {
 	home, e := os.UserHomeDir()
 	if e != nil || !filepath.IsAbs(home) || filepath.Clean(home) != home || home == "/" || strings.ContainsAny(home, "\x00\r\n") {
@@ -44,7 +103,7 @@ func userConfig(target string) (config, error) {
 	if e != nil {
 		return config{}, e
 	}
-	return config{Context: installerContext, Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Launcher: self}, nil
+	return config{Context: installerContext, Registry: officialRegistry, Client: http.DefaultClient, Target: target, Root: filepath.Join(home, ".local/share/mozhi-native"), BinDir: filepath.Join(home, ".local/bin"), Launcher: self, Progress: installerProgress}, nil
 }
 func execute(args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
@@ -92,11 +151,10 @@ func execute(args []string) error {
 			}
 			return errors.New("no verified legacy installation to migrate")
 		}
-		fmt.Printf("Detected %s; installing experimental native Mozhi %s\n", target, languageVersion)
+		fmt.Printf("\n  MOZHI INSTALLER  ·  %s / %s\n  Experimental native release %s\n\n", runtime.GOOS, runtime.GOARCH, languageVersion)
 		if e = c.install(""); e != nil {
 			return e
 		}
-		fmt.Printf("Mozhi %s (experimental native)\nInstalled: %s\n", languageVersion, c.bin())
 		if p, e := exec.LookPath("mz"); e != nil || p != c.bin() {
 			fmt.Println(`For this terminal: export PATH="$HOME/.local/bin:$PATH"; hash -r`)
 		}

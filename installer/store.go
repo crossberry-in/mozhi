@@ -24,6 +24,7 @@ type config struct {
 	Root, BinDir, Target string
 	Verify               func(string) error // injected only by tests; not exposed by CLI/env
 	Launcher             []byte             // website build only: exact running installer for the compiled mz dispatcher
+	Progress             func(string)        // optional user-facing installer progress, never used for decisions
 }
 type receipt struct {
 	Installer     string            `json:"installer"`
@@ -481,6 +482,7 @@ func verifyRuntimeContext(parent context.Context, p, expected string) error {
 }
 func (c *config) install(version string) error {
 	// Nothing executable is unpacked or run until the NXC artifact SHA256 matches.
+	c.progress("Resolve pinned release")
 	v, e := c.resolve(version)
 	if e != nil {
 		return e
@@ -488,10 +490,12 @@ func (c *config) install(version string) error {
 	if e = c.operationContext().Err(); e != nil {
 		return e
 	}
-	data, e := c.download(v)
+	c.progress("Download official archive")
+	data, e := downloadWithSpinner(c, v)
 	if e != nil {
 		return e
 	}
+	c.progress("Verify checksum and payload")
 	cleanup, e := c.preflight(data, v)
 	if e != nil {
 		return e
@@ -545,6 +549,7 @@ func (c *config) install(version string) error {
 		return errors.New("orphaned mz link; doctor required")
 	}
 	releases := filepath.Join(c.Root, "releases")
+	c.progress("Stage and test runtime")
 	if e = secureDir(releases); e != nil {
 		return e
 	}
@@ -642,6 +647,7 @@ func (c *config) install(version string) error {
 	if e = c.operationContext().Err(); e != nil {
 		return rollback(e)
 	}
+	c.progress("Activate installation")
 	if e = c.swapCurrent(g); e != nil {
 		return rollback(e)
 	}
@@ -669,7 +675,8 @@ func (c *config) install(version string) error {
 	if e = syncDir(c.Root); e != nil {
 		return e
 	}
-	fmt.Printf("Installed Mozhi %s at %s\n", languageVersion, c.bin())
+	c.progress("Complete")
+	fmt.Printf("\n  ┌──────────────────────────────────────┐\n  │  ✨  Mozhi %s is ready!          │\n  └──────────────────────────────────────┘\n  Run your first program:  mz run hello.mz\n  Installed at: %s\n", languageVersion, c.bin())
 	return nil
 }
 func (c *config) doctor() error {
