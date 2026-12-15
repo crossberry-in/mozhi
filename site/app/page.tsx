@@ -325,9 +325,9 @@ export default function Home() {
               today: Python modules import, convert and run inside verified MZX
               packages — with no Python on the receiving computer — and mzpm
               Cloud, the official package registry, is live for publishing,
-              installing and verifying Mozhi packages end to end. More
-              languages and platforms follow the same path, without replacing
-              Mozhi’s native foundation.
+              installing and verifying Mozhi packages end to end. More languages
+              and platforms follow the same path, without replacing Mozhi’s
+              native foundation.
             </p>
             <div className="future-badge">
               <span className="status-dot" />

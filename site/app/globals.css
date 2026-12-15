@@ -2473,7 +2473,7 @@ svg {
   font-size: 10px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: #66705a;
   font-weight: 600;
 }
 .pg-select-wrap {
@@ -2688,7 +2688,7 @@ svg {
   gap: 16px;
   align-items: center;
   font-size: 10px;
-  color: #75806b;
+  color: #66705a;
   padding: 9px 16px;
   border-top: 1px solid #e9ecdf;
   background: #fafcf6;
@@ -2740,7 +2740,7 @@ svg {
 }
 .pg-output-meta {
   font-size: 10px;
-  color: #85907a;
+  color: #66705a;
   white-space: nowrap;
 }
 .pg-output-body {
@@ -2816,7 +2816,7 @@ svg {
 .pg-honest {
   margin: 0;
   font-size: 11px;
-  color: var(--muted);
+  color: #66705a;
   line-height: 1.6;
 }
 .pg-divider {
