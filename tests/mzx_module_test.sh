@@ -720,6 +720,10 @@ PYEOF
 #      matching artifact is selected and imports cleanly
 PKGPLAT="$WORK/pkg/platflat"
 mkdir -p "$PKGPLAT"
+# on an aarch64 host the native entry IS the aarch64 entry: emitting the
+# second line would duplicate the TOML key and invalidate the manifest
+AARCH64_LINE=""
+[ "$NATIVE_PLAT" != "linux-aarch64" ] && AARCH64_LINE='linux-aarch64 = "hello-mod-aarch64.mzx"' 
 cat > "$PKGPLAT/mozhi.toml" <<EOF
 [package]
 name = "hello-mod"
@@ -733,7 +737,7 @@ install = "binary-only"
 
 [release.platforms]
 $NATIVE_PLAT = "hello-mod-native.mzx"
-linux-aarch64 = "hello-mod-aarch64.mzx"
+$AARCH64_LINE
 
 [mzx]
 module = "hello_mod"
@@ -881,14 +885,44 @@ EOF
         ok; ok; ok; ok
     fi
 else
-    # no cross compiler: assert the LIE is rejected instead — a host
-    # payload stamped as linux-aarch64 must fail the post-write verify
+    # no cross compiler. On an x86_64 host stamping linux-aarch64 is a
+    # LIE the post-write verify must reject; on an aarch64 host the same
+    # stamp is the TRUTH and the build must succeed.
     PKGST="$WORK/pkg/platlie"
     mkdir -p "$PKGST/build"
     cp "$REPO_ROOT/tests/fixtures/mzx-hello-mod/module/hello_module.c" "$PKGST/module.c"
     cc -shared -fPIC -I"$INTERP_INC" "$PKGST/module.c" \
         -o "$PKGST/build/hello-mod.so" 2> "$WORK/stamp_cc.err"
-    if [ $? -eq 0 ]; then
+    if [ "$NATIVE_PLAT" = "linux-aarch64" ] && [ $? -eq 0 ]; then
+        cat > "$PKGST/mozhi.toml" <<'EOF'
+[package]
+name = "hello-mod"
+version = "1.0.0"
+type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+install = "binary-only"
+
+[mzx]
+module = "hello_mod"
+abi = "1"
+
+[mzx.exports]
+hello = 0
+EOF
+        MOZHI_MZX_PLATFORM=linux-aarch64 "$MZ" pkg build --format mzx "$PKGST" \
+            > "$WORK/p5.out" 2>&1
+        expect_eq "stamped truth on aarch64 exits 0" "0" "$?"
+        expect_has "stamped truth names the platform" \
+            "stamped via MOZHI_MZX_PLATFORM" "$WORK/p5.out"
+        "$MZ" pkg inspect "$PKGST/build/hello-mod.mzx" > "$WORK/p6.out" 2>&1
+        expect_has "inspect shows the stamped platform" \
+            "platform:  linux-aarch64" "$WORK/p6.out"
+        "$MZ" pkg verify "$PKGST/build/hello-mod.mzx" > /dev/null 2>&1
+        expect_eq "stamped truth container verifies" "0" "$?"
+    elif [ $? -eq 0 ]; then
         cat > "$PKGST/mozhi.toml" <<'EOF'
 [package]
 name = "hello-mod"
