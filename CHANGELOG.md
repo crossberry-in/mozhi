@@ -71,6 +71,60 @@ C stays far ahead of any interpreter — for compiled-code speed use
   CI arm64 runner.
 ---
 
+## [3.16.4] — 2026-12-15 — Native `mz i rg` (registry manager in the interpreter CLI)
+
+The 3.16.1 registry manager previously lived only in the npm launcher; the
+binaries installed by install.sh rejected `mz i rg add <user>/<repo>` with
+PKG001 (the command the docs and the demo registry tell people to run first).
+3.16.4 ports the full registry manager into the interpreter binary, so the
+install.sh channel and the npm launcher now behave identically.
+
+- Registry manager in the native CLI (`interpreter/src/mz_rg.cpp`): the same
+  command surface, config format and RGxxxx error codes as the npm launcher —
+  `mz i rg` / `mz rg` help + configured registries, `mz i rg add <spec>` /
+  `mz add rg <spec>` (GitHub `<user>/<repo>`, `https://...` URL, local
+  `./directory`; `--branch`, `--path`, `--name`), `mz i rg list|ls`,
+  `mz i rg remove <name> [--force]` (RG4001 safe-removal check),
+  `mz i rg update [name]`, `mz i rg search <pkg>`. Shared storage with the
+  npm launcher: `~/.mozhi/registries.json` (mode 0600), manifest caches under
+  `~/.mozhi/cache/registries/`, token resolution
+  `$GITHUB_TOKEN -> $MOZHI_GH_TOKEN -> $GH_TOKEN -> $MOZHI_GITHUB_TOKEN ->
+  ~/.mozhi/auth.json` (attached only to GitHub raw/api endpoints, never
+  printed, never persisted into any repo).
+- Bare-name installs in the native CLI: `mz install <pkg>` resolves through
+  the default registry index and every added registry (fresh manifests
+  first, cached copies offline, `(cache)` annotation). Registry-relative
+  entries install as single-file libs into `~/.mozhi/libs/` with a
+  `.mozhi-libs.json` ledger; release-tag entries download
+  `<name>.mz.pkg.zip` from the release, verify it against
+  `checksums-sha256.txt` when the release carries one, and install through
+  the standard package flow (records, `mozhi.lock`, dependency recursion).
+- Native ZIP reader (`interpreter/src/mz_zip.cpp`): dependency-free,
+  central-directory-driven extraction of store (method 0) and deflate
+  (method 8) entries with CRC-32 verification, ZIP64 rejected, and npm
+  parity budgets (4096 entries, 64 MiB/file, 128 MiB total) plus the same
+  entry-name safety rules (no absolute paths, drive letters, `..` or NUL).
+  `mz install ./pkg.mz.pkg.zip` accepts local zip archives and extraction
+  failures now render a PKG002 diagnostic instead of failing silently.
+- Package-name rule aligned with the npm launcher (npm NAME_RE
+  `^[A-Za-z_][A-Za-z0-9_-]*$`): uppercase registry packages like the demo
+  `Random` install in the native CLI too (previously lowercase-only).
+- RG1001-RG4001 registered in the error engine: `mz explain RG3001`,
+  docs URLs and the `--json` diagnostics all carry the new codes.
+- Registry manager in `mozhi help`; `mz add rg <spec>` routes with npm
+  parity (a subcommand word routes as that subcommand, anything else is an
+  implicit `rg add`).
+- Tests: `tests/rg_native_test.sh` (56 checks — the five rg_test.sh
+  categories plus deflate/stored release installs, checksum-mismatch,
+  asset-less releases, traversal-zip rejection and local `.zip` archives;
+  offline against the extended `tests/rg_mock_server.py`, which now also
+  serves GitHub-style releases/assets) and `tests/rg_acceptance_native.sh`
+  (11 live checks: the six documented acceptance commands against
+  `mozhi-cb/mzpkg`, including import + run of the installed package).
+  Regression: rg_test.sh 36, pkg_test.sh 78, mz_alias 12, runurl 9, all
+  green.
+- Version 3.16.4 (MOZHI_VERSION + npm/package.json).
+
 ## [3.16.1] — 2026-12-15 — Multi-registry manager (`mz i rg`) + `mz run <url>` online execution
 
 ### Added — registry manager (`npm/lib/rg.js`, new)

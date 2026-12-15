@@ -36,6 +36,7 @@
 #include "mz_fix.h"
 #include "mz_pkg.h"
 #include "mz_pkgman.h"
+#include "mz_rg.h"
 #include "py_frontend.h"
 #include "mz_version.h"
 #include "mz_modules.h"
@@ -2067,6 +2068,7 @@ static void print_usage(void) {
     printf("  mozhi run                  run project using [build] mode from mozhi.toml\n");
     printf("  mozhi install <source>...  install packages into ./.pkg/ (alias: i)\n");
     printf("                             add -g for the global ~/.mozhi/packages root\n");
+    printf("  mozhi i rg <cmd>            multi-registry manager: add/list/remove/update/search\n");
     printf("  mozhi uninstall <name>...  remove installed packages\n");
     printf("  mozhi update <name>|--all  refresh installed packages\n");
     printf("  mozhi list [--available]   installed packages (or the registry index)\n");
@@ -2112,6 +2114,8 @@ int main(int argc, char* argv[]) {
     int consumed = parse_global_flags(argc, argv); /* count includes argv[0] */
     mz_pkgman_set_output_mode(g_diag_opts.json_mode, g_diag_opts.color_mode,
                               g_diag_opts.verbose);
+    mz_rg_set_output_mode(g_diag_opts.json_mode, g_diag_opts.color_mode,
+                          g_diag_opts.verbose);
     if (consumed >= argc) {
         /* only global flags were given: start the REPL */
         repl();
@@ -2184,6 +2188,30 @@ int main(int argc, char* argv[]) {
     if (strcmp(cmd, "bg") == 0) return cmd_bg(argc - 2, argv + 2);
 
     /* Package manager commands (3.14.0 cycle) */
+    /* Multi-registry manager (3.16.4 native port of `mz i rg`):
+     *   mz i rg <sub> · mz rg <sub> · mz add rg <spec> (implicit `rg add`) */
+    if (strcmp(cmd, "rg") == 0) return cmd_rg(argc - 2, argv + 2);
+    if ((strcmp(cmd, "install") == 0 || strcmp(cmd, "i") == 0 ||
+         strcmp(cmd, "add") == 0) &&
+        argc > 2 && strcmp(argv[2], "rg") == 0) {
+        static const char* RG_SUBS[] = {"add", "list", "ls", "remove", "rm",
+                                        "update", "search", "help", "--help", "-h"};
+        if (argc > 3) {
+            bool is_sub = false;
+            for (const char* s : RG_SUBS) {
+                if (strcmp(argv[3], s) == 0) { is_sub = true; break; }
+            }
+            if (!is_sub) {
+                /* `mz add rg <spec>` — implicit `rg add` (npm parity) */
+                char* args[64];
+                int n = 0;
+                args[n++] = const_cast<char*>("add");
+                for (int k = 3; k < argc && n < 63; k++) args[n++] = argv[k];
+                return cmd_rg(n, args);
+            }
+        }
+        return cmd_rg(argc - 3, argv + 3);
+    }
     if (strcmp(cmd, "install") == 0) return cmd_install(argc - 2, argv + 2);
     if (strcmp(cmd, "i") == 0) return cmd_install(argc - 2, argv + 2);
     if (strcmp(cmd, "uninstall") == 0) return cmd_uninstall(argc - 2, argv + 2);

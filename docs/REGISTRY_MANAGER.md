@@ -1,13 +1,18 @@
 # Registry Manager — `mz i rg`
 
-Status: shipped in **3.16.1** (npm launcher, `npm/lib/rg.js`).
+Status: shipped in **3.16.1** (npm launcher, `npm/lib/rg.js`) and
+**3.16.4** (native interpreter CLI, `interpreter/src/mz_rg.cpp`). Both
+implementations share the same config file, cache layout, command grammar
+and RGxxxx codes, so `mz i rg add mozhi-cb/mzpkg` behaves identically for
+install.sh users and npm launcher users.
 
 The registry manager configures **additional package registries** next to the
 default mozhi-doc registry. `mz install`, `mz search` and the registry
-manager itself then resolve packages across all of them. It works entirely
-in the Node launcher — no interpreter build required — so it behaves
-identically on x86_64 Linux, ARM64 Linux, Android/Termux and any other
-platform with Node.js ≥ 22.
+manager itself then resolve packages across all of them. It works in the
+Node launcher (`npm/lib/rg.js`) and, since 3.16.4, in the interpreter binary
+itself (curl over execvp — no shell, tokens passed through 0600 header
+files), so it behaves identically on x86_64 Linux, ARM64 Linux,
+Android/Termux, Alpine and macOS wherever the interpreter runs.
 
 ## Commands
 
@@ -141,9 +146,11 @@ status, `RUN2003` empty body.
 
 | suite | scope |
 | --- | --- |
-| `tests/rg_test.sh` (36 checks) | success / failure / corrupted metadata / network errors / private repositories — offline, against `tests/rg_mock_server.py` |
+| `tests/rg_test.sh` (36 checks) | npm launcher — success / failure / corrupted metadata / network errors / private repositories — offline, against `tests/rg_mock_server.py` |
+| `tests/rg_native_test.sh` (56 checks) | native interpreter CLI — the same five categories plus release-tag installs (deflate + stored zips, checksum verification, asset-less releases, traversal-zip rejection, local `.zip` archives) |
 | `tests/runurl_test.sh` (9 checks) | 24 MiB byte-exact streaming, arg passthrough, temp cleanup, error codes, local passthrough |
-| `tests/rg_acceptance.sh` (10 checks) | the six acceptance commands live against `mozhi-cb/mzpkg` + install/uninstall of both distribution styles |
+| `tests/rg_acceptance.sh` (10 checks) | npm launcher — the six acceptance commands live against `mozhi-cb/mzpkg` |
+| `tests/rg_acceptance_native.sh` (11 checks) | native CLI — the same live acceptance flow, including import + run of the installed package |
 
 ## Non-claims
 

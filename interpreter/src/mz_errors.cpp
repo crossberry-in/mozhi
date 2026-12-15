@@ -108,6 +108,67 @@ static const MzErrorInfo MZ_ERRORS_REGISTRY[] = {
       "and 'mz info <pkg>' help diagnose installed packages",
       "mz install github:<user>/<repo>",
       "package" },
+    { "RG1001", "registry usage error",
+      "the registry manager (`mz i rg`) was used incorrectly: an invalid "
+      "registry spec, a missing argument or an unknown subcommand",
+      "registry specs look like <user>/<repo>, https://... or ./local-dir; "
+      "run 'mz i rg' for the command list",
+      "mz i rg add mozhi-cb/mzpkg",
+      "registry" },
+    { "RG1002", "registry already configured",
+      "a registry with the same name or source is already configured",
+      "remove the existing entry first ('mz i rg remove <name>') or pick "
+      "another name with --name",
+      "mz i rg list",
+      "registry" },
+    { "RG1003", "unknown registry",
+      "no configured registry matches the given name (for remove/update)",
+      "list the configured registries with 'mz i rg list'",
+      "mz i rg list",
+      "registry" },
+    { "RG2001", "registry unreachable",
+      "a registry (or the default index) could not be fetched: network "
+      "error, DNS failure, timeout or a non-404 HTTP failure",
+      "check the connection; `mz i rg update` refreshes cached metadata "
+      "so installs and searches keep working offline",
+      "mz i rg update",
+      "registry" },
+    { "RG2002", "registry manifest is not valid JSON",
+      "the fetched registry manifest does not parse as JSON",
+      "the registry author must fix the file; `mz i rg update` re-fetches "
+      "once the manifest is valid",
+      NULL,
+      "registry" },
+    { "RG2003", "invalid registry manifest",
+      "the registry manifest failed schema validation: no packages array, "
+      "invalid names, duplicates or missing distribution info",
+      "manifests look like {\"registry\": ..., \"packages\": [...]}; each "
+      "entry needs name, version (or versions) and repo/source/install",
+      NULL,
+      "registry" },
+    { "RG2004", "registry manifest not found",
+      "no mozhi-registry.json (or registry.json) exists at the configured "
+      "location",
+      "registries carry mozhi-registry.json at the repo root or the --path "
+      "subdirectory",
+      "mz i rg add mozhi-cb/mzpkg",
+      "registry" },
+    { "RG3001", "registry is private or token rejected",
+      "the registry repository is private or the provided token was "
+      "rejected (HTTP 401/403)",
+      "export GITHUB_TOKEN=<token with repo read access>, or put "
+      "{\"github\": \"<token>\"} in ~/.mozhi/auth.json (chmod 600); tokens "
+      "are read from the environment or that file only and never stored "
+      "in any repository",
+      NULL,
+      "registry" },
+    { "RG4001", "unsafe registry removal",
+      "packages are still installed from this registry, so `mz i rg remove` "
+      "refused to forget it",
+      "uninstall those packages first (mz uninstall <pkg>), or pass "
+      "--force to keep the packages but forget the registry",
+      "mz i rg remove <name> --force",
+      "registry" },
 };
 
 #define MZ_ERRORS_N ((int)(sizeof(MZ_ERRORS_REGISTRY) / sizeof(MZ_ERRORS_REGISTRY[0])))
@@ -171,6 +232,16 @@ static const struct { const char* specific; const char* unified; } MZ_UNIFIED_MA
     { "PKG014",     "PKG001" },
     { "PKG015",     "PKG001" },
     { "PKG016",     "PKG001" },
+    /* registry manager (`mz i rg`) — each RG code is its own family */
+    { "RG1001",     "RG1001" },
+    { "RG1002",     "RG1002" },
+    { "RG1003",     "RG1003" },
+    { "RG2001",     "RG2001" },
+    { "RG2002",     "RG2002" },
+    { "RG2003",     "RG2003" },
+    { "RG2004",     "RG2004" },
+    { "RG3001",     "RG3001" },
+    { "RG4001",     "RG4001" },
 };
 
 #define MZ_UNIFIED_MAP_N ((int)(sizeof(MZ_UNIFIED_MAP) / sizeof(MZ_UNIFIED_MAP[0])))

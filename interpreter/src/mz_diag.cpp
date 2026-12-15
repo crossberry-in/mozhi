@@ -96,6 +96,16 @@ static const MZCodeInfo MZ_CODE_REGISTRY[] = {
     { "PKG014",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "invalid library package"                },
     { "PKG015",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "dependency conflict"                    },
     { "PKG016",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "package integrity failure"              },
+    /* --- registry manager (`mz i rg`, 3.16.4) ------------------------- */
+    { "RG1001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry usage error"                   },
+    { "RG1002",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry already configured"            },
+    { "RG1003",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "unknown registry"                       },
+    { "RG2001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry unreachable"                   },
+    { "RG2002",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry manifest is not valid JSON"    },
+    { "RG2003",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "invalid registry manifest"              },
+    { "RG2004",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry manifest not found"            },
+    { "RG3001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "registry is private or token rejected"  },
+    { "RG4001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "unsafe registry removal"                },
 };
 
 #define MZ_CODE_REGISTRY_N ((int)(sizeof(MZ_CODE_REGISTRY) / sizeof(MZ_CODE_REGISTRY[0])))

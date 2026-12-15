@@ -16,8 +16,10 @@
 
 #include "mz_diag.h"
 #include "mz_errors.h"
+#include "mz_rg.h"
 #include "mz_ttyui.h"
 #include "mz_version.h"
+#include "mz_zip.h"
 #include "mzx_module.h"
 #include "lexer.h"
 #include "parser.h"
@@ -116,13 +118,23 @@ static string trim(const string& s) {
     return s.substr(a, b - a + 1);
 }
 
+/* Package-name rule: the npm launcher's NAME_RE (^A-Za-z_][A-Za-z0-9_-]*$)
+ * plus the no-trailing-dash tail. Uppercase names are legal so registry
+ * packages like the demo "Random" install identically in both CLIs
+ * (3.16.4; previously lowercase-only, which rejected registry packages
+ * the npm launcher accepted). */
 static bool valid_pkg_name(const string& n) {
     if (n.empty() || n.size() > 64) return false;
-    for (char c : n) {
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-              c == '_' || c == '-')) return false;
+    if (!((n[0] >= 'a' && n[0] <= 'z') || (n[0] >= 'A' && n[0] <= 'Z') || n[0] == '_')) {
+        return false;
     }
-    return n[0] != '-' && n[n.size() - 1] != '-';
+    for (char c : n) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '-')) {
+            return false;
+        }
+    }
+    return n[n.size() - 1] != '-';
 }
 
 /* [mzx.exports] entry names: C-identifier style (the module's export
@@ -457,8 +469,10 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
     }
 
     if (!have_name || !valid_pkg_name(m.name)) {
+        /* PKG002 reason stays intentionally generic; the help carries the
+         * exact rule (npm NAME_RE parity since 3.16.4). */
         m.error = "manifest is missing a valid [package] name "
-                  "(lowercase letters, digits, '-' and '_', 1-64 chars)";
+                  "(letters, digits, '-' and '_', must not start with a digit, 1-64 chars)";
         return m;
     }
     if (!have_version || !valid_semver(m.version)) {
@@ -1001,7 +1015,8 @@ static bool parse_source(const string& raw, PkgSource* out, string* err) {
         s.rfind("../", 0) == 0 || s.rfind("~/", 0) == 0 ||
         s == "." || s == ".." ||           /* bare relative dirs: mz i . */
         (s.find(".tar.gz") == s.size() - 7 && s.size() > 7) ||
-        (s.rfind(".tgz") == s.size() - 4 && s.size() > 4)) {
+        (s.rfind(".tgz") == s.size() - 4 && s.size() > 4) ||
+        (s.rfind(".zip") == s.size() - 4 && s.size() > 4)) {
         out->is_local = true;
         out->local_path = s;
         out->display = s;
@@ -1278,13 +1293,50 @@ static bool fetch_to_cache(const PkgSource& src, string* err, string* tree_out,
     return true;
 }
 
-static bool extract_archive(const string& archive, string* err, string* tree_out) {
-    if (archive.size() <= 7 ||
-        (archive.compare(archive.size() - 7, 7, ".tar.gz") != 0 &&
-         archive.compare(archive.size() - 4, 4, ".tgz") != 0)) {
-        *err = "unsupported archive format (use a directory or a .tar.gz)";
+/* Extract a .mz.pkg.zip / .zip package archive (self-contained ZIP
+ * reader — store + deflate, CRC-verified, budgeted like npm/lib/zip.js). */
+static bool extract_zip_archive(const string& archive, string* err, string* tree_out) {
+    mkdirs(git_cache_root());
+    string tmp = git_cache_root() + "/.ziparch-" + std::to_string((long)getpid()) + "-" +
+                 std::to_string((long)time(NULL));
+    char eb[512];
+    eb[0] = '\0';
+    if (mz_zip_extract(archive.c_str(), tmp.c_str(), eb, sizeof(eb)) != 0) {
+        remove_tree(tmp);
+        *err = eb[0] ? eb : ("zip extraction failed for " + archive);
         return false;
     }
+    /* if the archive has a single top-level dir, use it as the tree */
+    DIR* d = opendir(tmp.c_str());
+    string inner;
+    if (d) {
+        struct dirent* e;
+        int dirs = 0, files = 0;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            if (dir_exists(tmp + "/" + e->d_name)) { dirs++; inner = e->d_name; }
+            else files++;
+        }
+        closedir(d);
+        if (dirs == 1 && files == 0) {
+            *tree_out = tmp + "/" + inner;
+            return true;
+        }
+    }
+    *tree_out = tmp;
+    return true;
+}
+
+static bool extract_archive(const string& archive, string* err, string* tree_out) {
+    bool is_tgz = archive.size() > 7 &&
+                  (archive.compare(archive.size() - 7, 7, ".tar.gz") == 0 ||
+                   archive.compare(archive.size() - 4, 4, ".tgz") == 0);
+    bool is_zip = archive.size() > 4 && archive.compare(archive.size() - 4, 4, ".zip") == 0;
+    if (!is_tgz && !is_zip) {
+        *err = "unsupported archive format (use a directory, a .tar.gz or a .zip package)";
+        return false;
+    }
+    if (is_zip) return extract_zip_archive(archive, err, tree_out);
     mkdirs(git_cache_root());
     string tmp = git_cache_root() + "/.arch-" + std::to_string((long)getpid()) + "-" +
                  std::to_string((long)time(NULL));
@@ -2057,58 +2109,15 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
     return rc;
 }
 
+/* Shared tail of every tree-based install: manifest parse, conflict and
+ * cycle detection, dependency recursion, atomic staging + rename and the
+ * pkg.json/installed.toml record. Called by install_one (git/dir/archive
+ * sources) and by the registry-manager release-tag path below. */
 static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
-                        int* out_installed = NULL) {
-    if (ctx->depth > 16) {
-        pkg_diag("PKG004", "dependency chain exceeds 16 levels",
-                 "flatten the dependency graph or install the leaf packages directly");
-        *err = "dependency chain too deep";
-        return false;
-    }
+                        int* out_installed = NULL);
 
-    PkgSource src;
-    string perr;
-    if (!parse_source(raw_source, &src, &perr)) {
-        pkg_diag("PKG001", perr,
-                 "valid forms: github:<user>/<repo>[@tag|#ref], @user/repo, "
-                 "https://…git, ./local-dir, ./archive.tar.gz");
-        *err = perr;
-        return false;
-    }
-
-    /* Binary release path: when the manifest enables an MZX binary-only
-     * release, install exactly the manifest + artifact + metadata and
-     * never the source tree. Checked before any clone/download of source. */
-    {
-        string berr;
-        int brc = install_binary_release(src, ctx, &berr, out_installed);
-        if (brc == 1) return true;
-        if (brc == -1) { *err = berr; return false; }
-    }
-
-    string tree, commit;
-    if (src.is_local) {
-        if (dir_exists(src.local_path)) {
-            tree = src.local_path;
-            /* Track the source revision for local git trees too: installed
-             * metadata must record WHICH commit was installed, not just
-             * where it came from (Phase A requirement — commit pinning). */
-            if (git_available() && dir_exists(src.local_path + "/.git")) {
-                string head = run_capture({"git", "-C", src.local_path,
-                                           "rev-parse", "--verify", "HEAD"});
-                if (!head.empty()) commit = head;
-            }
-        } else if (file_exists(src.local_path)) {
-            if (!extract_archive(src.local_path, err, &tree)) return false;
-        } else {
-            *err = "local package path does not exist: " + src.local_path;
-            pkg_diag("PKG003", *err, "check the path and run from the right directory");
-            return false;
-        }
-    } else {
-        if (!fetch_to_cache(src, err, &tree, &commit)) return false;
-    }
-
+static bool install_from_tree(const PkgSource& src, const string& tree, const string& commit,
+                              InstallCtx* ctx, string* err, int* out_installed) {
     Manifest m;
     if (!prepare_from_tree(tree, err, &m)) {
         pkg_diag("PKG002", *err,
@@ -2232,6 +2241,155 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
     ctx->installed_names.push_back(m.name);
     if (out_installed) (*out_installed)++;
     return true;
+}
+
+/* Registry-relative single-file entry: fetch from the registry's own
+ * location (raw/API with token, local read, plain URL fetch), write
+ * ~/.mozhi/libs/<alias>.mz and record it in the libs ledger. Mirrors the
+ * npm launcher's installFromRegistrySource. */
+static bool install_registry_relative(const MzRgEntry* e, InstallCtx* ctx, string* err,
+                                      int* out_installed) {
+    char tmp[1024];
+    char reb[512];
+    if (mz_rg_fetch_relative(e, tmp, sizeof(tmp), reb, sizeof(reb)) != 0) {
+        *err = reb;
+        return false;
+    }
+    string text = read_file(tmp, 8 * 1024 * 1024);
+    unlink(tmp);
+    if (text.empty()) {
+        pkg_diag("PKG001", "registry-relative package staging failed", NULL);
+        *err = "staged file unreadable";
+        return false;
+    }
+    string alias = e->import_as[0] ? e->import_as : e->name;
+    string label;
+    if (strcmp(e->registry_kind, "github") == 0) {
+        label = string(e->repo) + "@" + (e->branch[0] ? e->branch : "main") +
+                (e->subpath[0] ? "/" + string(e->subpath) : "") + "/" + e->source;
+    } else {
+        label = e->source[0] ? e->source : "registry-relative";
+    }
+    char dest[1024];
+    if (mz_rg_install_lib(text.data(), text.size(), alias.c_str(),
+                          e->version[0] ? e->version : "", e->registry, label.c_str(),
+                          dest, sizeof(dest)) != 0) {
+        pkg_diag("PKG001", "cannot write the single-file lib into ~/.mozhi/libs", NULL);
+        *err = "libs install failed";
+        return false;
+    }
+    printf("installed: %s%s\n", e->name,
+           e->version[0] ? (string(" v") + e->version).c_str() : "");
+    printf("  location: %s\n", dest);
+    printf("  registry: %s (single-file lib)\n", e->registry);
+    ctx->installed_count++;
+    ctx->installed_names.push_back(e->name);
+    if (out_installed) (*out_installed)++;
+    return true;
+}
+
+static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
+                        int* out_installed) {
+    if (ctx->depth > 16) {
+        pkg_diag("PKG004", "dependency chain exceeds 16 levels",
+                 "flatten the dependency graph or install the leaf packages directly");
+        *err = "dependency chain too deep";
+        return false;
+    }
+
+    PkgSource src;
+    string perr;
+    if (!parse_source(raw_source, &src, &perr)) {
+        /* Bare package name: resolve through the default registry index and
+         * every registry added with `mz i rg add` (3.16.4 native port of
+         * the npm launcher's multi-registry manager). */
+        if (mz_rg_name_like(raw_source.c_str())) {
+            MzRgEntry e;
+            int rr = mz_rg_resolve_bare(raw_source.c_str(), &e);
+            if (rr == MZ_RG_OK) {
+                if (strcmp(e.kind, "relative") == 0) {
+                    return install_registry_relative(&e, ctx, err, out_installed);
+                }
+                /* Release-tag entry: download <name>.mz.pkg.zip from the
+                 * release (verified against checksums-sha256.txt when the
+                 * release carries one), unzip, run the standard install. */
+                char zpath[1024];
+                char sha[128];
+                char reb[512];
+                if (mz_rg_fetch_release(&e, raw_source.c_str(), zpath, sizeof(zpath), sha,
+                                        sizeof(sha), reb, sizeof(reb)) != 0) {
+                    *err = reb;
+                    return false;
+                }
+                string ztree;
+                if (!extract_zip_archive(zpath, err, &ztree)) {
+                    unlink(zpath);
+                    return false;
+                }
+                unlink(zpath);
+                PkgSource rsrc;
+                rsrc.raw = raw_source;
+                rsrc.repo_url = "https://github.com/" + string(e.repo) + ".git";
+                rsrc.ref = e.tag;
+                rsrc.ref_kind = "tag";
+                rsrc.display = string(e.repo) +
+                               (e.tag[0] ? "@" + string(e.tag) : " (latest)");
+                bool ok = install_from_tree(rsrc, ztree, "", ctx, err, out_installed);
+                remove_tree(ztree);
+                return ok;
+            }
+            if (rr == MZ_RG_ERROR) {
+                *err = "registry resolution failed";
+                return false;
+            }
+            /* MZ_RG_NOT_FOUND: fall through to the classic PKG001 */
+        }
+        pkg_diag("PKG001", perr,
+                 "valid forms: github:<user>/<repo>[@tag|#ref], @user/repo, "
+                 "https://…git, ./local-dir, ./archive.tar.gz\n"
+                 "  or a registry package name: mz i rg add <user>/<repo>, then mz install <pkg>");
+        *err = perr;
+        return false;
+    }
+
+    /* Binary release path: when the manifest enables an MZX binary-only
+     * release, install exactly the manifest + artifact + metadata and
+     * never the source tree. Checked before any clone/download of source. */
+    {
+        string berr;
+        int brc = install_binary_release(src, ctx, &berr, out_installed);
+        if (brc == 1) return true;
+        if (brc == -1) { *err = berr; return false; }
+    }
+
+    string tree, commit;
+    if (src.is_local) {
+        if (dir_exists(src.local_path)) {
+            tree = src.local_path;
+            /* Track the source revision for local git trees too: installed
+             * metadata must record WHICH commit was installed, not just
+             * where it came from (Phase A requirement — commit pinning). */
+            if (git_available() && dir_exists(src.local_path + "/.git")) {
+                string head = run_capture({"git", "-C", src.local_path,
+                                           "rev-parse", "--verify", "HEAD"});
+                if (!head.empty()) commit = head;
+            }
+        } else if (file_exists(src.local_path)) {
+            if (!extract_archive(src.local_path, err, &tree)) {
+                pkg_diag("PKG002", "package archive could not be extracted: " + *err,
+                         "supported archives: .tar.gz, .tgz and .zip package "
+                         "archives (a .zip must pass CRC and entry-name checks)");
+                return false;
+            }
+        } else {
+            *err = "local package path does not exist: " + src.local_path;
+            pkg_diag("PKG003", *err, "check the path and run from the right directory");
+            return false;
+        }
+    } else {
+        if (!fetch_to_cache(src, err, &tree, &commit)) return false;
+    }
+    return install_from_tree(src, tree, commit, ctx, err, out_installed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2365,6 +2523,27 @@ int cmd_uninstall(int argc, char** argv) {
         if (!valid_pkg_name(name)) {
             pkg_diag("PKG002", "'" + name + "' is not a valid package name", NULL);
             return 1;
+        }
+        /* ledger-recorded single-file lib (registry-relative install)? */
+        if (mz_rg_uninstall_lib(name.c_str(), 1)) {
+            printf("uninstalled %s (~/.mozhi/libs)\n", name.c_str());
+            continue;
+        }
+        /* conventional single-file lib locations (npm uninstall parity) */
+        {
+            string glib = mozhi_home() + "/libs/" + name;
+            bool removed = false;
+            if (file_exists(glib + ".mz")) {
+                unlink((glib + ".mz").c_str());
+                removed = true;
+            } else if (dir_exists(glib)) {
+                remove_tree(glib);
+                removed = true;
+            }
+            if (removed) {
+                printf("uninstalled %s (~/.mozhi/libs)\n", name.c_str());
+                continue;
+            }
         }
         /* find the scope that owns the package: local .pkg first */
         bool global_scope = false;
@@ -2522,7 +2701,9 @@ int cmd_pkg_list(int argc, char** argv) {
     if (!available) {
         vector<InstalledEntry> local = load_records(false);
         vector<InstalledEntry> global = load_records(true);
-        if (local.empty() && global.empty()) {
+        char lbuf[8192];
+        int libs = mz_rg_ledger_lines(1, lbuf, sizeof(lbuf));
+        if (local.empty() && global.empty() && libs == 0) {
             printf("no packages installed\n");
             printf("try: mz install github:crossberry-in/mz-math\n");
             return 0;
@@ -2541,6 +2722,12 @@ int cmd_pkg_list(int argc, char** argv) {
             for (auto& e : global) {
                 printf("%-20s %-10s %s\n", e.name.c_str(), e.version.c_str(), e.source.c_str());
             }
+        }
+        if (libs > 0) {
+            if (!local.empty() || !global.empty()) printf("\n");
+            printf("registry libs (~/.mozhi/libs):\n");
+            printf("%-20s %-10s %s\n", "NAME", "VERSION", "REGISTRY");
+            printf("%s", lbuf);
         }
         return 0;
     }
@@ -2790,7 +2977,7 @@ static int pkg_sub_create(int argc, char** argv) {
     string name = argv[0];
     if (!valid_pkg_name(name)) {
         pkg_diag("PKG002", "'" + name + "' is not a valid package name "
-                 "(lowercase letters, digits, '-' and '_')", NULL);
+                 "(letters, digits, '-' and '_', must not start with a digit)", NULL);
         return 1;
     }
     if (dir_exists(name)) {
