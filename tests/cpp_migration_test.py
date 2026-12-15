@@ -22,7 +22,7 @@ BIN = Path(os.environ.get('MOZHI_BIN', ROOT / 'interpreter/build/mozhi')).resolv
 class MigrationTests(unittest.TestCase):
     def test_owned_translation_units_are_cpp_and_vendor_is_c(self):
         self.assertFalse(list((ROOT / 'interpreter/src').rglob('*.c')))
-        self.assertEqual(len(list((ROOT / 'interpreter/src').rglob('*.cpp'))), 31)
+        self.assertEqual(len(list((ROOT / 'interpreter/src').rglob('*.cpp'))), 32)
         self.assertEqual(len(list((ROOT / 'interpreter/vendor/sha-rfc6234').glob('*.c'))), 6)
 
     def test_c_and_cpp_headers_layout_and_linkage(self):
