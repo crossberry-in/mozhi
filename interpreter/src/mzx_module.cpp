@@ -29,6 +29,7 @@ extern "C" {
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <new>
 #include <pthread.h>
 #include <stdarg.h>
@@ -1578,7 +1579,13 @@ static Object* build_wrapper(LoadedModule* m) {
 
 Object* mzx_module_load(const char* container_path) {
     char err[640] = {0};
-    char real[1024] = {0};
+    /* realpath() output buffer MUST be at least PATH_MAX: with
+     * _FORTIFY_SOURCE=2/3 (Ubuntu's default g++) the fortified
+     * __realpath_chk aborts the process unconditionally when the
+     * resolved-path buffer is smaller than PATH_MAX, even for short
+     * paths — every native-module import died at startup (CI bug,
+     * glibc fortify). */
+    char real[PATH_MAX] = {0};
     if (!realpath(container_path, real)) {
         snprintf(err, sizeof(err), "cannot resolve container path '%s'",
                  container_path);

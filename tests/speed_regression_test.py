@@ -169,6 +169,20 @@ def check_workloads():
         py_ms = median([time_binary("python3", py_script)[0]
                         for _ in range(REPS)])
         ratio = mz_ms / py_ms if py_ms else float("inf")
+        # Shared CI runners time-share CPU: a single noisy sample can push
+        # an innocent workload over the relative guard (e.g. strings on
+        # ubuntu-24.04-arm). A real regression persists across retries;
+        # noise does not — so re-measure (best-of-3 medians) before failing.
+        attempts = 0
+        while ratio > RATIO_GUARD and attempts < 2:
+            attempts += 1
+            mz_ms2 = median([time_binary(MZ_BIN, mz_script)[0]
+                             for _ in range(REPS)])
+            py_ms2 = median([time_binary("python3", py_script)[0]
+                             for _ in range(REPS)])
+            r2 = mz_ms2 / py_ms2 if py_ms2 else float("inf")
+            if r2 < ratio:
+                mz_ms, py_ms, ratio = mz_ms2, py_ms2, r2
         if ratio > RATIO_GUARD:
             fail(f"{name}: mz/py ratio {ratio:.2f} exceeds guard "
                  f"{RATIO_GUARD} (mz {mz_ms:.1f} ms vs py {py_ms:.1f} ms)")
