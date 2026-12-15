@@ -81,7 +81,6 @@ export MOZHI_GH_DOWNLOAD="$BASE/dl"
 export MOZHI_REGISTRY_URL="$BASE/mozhi-registry.json"
 export MZ_NO_UI=1   # default: deterministic plain output; pty tests opt back in
 
-PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/aarch64/arm64/')"
 
 # ---------------------------------------------------------------- fixtures
 # a real MZX library container built with the native toolchain
@@ -125,6 +124,13 @@ cc -shared -fPIC -I"$REPO_ROOT/interpreter/include" -O1 \
     || { echo "FAIL: fixture artifact build: $(tail -2 "$WORK/build.out")"; exit 1; }
 ART="$PKG_SRC/build/Linker.mzx"
 SHA="$(sha256sum "$ART" | cut -d' ' -f1)"
+# the runtime's own platform id (mzx_platform_id()), read from the
+# interpreter — uname -m reports aarch64 while the runtime id is
+# linux-aarch64, so deriving it here keeps the PKG013 fixture correct
+# on every architecture
+PLATFORM="$("$MZ" pkg inspect "$ART" 2>/dev/null \
+    | grep -oE 'this runtime: [a-z0-9_-]+' | head -1 | awk '{print $3}')"
+[ -z "$PLATFORM" ] && PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 mkdir -p "$MOCKFIX/assets" "$MOCKFIX/releases"
 cp "$ART" "$MOCKFIX/assets/Linker.mzx"
 printf '%s  Linker.mzx\n' "$SHA" > "$MOCKFIX/assets/Linker.mzx.sha256"
@@ -323,8 +329,10 @@ sed -e 's/artifact = "Linker.mzx"/artifact = "badabi.mzx"/' \
     "$PKG_SRC/mozhi.toml" > "$MOCKFIX/raw/abi/bad/HEAD/mozhi.toml"
 
 # foreign-platform manifest ([release.platforms] without this machine)
-OTHER_PLATFORM="linux-aarch64"
-[ "$PLATFORM" = "linux-aarch64" ] && OTHER_PLATFORM="linux-x86_64"
+case "$PLATFORM" in
+    *x86_64) OTHER_PLATFORM="linux-aarch64" ;;
+    *)       OTHER_PLATFORM="linux-x86_64" ;;
+esac
 mkdir -p "$MOCKFIX/raw/plat/wrong/HEAD"
 sed -e '/exclude_source = true/a\
 \
@@ -386,7 +394,11 @@ cp "$MOCKFIX/raw/linker/lib/HEAD/mozhi.toml" "$MOCKFIX/raw/linker/lib/main/mozhi
 cp "$MOCKFIX/raw/linker/lib/HEAD/mozhi.toml" "$MOCKFIX/raw/linker/lib/v0.4.0/mozhi.toml"
 
 # ---------------------------------------------------------------- helpers
-REQCOUNT() { wc -l < "$MOCKFIX/_requests.log" 2>/dev/null || echo 0; }
+REQCOUNT() {
+    local n=0
+    [ -f "$MOCKFIX/_requests.log" ] && n=$(wc -l < "$MOCKFIX/_requests.log")
+    echo "$n"
+}
 REQRESET() { rm -f "$MOCKFIX/_requests.log"; }
 REQLOG_ON()  { touch "$MOCKFIX/_log_requests"; }
 REQLOG_OFF() { rm -f "$MOCKFIX/_requests.log" "$MOCKFIX/_log_requests"; }
