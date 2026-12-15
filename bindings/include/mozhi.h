@@ -49,7 +49,7 @@ uint32_t mz_runtime_abi_version(void);
  * Decode a MZX package and prepare it for execution.
  *
  *   data/len  readable bytes of a MZX package (or bare MIR 1.0 artifact),
- *             at most 16 MiB.
+ *             at most 1 GiB (engine input budget since 3.16.1; was 16 MiB).
  *   error     optional buffer receiving a NUL-terminated diagnostic
  *             (examples: "MZX001: unsupported header/version/ABI/features",
  *             "ABI001: invalid input pointer/size").

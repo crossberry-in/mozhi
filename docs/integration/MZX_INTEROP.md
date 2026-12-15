@@ -74,7 +74,7 @@ runtime released
 - `minimum runtime 3.12.0` in the envelope is the CLI's declaration;
   hosts should compare `mz_runtime_abi_version()` against the `mz inspect`
   ABI line before trusting a package (done by the C example).
-- Size limit: 16 MiB (`MAX_FILE`), enforced in the decoder and bindings.
+- Size limit: 1 GiB (`MAX_FILE`, 3.16.1; was 16 MiB), enforced in the decoder and bindings.
 
 ## 5. Runtime version compatibility
 

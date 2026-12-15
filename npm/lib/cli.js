@@ -12,6 +12,7 @@ const { spawnSync } = require('child_process');
 const pkgman = require('./pkgman');
 const scaffold = require('./scaffold');
 const reg = require('./registry');
+const rg = require('./rg');
 const publish = require('./publish');
 const appman = require('./appman');
 
@@ -30,6 +31,7 @@ function pad(s, n) {
 function usage() {
   out('usage:');
   out('  mz install <name>              install a package from the Mozhi registry (resolves dependencies)');
+  out('  mz i <pkg>                     alias for install (mz i rg = registry manager)');
   out('  mz install <name>@<tag>        install a specific release tag/version');
   out('  mz install nx:<name>           install explicitly from NxMirror (also used for unknown registry names)');
   out('  mz install nx:<name>@<version> pin an exact NxMirror version');
@@ -40,6 +42,16 @@ function usage() {
   out('  mz uninstall <name>            remove an installed package');
   out('  mz list                        list installed packages');
   out('  mz search [query]              search the package registry');
+  out('');
+  out('registries (multi-registry manager):');
+  out('  mz i rg                        help + configured registries');
+  out('  mz i rg add <user>/<repo>      register a GitHub-hosted registry (also https://... or ./dir)');
+  out('  mz add rg <user>/<repo>        same as `mz i rg add`');
+  out('  mz rg list                     same as `mz i rg list`');
+  out('  mz i rg remove <name>          safely remove a registry (--force overrides)');
+  out('  mz i rg update                 refresh registry metadata caches');
+  out('  mz i rg search <pkg>           search packages across all registries');
+  out('  mz run <url>                   run a remote .mz/.mzx file (streamed, any size)');
   out('  mz pkg init [name|dir]         scaffold a new package (with release workflow)');
   out('  mz pkg check [dir]             verify a package directory structure');
   out('  mz pkg build [dir]             build <name>.mz.pkg.zip from a package dir');
@@ -83,6 +95,12 @@ function shortInstallHelp() {
 }
 
 async function cmdInstall(args, opts) {
+  if (args[0] === 'rg') { // `mz i rg <sub>` / `mz add rg <spec>` (implicit `rg add`)
+    const RG_SUBS = new Set(['add', 'list', 'ls', 'remove', 'rm', 'update', 'search', 'help', '--help', '-h']);
+    const rest = args.slice(1);
+    if (rest.length && !RG_SUBS.has(rest[0])) return rg.runRg(['add', ...rest], opts);
+    return rg.runRg(rest, opts);
+  }
   if (!args.length) { shortInstallHelp(); return 1; }
   const spec = args[0];
   out('installing ' + spec + ' ...');
@@ -135,7 +153,10 @@ async function cmdSearch(args) {
     out('  ' + pad(p.name, 20) + pad(versions, 16) + pad(dist, 34));
     if (p.description) out('  ' + pad('', 20) + p.description);
   }
-  if (!hits.length) out('  (no matches)');
+  if (!hits.length) {
+    out('  (no matches)');
+    out('  hint: mz i rg search <query> also searches registries added with `mz i rg add`');
+  }
   return 0;
 }
 
@@ -460,11 +481,14 @@ async function run(argv) {
   try {
     switch (cmd) {
       case 'install':
+      case 'i':              // short alias (mz i rg = registry manager)
       case 'add':            // legacy alias kept for older docs
         return await cmdInstall(rest, opts);
       case 'uninstall':
       case 'remove':
         return await cmdUninstall(rest, opts);
+      case 'rg':             // `mz rg list` short form
+        return await rg.runRg(rest, opts);
       case 'list':
       case 'ls':
         return cmdList();
@@ -496,7 +520,11 @@ async function run(argv) {
         return 1;
     }
   } catch (e) {
-    err('mz: ' + (e && e.message ? e.message : String(e)));
+    if (e && (e.rgCode || e.runCode)) {
+      err(rg.renderError(e));
+    } else {
+      err('mz: ' + (e && e.message ? e.message : String(e)));
+    }
     return 1;
   }
 }

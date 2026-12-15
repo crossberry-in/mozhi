@@ -19,7 +19,7 @@ const path = require('node:path');
 
 const ENGINE_LIB_NAME = 'libmozhi_engine.so';
 const RUNTIME_ABI = 1;
-const MAX_INPUT = 16 << 20;
+const MAX_INPUT = 1 << 30; // 1 GiB since 3.16.1 (was 16 MiB); mirrors mzx MAX_FILE
 
 class MozhiError extends Error {}
 
@@ -81,7 +81,7 @@ class Runtime {
   /** Load a MZX package from bytes. Throws MozhiError on invalid packages. */
   static loadBytes(data) {
     if (data.length > MAX_INPUT) {
-      throw new MozhiError('package exceeds the 16 MiB engine limit');
+      throw new MozhiError('package exceeds the 1 GiB engine limit');
     }
     const proto = openLibrary();
     const bytes = new Uint8Array(data);

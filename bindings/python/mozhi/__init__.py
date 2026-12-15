@@ -29,7 +29,7 @@ from typing import Optional, Union
 
 ENGINE_LIB_NAME = "libmozhi_engine.so"
 RUNTIME_ABI = 1
-_MAX_INPUT = 16 << 20
+_MAX_INPUT = 1 << 30  # 1 GiB since 3.16.1 (was 16 MiB); mirrors mzx MAX_FILE
 
 
 class MozhiError(Exception):

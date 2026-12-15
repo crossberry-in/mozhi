@@ -122,6 +122,46 @@ mz pkg new mytool
 
 Full guide: https://crossberry-in.github.io/mozhi-doc/packages.html
 
+## Registries — `mz i rg` (multi-registry manager)
+
+Since 3.16.1 the launcher manages **multiple package registries**. Add a
+GitHub-hosted registry, a plain URL, or a local directory:
+
+```bash
+mz i rg                          # help + configured registries
+mz i rg add mozhi-cb/mzpkg       # GitHub-hosted demo registry
+mz add rg <user>/<repo>          # same as `mz i rg add`
+mz rg list                       # registries + cache state
+mz i rg search Random            # search across all registries
+mz install Random                # installs from the registry's release tag
+mz uninstall Random
+mz i rg update                   # refresh manifest caches (offline fallback)
+mz i rg remove mzpkg             # safe removal (refuses while packages installed)
+```
+
+Registry manifests live in `mozhi-registry.json` at the repo root (or
+`--path sub/dir`). Entries can point at release tags (`repo` + `tag`, with
+`checksums-sha256.txt` verification) or at files **inside the registry
+itself** (`"source": "pkgs/hello/mod.mz"` — registry-relative packages).
+Private registries authenticate with `$GITHUB_TOKEN` (or
+`~/.mozhi/auth.json`, chmod 600); tokens are never stored in any repository
+or printed. Config persists in `~/.mozhi/registries.json` (0600); manifests
+are cached under `~/.mozhi/cache/registries/` so installs keep working
+offline. Failures carry `mz: error RGxxxx:` codes with remediation hints.
+Docs: [docs/REGISTRY_MANAGER.md](../docs/REGISTRY_MANAGER.md).
+
+## Run remote files — `mz run <url>`
+
+```bash
+mz run "https://raw.githubusercontent.com/mozhi-cb/mzpkg/main/demo/hello.mz"
+mz run "https://example.com/test.mzx"
+```
+
+`mz run` with an http(s) URL streams the remote `.mz`/`.mzx` file to a
+private temp copy (chunked writes — constant memory, **no size cap**) and
+runs it with the interpreter, then removes the copy. Every run prints what
+it fetched; local files keep the plain passthrough.
+
 ## Apps
 
 The launcher also implements the **app platform** — write app code in

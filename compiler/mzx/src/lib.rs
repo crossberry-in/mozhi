@@ -13,7 +13,12 @@ pub fn decode_program(bytes: &[u8]) -> Result<mozhi_mir::Module, String> {
 
 // Legacy MIR 1.0 encoder/decoder. Keep byte compatibility.
 use mozhi_mir::*;
-pub const MAX_FILE: usize = 16 << 20;
+// File budget: raised from 16 MiB (3.15) to 1 GiB in 3.16.1 so large MZX
+// modules can be built, distributed via release tags and run with
+// `mz run <url>` without an artificial ceiling. All length fields in the
+// format are u32, so 1 GiB stays well inside the wire-format range; CRC32
+// and the strict header/section checks are unchanged.
+pub const MAX_FILE: usize = 1 << 30;
 pub const FORMAT_MAJOR: u16 = 1;
 pub const FORMAT_MINOR: u16 = 0;
 pub const RUNTIME_ABI: u32 = 1;

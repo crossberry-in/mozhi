@@ -75,7 +75,7 @@ Mozhi said: 42
 | Symbol | Signature | Notes |
 |---|---|---|
 | `Runtime::abi_version()` | `→ u32` | linked engine ABI (1) |
-| `Runtime::load_bytes(Vec<u8>)` | `→ Result<Runtime>` | 16 MiB cap enforced |
+| `Runtime::load_bytes(Vec<u8>)` | `→ Result<Runtime>` | 1 GiB cap enforced (3.16.1) |
 | `Runtime::load_file(path)` | `→ Result<Runtime>` | reads exact bytes |
 | `runtime.run()` | `→ Result<RunResult>` | fresh execution, default limits |
 | `runtime.engine_abi()` | `u32` | ABI the handle was created with |

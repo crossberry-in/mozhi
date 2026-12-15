@@ -50,7 +50,7 @@ pub fn encode(module: &Module, name: &str) -> Result<Vec<u8>,String> {
     let index_at=HEADER+manifest.len();
     let payload_at=index_at+INDEX;
     let total=payload_at.checked_add(payload.len()).ok_or_else(||error("package size overflow"))?;
-    if total>MAX_FILE { return Err(error("package exceeds 16 MiB limit")); }
+    if total>MAX_FILE { return Err(error("package exceeds the MZX file budget")); }
     let mut b=vec![0u8;HEADER];
     b[..4].copy_from_slice(b"MZX\0");
     b[4..6].copy_from_slice(&MAJOR.to_le_bytes());

@@ -29,7 +29,7 @@ use std::path::Path;
 /// Runtime ABI implemented by the linked engine (1 in 3.12.0).
 pub const RUNTIME_ABI: u32 = 1;
 
-const MAX_INPUT: usize = 16 << 20;
+const MAX_INPUT: usize = 1 << 30; // 1 GiB since 3.16.1 (was 16 MiB); mirrors mzx MAX_FILE
 
 extern "C" {
     fn mz_runtime_abi_version() -> c_uint;
@@ -102,7 +102,7 @@ impl Runtime {
     fn from_bytes(data: &[u8]) -> Result<Self, MozhiError> {
         if data.len() > MAX_INPUT {
             return Err(MozhiError {
-                message: "package exceeds the 16 MiB engine limit".to_string(),
+                message: "package exceeds the 1 GiB engine limit".to_string(),
             });
         }
         let mut err = [0 as c_char; 256];

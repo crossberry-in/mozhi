@@ -96,7 +96,7 @@ Mozhi said: 42
 | Symbol | Signature | Notes |
 |---|---|---|
 | `Runtime.loadFile(path)` | → `Runtime` | sync, throws `MozhiError` |
-| `Runtime.loadBytes(buffer)` | → `Runtime` | 16 MiB cap enforced |
+| `Runtime.loadBytes(buffer)` | → `Runtime` | 1 GiB cap enforced (3.16.1) |
 | `runtime.run()` | → `RunResult` (awaitable) | fresh execution |
 | `RunResult.output` | `string` | UTF-8 (lossy) stdout |
 | `runtime.close()` | — | required for deterministic teardown |

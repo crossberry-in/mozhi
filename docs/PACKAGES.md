@@ -95,6 +95,21 @@ Install destinations: `~/.mozhi/pkg/<name>/` (global, default) or
 `./.mozhi/pkg/<name>/` (`--local`). Legacy single-file registry libs go to
 `~/.mozhi/libs/`.
 
+### Multiple registries (`mz i rg`, 3.16.1+)
+
+`mz install <name>` resolves the default registry first, then every registry
+added with the registry manager (`mz i rg add mozhi-cb/mzpkg`), then
+NxMirror as the last resort. Registry manager commands, private-repo auth,
+caching, error codes and the demo registry walkthrough live in
+[REGISTRY_MANAGER.md](REGISTRY_MANAGER.md).
+
+### Running remote files (`mz run <url>`, 3.16.1+)
+
+`mz run "https://example.com/test.mzx"` streams a remote `.mz`/`.mzx` file
+to a temp copy (chunked, constant memory, no size cap) and runs it with the
+interpreter. See [REGISTRY_MANAGER.md](REGISTRY_MANAGER.md) for the details
+and error codes.
+
 ## NxMirror packages
 
 `mz install <name>` checks the existing Mozhi registry first. If the name

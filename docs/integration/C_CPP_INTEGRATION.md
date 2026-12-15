@@ -121,7 +121,7 @@ Mozhi said: 42
 
 | Diagnostic | Meaning | Host action |
 |---|---|---|
-| `ABI001: invalid input pointer/size` | NULL data or len > 16 MiB | fix the buffer |
+| `ABI001: invalid input pointer/size` | NULL data or len > 1 GiB | fix the buffer |
 | `MZX001: invalid file size` | shorter than a package header | ship a real .mzx |
 | `MZX001: unsupported header/version/ABI/features` | foreign/broken artifact | rebuild with `mz build` |
 | `PKG001: package SHA256 mismatch` | tampered bytes | reject the file |

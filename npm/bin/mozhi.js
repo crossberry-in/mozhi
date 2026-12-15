@@ -52,7 +52,7 @@ if (nodeMajor < 22) {
 
 /* ---------------- package manager commands (no interpreter) --------- */
 
-const PKG_COMMANDS = new Set(['install', 'add', 'uninstall', 'remove', 'list', 'ls', 'search', 'pkg', 'package', 'app', 'apps']);
+const PKG_COMMANDS = new Set(['install', 'i', 'add', 'rg', 'uninstall', 'remove', 'list', 'ls', 'search', 'pkg', 'package', 'app', 'apps']);
 
 const argv = process.argv.slice(2);
 
@@ -69,11 +69,20 @@ if (argv.length && PKG_COMMANDS.has(argv[0])) {
   console.log('\npackage manager (handled by this launcher):');
   cli.usage();
   process.exit(0);
+} else if (argv.length && argv[0] === 'run' && /^https?:\/\//i.test(argv[1] || '')) {
+  /* `mz run <url>` — stream a remote .mz/.mzx file to a temp copy and run
+   * it (any size, constant memory). Local files keep the interpreter
+   * passthrough below. */
+  const runurl = require('../lib/runurl.js');
+  runurl.run(argv.slice(1)).then((code) => process.exit(code === undefined ? 0 : code));
 } else {
   /* ---------------- interpreter passthrough ------------------------- */
 
-  if (!fs.existsSync(bin)) {
-    console.error('[mozhi] No bundled interpreter for ' + process.platform + '-' + process.arch + '.');
+  // MOZHI_BIN wins (same rule as `mz pkg test`), then the bundled copy.
+  const effectiveBin = process.env.MOZHI_BIN || bin;
+  if (!fs.existsSync(effectiveBin)) {
+    console.error('[mozhi] No bundled interpreter for ' + process.platform + '-' + process.arch +
+      (process.env.MOZHI_BIN ? ' (MOZHI_BIN is set but missing: ' + effectiveBin + ')' : '') + '.');
     console.error('[mozhi] This package ships official v3.10.0 binaries for:');
     console.error('[mozhi]   linux-x86_64, linux-arm64 (fully static — works on glibc, Alpine, Termux)');
     console.error('[mozhi] For macOS, Windows and other platforms use the installer:');
@@ -81,7 +90,7 @@ if (argv.length && PKG_COMMANDS.has(argv[0])) {
     process.exit(1);
   }
 
-  const child = spawn(bin, argv, { stdio: 'inherit' });
+  const child = spawn(effectiveBin, argv, { stdio: 'inherit' });
 
   child.on('error', (err) => {
     console.error('[mozhi] Failed to start interpreter: ' + err.message);

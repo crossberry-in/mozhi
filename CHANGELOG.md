@@ -71,6 +71,88 @@ C stays far ahead of any interpreter — for compiled-code speed use
   CI arm64 runner.
 ---
 
+## [3.16.1] — 2026-12-15 — Multi-registry manager (`mz i rg`) + `mz run <url>` online execution
+
+### Added — registry manager (`npm/lib/rg.js`, new)
+
+- `mz i rg` (and short forms `mz rg <sub>`, `mz add rg <user>/<repo>`): manage
+  additional package registries next to the default mozhi-doc registry.
+  Subcommands: bare/help (shows usage **and** the configured registries),
+  `add <user>/<repo>|https://…|./dir [--branch b] [--path sub/dir] [--name n]`,
+  `list`, `remove <name> [--force]`, `update [name]`, `search <pkg>`.
+- Registries are GitHub-hosted (`mozhi-registry.json` at the repo root or
+  `--path`), plain URLs, or local directories; config persists in
+  `~/.mozhi/registries.json` (mode 0600) and manifests are cached under
+  `~/.mozhi/cache/registries/` so installs and searches keep working offline
+  after `rg update`.
+- Private registry auth reads the GitHub token from `$GITHUB_TOKEN` /
+  `$MOZHI_GH_TOKEN` / `$GH_TOKEN` or `~/.mozhi/auth.json` (chmod 600); tokens
+  are never written to source, config or commits, and never printed.
+- Manifest validation (`validateManifest`): JSON shape, package-name regex,
+  version/versions presence, distribution info, duplicate names — failures
+  carry `mz: error RGxxxx:` codes with remediation hints (RG1001 usage,
+  RG1002 duplicate, RG1003 unknown registry, RG2001 network, RG2002 invalid
+  JSON, RG2003 schema, RG2004 missing manifest, RG3001 auth, RG4001 unsafe
+  removal).
+- `mz install <pkg>` resolves the default registry first, then every added
+  registry in order; NxMirror stays the last-resort fallback.
+- Registry-relative packages ("rg inside relative pkg"): entries whose
+  `source`/`install` point inside the registry itself are served from that
+  registry (raw/API with token for private repos, local file, or URL) and
+  recorded in the libs ledger, so `mz uninstall` and the `rg remove` safety
+  check know about them. Release-tag packages (`repo` + `tag`) install via
+  the existing GitHub release flow with checksum verification.
+
+### Added — `mz run <url>` (`npm/lib/runurl.js`, new)
+
+- `mz run "https://example.com/test.mzx"` streams a remote `.mz`/`.mzx` file
+  to a private temp copy in chunked writes (constant memory, **no download
+  size cap** — any file size), hands it to the interpreter, then removes the
+  copy. Local files keep the plain interpreter passthrough.
+- Error codes RUN1001 (usage), RUN1002 (interpreter missing), RUN2001
+  (network), RUN2002 (HTTP status), RUN2003 (empty body).
+
+### Changed
+
+- MZX file budget raised 16 MiB → **1 GiB** (`compiler/mzx/src/lib.rs`
+  `MAX_FILE`; all format length fields are u32) — matching updates in the
+  Node/Rust/Python binding engine-input caps and the affected docs, so large
+  MZX modules can be built, released via tags and run with `mz run <url>`.
+- `npm/bin/mozhi.js`: `i` and `rg` join the launcher command set; the
+  interpreter passthrough honors `$MOZHI_BIN` (same rule as `mz pkg test`).
+
+### Fixed
+
+- `pkgman.findReleaseChecksum` called an undefined `downloadAsset` — any
+  release carrying a `checksums-sha256.txt` asset failed to install with
+  `downloadAsset is not defined`. Now `gh.downloadAsset`.
+- `mz list` now attributes libs-ledger installs to their registry
+  (`registry mzpkg · <source>`), and `mz i rg remove` refuses (RG4001) while
+  packages from the registry are still installed.
+
+### Demo registry
+
+- `mozhi-cb/mzpkg` is the official demo registry (manifest with the
+  release-tag package `Random` v1.0.0 and the relative package `hello`, a
+  `mz run <url>` demo target under `demo/hello.mz`, and a workflow that
+  validates the manifest, self-tests `rg add` + relative-package
+  install/uninstall, and auto-packages `pkgs/*` into release assets on tag
+  push). Try it: `mz i rg add mozhi-cb/mzpkg && mz i rg search Random`.
+
+### Tests
+
+- `tests/rg_test.sh` (36 checks): success / failure / corrupted metadata /
+  network errors / private repositories, fully offline against
+  `tests/rg_mock_server.py`.
+- `tests/runurl_test.sh` (9 checks): 24 MiB byte-exact streaming run, arg
+  passthrough, temp cleanup, HTTP/network/usage error codes, local
+  passthrough.
+- `tests/rg_acceptance.sh` (10 checks, live network): the six acceptance
+  commands against `mozhi-cb/mzpkg` plus install/uninstall of both
+  distribution styles.
+
+---
+
 ## [3.16.0] — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks) — 2026-12-12 — MZX ABI v2 (dynamic Mozhi callbacks)
 
 ### Added

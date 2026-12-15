@@ -227,7 +227,7 @@ function findReleaseChecksum(release, assetName) {
   const assets = (release && release.assets) || [];
   const cs = assets.find((a) => /^checksums-sha256\.txt$/i.test(a.name));
   if (!cs) return null;
-  return downloadAsset(cs)
+  return gh.downloadAsset(cs)
     .then((buf) => {
       const line = buf.toString('utf8').split(/\r?\n/)
         .find((l) => l.trim().endsWith('  ' + assetName) || l.trim().split(/\s+/)[1] === assetName);
@@ -288,6 +288,7 @@ async function installFromGit(repo, tag, opts = {}) {
     asset: asset.name,
     sha256: wantSha,
     expectedName: opts.strictName ? expected : undefined,
+    ...(opts.originExtra || {}),
   });
   return { ...res, release, asset };
 }
@@ -348,7 +349,17 @@ async function installFromRegistry(entry, nameSpec, opts = {}) {
   }
   // v1 fallback: entry-level repo or legacy single-file lib
   if (entry.repo) {
-    return installFromGit(entry.repo, opts.tag, { local: opts.local, strictName: false });
+    return installFromGit(entry.repo, opts.tag, {
+      local: opts.local,
+      strictName: false,
+      ...(opts.registryMeta ? { originExtra: { registry: opts.registryMeta.name } } : {}),
+    });
+  }
+  // Registry-relative package ("rg inside relative pkg"): the entry points
+  // at a file inside its own registry (source/install) instead of the
+  // mozhi-doc libs — served from that registry's repo/dir/url.
+  if ((entry.source || entry.install) && opts.registryMeta) {
+    return installFromRegistrySource(entry, opts.registryMeta, opts);
   }
   // Legacy single-file library hosted in the mozhi-doc repo
   const src = entry.source || entry.install;
@@ -440,6 +451,75 @@ async function installFromLocalDir(dir, opts = {}) {
   return { manifest, dest, manifestFile: pkg.manifestFile };
 }
 
+/* Install a package whose registry entry references a file inside its own
+ * registry (relative pkg). GitHub registries serve it via raw/API
+ * (token-authenticated for private registries); local/URL registries read
+ * or fetch directly. Lands in ~/.mozhi/libs like other single-file libs,
+ * with a ledger entry that records the source registry for uninstall and
+ * `mz i rg remove` safety checks. */
+async function installFromRegistrySource(entry, meta, opts = {}) {
+  const src = String(entry.source || entry.install || '').replace(/^\/+/, '');
+  if (!src || src.includes('..') || src.includes('\\')) {
+    throw new Error('registry entry "' + entry.name + '" has an invalid relative source: ' + src);
+  }
+  let text;
+  let source;
+  if (meta.kind === 'local') {
+    const base = path.resolve(meta.dir, meta.subpath || '');
+    const target = path.resolve(base, src);
+    if (target !== base && !target.startsWith(base + path.sep)) {
+      throw new Error('registry-relative source escapes the registry directory: ' + src);
+    }
+    if (!fs.existsSync(target)) {
+      throw new Error('registry-relative source not found: ' + target);
+    }
+    text = fs.readFileSync(target, 'utf8');
+    source = target;
+  } else if (meta.kind === 'github') {
+    const rgm = require('./rg');
+    const fetched = await rgm.fetchRepoFile(meta.repo, meta.branch || 'main',
+      (meta.subpath ? meta.subpath + '/' : '') + src);
+    text = fetched.text;
+    source = fetched.source;
+  } else if (meta.kind === 'url') {
+    const url = meta.url.replace(/\/+$/, '') + '/' + src;
+    let res;
+    try {
+      res = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'mozhi-pkg/3.16 (+https://github.com/crossberry-in/mozhi)' } });
+    } catch (e) {
+      throw new Error('network error fetching ' + url + ' (' + e.message + ')');
+    }
+    if (!res.ok) throw new Error('download failed (HTTP ' + res.status + '): ' + url);
+    text = await res.text();
+    source = url;
+  } else {
+    throw new Error('registry "' + meta.name + '" has unknown kind: ' + meta.kind);
+  }
+  if (text.length < 10) {
+    throw new Error('registry-relative source looks empty: ' + src + ' (' + source + ')');
+  }
+  const root = libsRoot(opts.local !== true);
+  const rel = (entry.import_as || entry.name) + '.mz';
+  const dest = path.join(root, rel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, text);
+  const ledger = libsLedgerRead(opts.local !== true);
+  ledger[entry.name] = {
+    path: rel,
+    version: entry.version || null,
+    registry: meta.name,
+    source,
+    installed_at: new Date().toISOString(),
+  };
+  libsLedgerWrite(opts.local !== true, ledger);
+  return {
+    manifest: { name: entry.name, version: entry.version || null, description: entry.description },
+    dest,
+    legacy: true,
+    origin: { kind: 'registry', registry: meta.name, source },
+  };
+}
+
 /* Install a spec string. Returns a result object; throws on failure. */
 async function install(spec, opts = {}) {
   if (!spec) throw new Error('nothing to install — usage: mz install <name|@user/repo|file.mz.pkg.zip|dir>');
@@ -477,11 +557,27 @@ async function install(spec, opts = {}) {
   const { registry, source } = await reg.fetchRegistry();
   const entry = reg.findPackage(registry, name);
   if (!entry) {
+    // multi-registry: check every registry configured via `mz i rg add`,
+    // in configuration order; NxMirror stays the last-resort fallback.
+    let rgHit = null;
+    let rgError = null;
+    try {
+      rgHit = await require('./rg').resolveForInstall(name);
+    } catch (e) {
+      rgError = e;
+    }
+    if (rgHit) {
+      const res = await installFromRegistry(rgHit.entry, name, {
+        local, tag, constraint: opts.constraint, registryMeta: rgHit.registry,
+      });
+      return finishInstall(res, { local, noDeps: opts.noDeps, depth: opts.depth || 0, seen: opts.seen, registrySource: rgHit.source });
+    }
     let res;
     try {
       res = await installFromNxMirror(name, tag, { ...opts, local });
     } catch (e) {
-      throw new Error(e.message + '\n  install from any Git repo:  mz install @username/repo\n' +
+      const extra = rgError ? '\n  configured registries: ' + require('./rg').renderError(rgError) : '';
+      throw new Error(e.message + extra + '\n  install from any Git repo:  mz install @username/repo\n' +
         '  search the registry:        mz search ' + name);
     }
     return finishInstall(res, { ...opts, local, nxmirror: true, depth: opts.depth || 0 });
@@ -583,14 +679,16 @@ function listInstalled() {
       const m = readManifestDir(dir);
       if (!m) continue;
       const origin = readOrigin(dir) || {};
+      const base = origin.kind === 'git' ? (origin.repo + (origin.tag ? '@' + origin.tag : ''))
+        : origin.kind === 'nxmirror' ? 'nxmirror: ' + origin.registry
+        : origin.kind === 'local-zip' ? 'zip: ' + (origin.file || '?')
+        : origin.kind === 'local-dir' ? 'dir: ' + (origin.file || '?')
+        : origin.kind === 'registry' ? (origin.source || 'registry-relative')
+        : 'unknown';
       rows.push({
         name: m.name || e.name,
         version: m.version || null,
-        source: origin.kind === 'git' ? (origin.repo + (origin.tag ? '@' + origin.tag : ''))
-          : origin.kind === 'nxmirror' ? 'nxmirror: ' + origin.registry
-          : origin.kind === 'local-zip' ? 'zip: ' + (origin.file || '?')
-          : origin.kind === 'local-dir' ? 'dir: ' + (origin.file || '?')
-          : 'unknown',
+        source: (origin.registry && origin.kind !== 'nxmirror' ? 'registry ' + origin.registry + ' · ' : '') + base,
         path: dir,
       });
     }
@@ -598,9 +696,17 @@ function listInstalled() {
   const libs = libsRoot(true);
   const ledger = libsLedgerRead(true);
   if (fs.existsSync(libs)) {
+    const byPath = new Map(Object.entries(ledger).map(([n, r]) => [r.path, { name: n, ...r }]));
     for (const e of fs.readdirSync(libs, { withFileTypes: true })) {
       if (e.isFile() && e.name.endsWith('.mz')) {
-        rows.push({ name: e.name.slice(0, -3), version: null, source: 'libs (single-file)', path: path.join(libs, e.name) });
+        const rec = byPath.get(e.name);
+        rows.push({
+          name: e.name.slice(0, -3),
+          version: (rec && rec.version) || null,
+          source: rec ? 'registry ' + rec.registry + ' · ' + (rec.source || rec.name)
+            : 'libs (single-file)',
+          path: path.join(libs, e.name),
+        });
       } else if (e.isDirectory() && fs.existsSync(path.join(libs, e.name, e.name + '.mz'))) {
         rows.push({ name: e.name, version: null, source: 'libs (directory)', path: path.join(libs, e.name) });
       }
@@ -708,5 +814,5 @@ function zipDir(dir, outPath) {
 module.exports = {
   install, uninstall, listInstalled, update, info, checkDir, zipDir,
   parseManifest, verifyZip, findManifestPrefix, resolveEntry, validateBinaryPath,
-  pkgRoot, libsRoot, MANIFEST, MANIFESTS, ORIGIN_FILE, sha256hex,
+  pkgRoot, libsRoot, libsLedgerRead, MANIFEST, MANIFESTS, ORIGIN_FILE, sha256hex, readOrigin,
 };

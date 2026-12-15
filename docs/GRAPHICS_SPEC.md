@@ -131,7 +131,7 @@ confirms: unsupported syntax *fails rather than invoking a legacy interpreter*
    | Functions / slots / params | 256 / 256 / 32 | `mir:3-5` |
    | Blocks / instructions | 4096 / 100 000 | `mir:6-7` |
    | Strings / per-string / total | 1024 / 64 KiB / 1 MiB | `mir:8-10` |
-   | MZX file | 16 MiB | `mzx lib.rs:16` |
+   | MZX file | 1 GiB (3.16.1; was 16 MiB) | `mzx lib.rs:16` |
    | Fuel default / max | 10 000 000 blocks / 1 000 000 000 | `engine:56`, `:219-224` |
    | Call depth | 128 (hard) | `engine:57`, `:219-221` |
    | Output quota default / max | 1 MiB / 16 MiB (hard error, no truncation) | `engine:58`, `:221`, `:421-423` |
