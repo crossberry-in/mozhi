@@ -468,5 +468,8 @@ fast_pow_ov:
 
 #endif /* arch/OS gate */
 
-/* Mark end of functions for some linkers */
+/* Mark end of functions for some linkers (.note.GNU-stack exists only on
+   ELF targets; Mach-O and COFF assemblers reject the directive). */
+#if defined(__ELF__)
 .section .note.GNU-stack,"",@progbits
+#endif

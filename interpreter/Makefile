@@ -55,6 +55,14 @@ else ifneq (,$(filter Linux,$(UNAME_S)))
     ASM_OPS := $(BUILD_DIR)/native/fast_ops.o
   endif
 endif
+# Cross-compile veto: uname describes the HOST, not the target. When CC
+# targets macOS or Windows the ELF-only fast_ops.S must not be assembled;
+# include/fast_ops.h falls back to the C implementations only when it sees
+# MZ_NO_ASM_OPS, so define it here or the link fails on fast_int_*.
+ifneq (,$(findstring -macos,$(CC))$(findstring -windows,$(CC)))
+  ASM_OPS :=
+  override CPPFLAGS += -DMZ_NO_ASM_OPS
+endif
 ASM_OPS_SRC := $(if $(ASM_OPS),native/fast_ops.S,)
 OBJS += $(ASM_OPS)
 
