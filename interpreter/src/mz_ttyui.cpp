@@ -236,6 +236,32 @@ void mz_ttyui_progress_update(const char* label,
     if (!allowed()) return;
     long long t = now_ms();
     if (g_last_frame_ms && t - g_last_frame_ms < 90) return;
+
+    /* rolling speed/ETA window (3.17.0): keep the last few (time, bytes)
+     * samples, derive the rate over the widest span available (>=400 ms),
+     * and show ETA only once the rate estimate is stable. Pure arithmetic
+     * on already-received samples — never blocks the download. */
+    struct Sample { long long ms; unsigned long long bytes; };
+    static Sample samples[16];
+    static int n_samples = 0;
+    static double last_speed = 0;
+    if (g_last_frame_ms == 0) { n_samples = 0; last_speed = 0; }
+    if (n_samples == 16) {
+        for (int i = 0; i < 15; i++) samples[i] = samples[i + 1];
+        n_samples = 15;
+    }
+    samples[n_samples].ms = t;
+    samples[n_samples].bytes = cur;
+    n_samples++;
+    const Sample* oldest = &samples[0];
+    for (int i = n_samples - 1; i >= 0; i--) {
+        oldest = &samples[i];
+        if (t - samples[i].ms >= 400) break;
+    }
+    double dt = (double)(t - oldest->ms) / 1000.0;
+    if (dt >= 0.25 && cur >= oldest->bytes)
+        last_speed = (double)(cur - oldest->bytes) / dt;
+
     g_last_frame_ms = t;
     g_spin_idx = (g_spin_idx + 1) % 10;
 
@@ -245,32 +271,75 @@ void mz_ttyui_progress_update(const char* label,
         double frac = (double)cur / (double)total;
         if (frac > 1.0) frac = 1.0;
         int filled = (int)(frac * BAR + 0.5);
-        char bar[40];
+        char bar[64];
         int w = 0;
-        for (int i = 0; i < BAR; i++)
-            bar[w++] = (i < filled) ? '#' : '.';
+        for (int i = 0; i < BAR; i++) {
+            const char* cell = (i < filled) ? (g_utf8 ? "█" : "#")
+                                            : (g_utf8 ? "░" : ".");
+            size_t cl = strlen(cell);
+            if (w + (int)cl < (int)sizeof(bar) - 1) {
+                memcpy(bar + w, cell, cl);
+                w += (int)cl;
+            }
+        }
         bar[w] = 0;
         char cur_h[24], tot_h[24];
         human_bytes(cur, cur_h, sizeof(cur_h));
         human_bytes(total, tot_h, sizeof(tot_h));
         clear_line();
-        fprintf(stderr,
-                "  %s⬇%s %s%s%s  %s[%s%s%s]%s %s%d%%%s %s%s/%s%s",
-                C_BLUE, C_RESET,
-                C_BOLD, clip_label(label, 36).c_str(), C_RESET,
-                C_DIM, C_RESET, C_CYAN, bar, C_RESET,
-                C_BOLD, (int)(frac * 100.0), C_RESET,
-                C_DIM, cur_h, tot_h, C_RESET);
+        if (last_speed > 1) {
+            char spd_h[24], eta_h[32] = "";
+            human_bytes((unsigned long long)last_speed, spd_h, sizeof(spd_h));
+            /* "2.4 MB" -> "2.4MB/s" for the compact speed column */
+            char* sp = strchr(spd_h, ' ');
+            if (sp) memmove(sp, sp + 1, strlen(sp));
+            strcat(spd_h, "/s");
+            if (frac < 1.0) {
+                double rem_s = (double)(total - cur) / last_speed;
+                if (rem_s > 0 && rem_s < 3600.0 * 10) {
+                    long rem = (long)(rem_s + 0.5);
+                    if (rem > 5999) rem = 5999; /* cap at 99:59 */
+                    snprintf(eta_h, sizeof(eta_h), "  ETA %ld:%02ld",
+                             rem / 60, rem % 60);
+                }
+            }
+            fprintf(stderr,
+                    "  %s⬇%s %s%s%s  %s[%s%s%s]%s %s%d%%%s %s%s/%s%s  %s%s%s%s",
+                    C_BLUE, C_RESET,
+                    C_BOLD, clip_label(label, 32).c_str(), C_RESET,
+                    C_DIM, C_RESET, C_CYAN, bar, C_RESET,
+                    C_BOLD, (int)(frac * 100.0), C_RESET,
+                    C_DIM, cur_h, tot_h, C_RESET,
+                    C_BLUE, spd_h, eta_h, C_RESET);
+        } else {
+            fprintf(stderr,
+                    "  %s⬇%s %s%s%s  %s[%s%s%s]%s %s%d%%%s %s%s/%s%s",
+                    C_BLUE, C_RESET,
+                    C_BOLD, clip_label(label, 36).c_str(), C_RESET,
+                    C_DIM, C_RESET, C_CYAN, bar, C_RESET,
+                    C_BOLD, (int)(frac * 100.0), C_RESET,
+                    C_DIM, cur_h, tot_h, C_RESET);
+        }
     } else {
         human_bytes(cur, size_buf, sizeof(size_buf));
         const char* frame = g_utf8 ? SPIN_UTF8[g_spin_idx % 10]
                                    : SPIN_ASCII[g_spin_idx % 4];
+        char spd_h[24] = "";
+        if (last_speed > 1) {
+            human_bytes((unsigned long long)last_speed, spd_h, sizeof(spd_h));
+            char* sp = strchr(spd_h, ' ');
+            if (sp) memmove(sp, sp + 1, strlen(sp));
+            strcat(spd_h, "/s");
+        }
         clear_line();
-        fprintf(stderr, "  %s%s%s %s%s%s  %s%s%s",
+        fprintf(stderr, "  %s%s%s %s%s%s  %s%s%s%s%s%s%s",
                 C_CYAN, frame, C_RESET,
                 C_BOLD, clip_label(label, 44).c_str(), C_RESET,
-                C_DIM, size_buf, C_RESET);
+                C_DIM, size_buf, C_RESET,
+                spd_h[0] ? "  " : "", C_BLUE,
+                spd_h[0] ? spd_h : "", C_RESET);
     }
+    (void)size_buf;
     fflush(stderr);
 }
 
@@ -283,6 +352,51 @@ void mz_ttyui_progress_end(int ok, const char* label) {
             ok ? "" : C_RED,
             clip_label(label, 56).c_str(),
             ok ? "" : C_RESET);
+    fflush(stderr);
+}
+
+/* ---------------- install summary panel + banner (3.17.0) ---------------- */
+
+void mz_ttyui_panel_begin(const char* title) {
+    if (!allowed()) return;
+    clear_line();
+    fprintf(stderr, "\n  %s%s%s\n",
+            C_BOLD, title && title[0] ? title : "Mozhi Package Manager", C_RESET);
+    fflush(stderr);
+}
+
+void mz_ttyui_panel_row(const char* label, const char* fmt, ...) {
+    if (!allowed()) return;
+    char value[440];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(value, sizeof(value), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "  %s◆%s %s%-12s%s %s%s%s\n",
+            C_CYAN, C_RESET,               /* cyan diamond: active operation */
+            C_DIM, label ? label : "", C_RESET,
+            C_BOLD, value, C_RESET);       /* bold: names and versions */
+    fflush(stderr);
+}
+
+void mz_ttyui_panel_end(void) {
+    if (!allowed()) return;
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+
+void mz_ttyui_banner(int ok, const char* fmt, ...) {
+    if (!allowed()) return;
+    char msg[440];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    const Icon* ic = icon_for(ok ? "ok" : "err");
+    fprintf(stderr, "\n  %s%s%s %s%s%s%s\n",
+            ic->color, icon_glyph(ic), C_RESET,
+            ok ? C_GREEN : C_RED,
+            ok ? C_BOLD : "", msg, C_RESET);
     fflush(stderr);
 }
 

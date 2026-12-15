@@ -28,6 +28,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quieter tests
         pass
 
+    def _log(self):
+        """Append the request line to <fixture>/_requests.log when the
+        marker file exists (used by the fast-install benchmark/tests to
+        count HTTP round trips)."""
+        if os.path.exists(os.path.join(FIXTURE, "_log_requests")):
+            with open(os.path.join(FIXTURE, "_requests.log"), "a") as f:
+                f.write("%s %s\n" % (self.command, self.path.split("?")[0]))
+
+    def _private_ok(self, owner, repo):
+        """When fixture/private/<owner>__<repo> exists, the repo is
+        private: unauthenticated requests get 404 (GitHub-style), wrong
+        tokens 401, the exact token in the marker file passes."""
+        marker = os.path.join(FIXTURE, "private", f"{owner}__{repo}")
+        if not os.path.exists(marker):
+            return True
+        want = ""
+        with open(marker) as f:
+            want = f.read().strip()
+        auth = self.headers.get("Authorization") or ""
+        if auth == "Bearer " + want:
+            return True
+        if auth.startswith("Bearer "):
+            self._send(401, '{"message": "Bad credentials"}', "application/json")
+        else:
+            self._send(404, '{"message": "Not Found"}', "application/json")
+        return False
+
     def _send(self, code, body, ctype):
         if isinstance(body, str):
             body = body.encode()
@@ -98,9 +125,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, "not found", "text/plain")
 
     def do_GET(self):
+        self._log()
         path = self.path.split("?")[0]
 
-        if path.endswith("/mozhi-registry.json"):
+        # default registry index only — NOT /raw/<o>/<r>/<b>/mozhi-registry.json
+        if path == "/mozhi-registry.json":
             try:
                 with open(self._fixture("registry.json"), "rb") as f:
                     return self._send(200, f.read(), "application/json")
@@ -109,6 +138,36 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/gh/repos/"):
             parts = path[len("/gh/repos/"):].strip("/").split("/")
+            # contents API (registry manifest fallback for private repos)
+            # gh/repos/<o>/<r>/contents/<path...>?ref=<branch>
+            if len(parts) >= 4 and parts[2] == "contents":
+                owner, repo = parts[0], parts[1]
+                if not self._private_ok(owner, repo):
+                    return
+                ref = ""
+                for kv in self.path.split("?")[1].split("&") if "?" in self.path else []:
+                    if kv.startswith("ref="):
+                        ref = kv[4:]
+                rel = "/".join(parts[3:])
+                p = self._fixture(os.path.join("raw", owner, repo, ref or "HEAD", rel))
+                if os.path.exists(p):
+                    with open(p, "rb") as f:
+                        return self._send(200, f.read(), "application/octet-stream")
+                return self._send(404, '{"message": "Not Found"}', "application/json")
+            # release asset by id/name (Accept: application/octet-stream)
+            # path: gh/repos/<o>/<r>/releases/assets/<name-or-id>
+            if len(parts) == 5 and parts[2] == "releases" and parts[3] == "assets":
+                owner, repo = parts[0], parts[1]
+                if not self._private_ok(owner, repo):
+                    return
+                name = parts[4]
+                p = self._fixture(os.path.join("assets", name))
+                if os.path.exists(p):
+                    with open(p, "rb") as f:
+                        return self._send(200, f.read(), "application/octet-stream")
+                return self._send(404, "no asset", "text/plain")
+            if len(parts) >= 4 and not self._private_ok(parts[0], parts[1]):
+                return
             # <owner>/<repo>/releases/latest  or  <owner>/<repo>/releases/tags/<tag>
             if len(parts) == 4 and parts[2:4] == ["releases", "latest"]:
                 owner, repo = parts[0], parts[1]
@@ -134,6 +193,39 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, json.dumps(state["release"]), "application/json")
                 return self._send(404, '{"message": "Not Found"}', "application/json")
             return self._send(404, '{"message": "Not Found"}', "application/json")
+
+        if path.startswith("/raw/"):
+            rel = path[len("/raw/"):].strip("/")
+            chunks = rel.split("/")
+            if len(chunks) >= 3:
+                owner, repo = chunks[0], chunks[1]
+                if not self._private_ok(owner, repo):
+                    return
+                p = self._fixture(os.path.join("raw", *chunks))
+                if os.path.exists(p):
+                    with open(p, "rb") as f:
+                        return self._send(200, f.read(), "text/plain")
+                return self._send(404, "not found", "text/plain")
+            return self._send(404, "not found", "text/plain")
+
+        if path.startswith("/dl/"):
+            rel = path[len("/dl/"):].strip("/")
+            chunks = rel.split("/")
+            # dl/<o>/<r>/releases/download/<tag>/<artifact>
+            if len(chunks) == 6 and chunks[2:4] == ["releases", "download"]:
+                owner, repo = chunks[0], chunks[1]
+                if not self._private_ok(owner, repo):
+                    return
+                # per-slug overrides first (lets one fixture publish the
+                # same artifact name with different sidecars per repo)
+                p = self._fixture(os.path.join("assets", owner + "__" + repo, chunks[5]))
+                if not os.path.exists(p):
+                    p = self._fixture(os.path.join("assets", chunks[5]))
+                if os.path.exists(p):
+                    with open(p, "rb") as f:
+                        return self._send(200, f.read(), "application/octet-stream")
+                return self._send(404, "no asset", "text/plain")
+            return self._send(404, "not found", "text/plain")
 
         if path.startswith("/assets/"):
             fname = path[len("/assets/"):]

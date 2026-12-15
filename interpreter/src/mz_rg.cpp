@@ -34,6 +34,7 @@
 #include "mz_rg.h"
 #include "mz_diag.h"
 #include "mz_errors.h"
+#include "mz_fetch.h"
 #include "mz_version.h"
 
 extern "C" {
@@ -147,6 +148,17 @@ static string read_file(const string& path, size_t max_bytes = 8 * 1024 * 1024) 
 
 /* atomic write with an explicit mode (0600 for config, 0644 default) */
 static bool write_file_mode(const string& path, const string& content, mode_t mode) {
+    /* ensure the parent directory exists (the default-registry cache lives
+     * under ~/.mozhi/registry/ which no other code creates) */
+    {
+        string parent = path;
+        size_t slash = parent.rfind('/');
+        if (slash != string::npos && slash > 0) {
+            string dir = parent.substr(0, slash);
+            struct stat st;
+            if (stat(dir.c_str(), &st) != 0) mkdirs(dir);
+        }
+    }
     string tmp = path + ".tmp-" + std::to_string((long)getpid());
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) return false;
@@ -192,45 +204,6 @@ static string json_escape(const string& s) {
 }
 
 /* ------------------------------------------------------------------ */
-/* child process plumbing (execvp only — never a shell)                */
-/* ------------------------------------------------------------------ */
-
-static void devnull_stderr_child(void) {
-    int fd = open("/dev/null", O_WRONLY);
-    if (fd >= 0) { dup2(fd, 2); if (fd != 2) close(fd); }
-}
-
-static string run_capture(const vector<string>& args, int* rc_out = NULL) {
-    int fds[2];
-    if (pipe(fds) != 0) return "";
-    pid_t pid = fork();
-    if (pid < 0) { close(fds[0]); close(fds[1]); return ""; }
-    if (pid == 0) {
-        close(fds[0]);
-        dup2(fds[1], 1);
-        close(fds[1]);
-        vector<char*> argv;
-        for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(NULL);
-        devnull_stderr_child();
-        execvp(argv[0], argv.data());
-        _exit(127);
-    }
-    close(fds[1]);
-    string out;
-    char buf[4096];
-    ssize_t n;
-    while ((n = read(fds[0], buf, sizeof(buf))) > 0) out.append(buf, (size_t)n);
-    close(fds[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    int rc = (WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
-    if (rc_out) *rc_out = rc;
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-    return out;
-}
-
-/* ------------------------------------------------------------------ */
 /* diagnostics (same engine as the package manager)                    */
 /* ------------------------------------------------------------------ */
 
@@ -260,7 +233,6 @@ static string mozhi_home() {
 }
 
 static string registries_file() { return mozhi_home() + "/registries.json"; }
-static string auth_file() { return mozhi_home() + "/auth.json"; }
 static string cache_dir() { return mozhi_home() + "/cache/registries"; }
 static string libs_root(bool global_scope) {
     return global_scope ? mozhi_home() + "/libs" : ".mozhi/libs";
@@ -597,114 +569,61 @@ struct RgAuth {
 };
 
 static RgAuth github_token() {
-    static const char* ENVS[] = {"GITHUB_TOKEN", "MOZHI_GH_TOKEN", "GH_TOKEN", "MOZHI_GITHUB_TOKEN"};
-    for (const char* name : ENVS) {
-        const char* v = getenv(name);
-        if (v && v[0]) return RgAuth{string(v), "env"};
+    RgAuth auth;
+    char tok[8192];
+    const char* src = NULL;
+    const char* t = mz_fetch_token(tok, sizeof(tok), &src);
+    if (t && t[0]) {
+        auth.token = t;
+        auth.source = src ? src : "env";
     }
-    string text = read_file(auth_file(), 64 * 1024);
-    if (!text.empty()) {
-        JVal root;
-        JParser jp(text);
-        if (jp.parse(&root) && root.t == JVal::OBJ) {
-            const JVal* gh = root.get("github");
-            if (gh && gh->t == JVal::STR && !gh->str.empty()) {
-                struct stat st;
-                if (stat(auth_file().c_str(), &st) == 0 && (st.st_mode & 077)) {
-                    fprintf(stderr, "mz: warning: %s is readable by group/others — run: chmod 600 %s\n",
-                            auth_file().c_str(), auth_file().c_str());
-                }
-                return RgAuth{gh->str, "auth.json"};
-            }
-        }
-    }
-    return RgAuth{};
+    return auth;
 }
 
-/* Authorization is attached ONLY to GitHub raw/api endpoints — never to
- * user-configured arbitrary URL registries. */
-static bool url_is_github_hosted(const string& url) {
-    string rb = raw_base();
-    string ab = api_base();
-    return (url.rfind(rb + "/", 0) == 0) || (url.rfind(ab + "/", 0) == 0);
-}
 
 /* ------------------------------------------------------------------ */
-/* curl plumbing (execvp, no shell; token via 0600 header file)        */
+/* curl plumbing — delegated to mz_fetch.cpp (3.17.0)                  */
 /* ------------------------------------------------------------------ */
 
 static const unsigned long long RG_MANIFEST_CAP = 16ull * 1024 * 1024;
 static const unsigned long long RG_ASSET_CAP = 64ull * 1024 * 1024;
+
+/* Sensible manifest freshness (spec: "cache manifests and release
+ * metadata with sensible expiration"): registry manifests younger than
+ * this are served from the local cache without touching the network;
+ * `mz i rg update` always re-fetches. */
+static const long RG_MANIFEST_TTL = 15 * 60; /* seconds */
 
 /* Fetch url to dest. Returns true on HTTP 2xx. http_code_out carries the
  * final status (0 = network failure). */
 static bool rg_curl(const string& url, const string& dest, int max_time,
                     unsigned long long max_bytes, const char* accept,
                     int* http_code_out, string* net_err) {
-    vector<string> args;
-    args.push_back("curl");
-    args.push_back("-sSL");
-    args.push_back("--max-time");
-    args.push_back(std::to_string(max_time));
-    args.push_back("--max-filesize");
-    args.push_back(std::to_string(max_bytes));
-    args.push_back("--write-out");
-    args.push_back("%{http_code}");
-    RgAuth auth;
-    if (url_is_github_hosted(url)) {
-        auth = github_token();
-        if (auth.ok()) {
-            string hdr_path = mozhi_home() + "/cache/.auth-" + std::to_string((long)getpid());
-            mkdirs(mozhi_home() + "/cache");
-            FILE* hf = fopen(hdr_path.c_str(), "w");
-            if (hf) {
-                chmod(hdr_path.c_str(), 0600);
-                fprintf(hf, "Authorization: Bearer %s\n", auth.token.c_str());
-                fclose(hf);
-                args.push_back("--header");
-                args.push_back("@" + hdr_path);
-                args.push_back("--header");
-                args.push_back("x-mz-auth-source: " + auth.source); /* diagnostics only */
-            }
-        }
+    MzFetchOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.accept = accept;
+    opts.max_time_sec = max_time;
+    opts.max_bytes = max_bytes;
+    MzFetchResult res;
+    int ok = mz_fetch_url(url.c_str(), dest.c_str(), &opts, &res);
+    if (http_code_out) *http_code_out = res.http_code;
+    if (!ok && net_err && !res.http_code) {
+        *net_err = res.net_err[0] ? res.net_err : "network error";
     }
-    if (accept && accept[0]) {
-        args.push_back("--header");
-        args.push_back(string("Accept: ") + accept);
-    }
-    args.push_back("-o");
-    args.push_back(dest);
-    args.push_back(url);
-    int rc = 0;
-    string code = run_capture(args, &rc);
-    /* remove the auth header file immediately (best effort) */
-    string hdr_glob = mozhi_home() + "/cache/.auth-" + std::to_string((long)getpid());
-    unlink(hdr_glob.c_str());
-    int http_code = 0;
-    if (code.size() == 3) {
-        bool digits = true;
-        for (char c : code) if (c < '0' || c > '9') { digits = false; break; }
-        if (digits) http_code = atoi(code.c_str());
-    }
-    if (http_code_out) *http_code_out = http_code;
-    if (rc != 0 && http_code == 0) {
-        if (net_err) {
-            *net_err = rc == 28 ? "timed out" : (rc == 63 ? "exceeded size budget" : "network error");
-        }
-        return false;
-    }
-    return http_code >= 200 && http_code < 300 && file_exists(dest);
+    return ok;
 }
 
 static bool fetch_to_string(const string& url, int max_time, unsigned long long cap,
                             const char* accept, string* text, int* http_code, string* net_err) {
-    string tmp = mozhi_home() + "/cache/.rg-fetch-" + std::to_string((long)getpid()) + "-" +
-                 std::to_string((unsigned long)time(NULL));
-    mkdirs(mozhi_home() + "/cache");
-    unlink(tmp.c_str());
-    bool ok = rg_curl(url, tmp, max_time, cap, accept, http_code, net_err);
-    if (ok) *text = read_file(tmp, cap);
-    unlink(tmp.c_str());
+    char* body = NULL;
+    MzFetchResult res;
+    int ok = mz_fetch_text(url.c_str(), cap, accept, &body, &res);
+    if (ok && body) *text = body;
+    free(body);
+    if (http_code) *http_code = res.http_code;
+    if (!ok && net_err && !res.http_code) {
+        *net_err = res.net_err[0] ? res.net_err : "network error";
+    }
     return ok;
 }
 
@@ -1054,12 +973,40 @@ struct RgLoaded {
 static const char* MANIFEST_NAMES[] = {"mozhi-registry.json", "registry.json"};
 
 /* Load + validate one configured registry. refresh=true → network only
- * (rg update); refresh=false → network first, cached copy as fallback
- * (offline installs and searches). */
+ * (rg update, always fresh); refresh=false → cache-first within the TTL,
+ * then network, then the cached copy as an offline fallback. */
 static bool load_registry(const RgRegistry& cfg, bool refresh, int timeout_ms, RgLoaded* out) {
     string text, source, err;
     int rgcode = 0;
     bool ok = false;
+
+    /* cache-first (3.17.0): when NOT explicitly refreshing and the cached
+     * manifest is younger than RG_MANIFEST_TTL, use it without touching
+     * the network — warm installs/searches do zero HTTP requests. */
+    if (!refresh) {
+        string base = cache_dir() + "/" + safe_name(cfg.name);
+        struct stat st;
+        if (stat((base + ".json").c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_mtime + RG_MANIFEST_TTL > time(NULL)) {
+            RgCache fresh;
+            if (read_cache(cfg.name, &fresh) && !fresh.text.empty()) {
+                string verr;
+                int vcode = 0;
+                vector<RgPkg> pkgs;
+                string rn;
+                if (validate_manifest(fresh.text, "cache: " + fresh.path, &pkgs, &rn,
+                                      &verr, &vcode)) {
+                    out->packages = pkgs;
+                    out->regname = rn;
+                    out->source = fresh.path;
+                    out->from_cache = true;
+                    return true;
+                }
+                /* stale-but-corrupt cache: fall through to the network */
+                clear_cache(cfg.name);
+            }
+        }
+    }
 
     if (cfg.kind == "github") {
         string prefix = cfg.subpath.empty() ? "" : cfg.subpath + "/";
@@ -1164,6 +1111,29 @@ static bool load_default_registry(bool refresh, vector<RgPkg>* pkgs, string* sou
     }
     int http_code = 0;
     string net_err;
+
+    /* cache-first (3.17.0): a fresh default-registry cache (younger than
+     * RG_MANIFEST_TTL) resolves bare names with zero HTTP requests. */
+    if (!refresh) {
+        struct stat st;
+        if (stat(default_registry_cache().c_str(), &st) == 0 &&
+            S_ISREG(st.st_mode) && st.st_mtime + RG_MANIFEST_TTL > time(NULL)) {
+            string fresh = read_file(default_registry_cache(), RG_MANIFEST_CAP);
+            if (!fresh.empty()) {
+                string verr;
+                int vcode = 0;
+                string rn;
+                if (validate_manifest(fresh, "cache: " + default_registry_cache(),
+                                      pkgs, &rn, &verr, &vcode)) {
+                    *source = "cache: " + default_registry_cache();
+                    *from_cache = true;
+                    return true;
+                }
+                unlink(default_registry_cache().c_str());
+            }
+        }
+    }
+
     if (fetch_to_string(url, 10, RG_MANIFEST_CAP, NULL, &text, &http_code, &net_err) &&
         !text.empty()) {
         string verr;

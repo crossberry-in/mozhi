@@ -15,6 +15,11 @@
  * `<spec>`: github <user>/<repo> (manifest mozhi-registry.json, --branch,
  * --path, --name), https://... URL, or a local ./directory.
  *
+ * Freshness (3.17.0): manifests are cached-first within a 15-minute TTL
+ * (resolve/search do zero HTTP requests while the cache is young);
+ * `mz i rg update` always re-fetches. Falls back to the cached manifest
+ * offline.
+ *
  * Storage (shared with the npm launcher so both CLIs interop):
  *   ~/.mozhi/registries.json         registry list (mode 0600)
  *   ~/.mozhi/cache/registries/       per-registry manifest cache

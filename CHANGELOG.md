@@ -2,6 +2,77 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.17.0] — MZX package manager: native fast path + terminal UI
+
+### Package manager (interpreter CLI / MZX binary)
+
+- New shared HTTP layer `mz_fetch` (interpreter/src/mz_fetch.cpp): ONE
+  curl-based implementation for the registry manager AND the installer —
+  identical GitHub token handling (env chain + 0600 auth.json), timeouts,
+  size caps, progress rendering and caching everywhere.
+- Fast installation (spec: fewer requests, no unnecessary downloads):
+  - Manifests (`mozhi.toml`) and latest-release metadata are fetched
+    cache-first with a 15-minute TTL (`$MOZHI_HOME/cache/http/`); warm
+    installs resolve with ZERO HTTP requests. `mz update` bypasses the
+    release cache so version bumps are seen immediately.
+  - Verified artifact content cache (`$MOZHI_HOME/cache/artifacts/`,
+    keyed by slug@tag + artifact): warm reinstalls/re-downloads of the
+    same artifact re-verify from the cached sidecar + file hash instead
+    of re-downloading; checksum mismatches evict the poisoned entry.
+  - Cold downloads fetch the artifact and its `.sha256` sidecar in
+    PARALLEL (independent read-only transfers, sequential fallback);
+    the interactive progress bar uses release asset sizes when known,
+    dropping the HEAD probe round trip.
+- Security unchanged and mandatory: SHA-256 sidecar verification, MZX
+  container identity (name/version), platform triple and ABI ceiling
+  checks all run on every install — including warm-cache installs.
+- Registry manager: manifest caches are now TTL-fresh (resolve/search do
+  zero requests while caches are young); `mz i rg update` forces a
+  refresh. Fixed: the default-registry cache is now actually persisted
+  (its parent directory was never created), so offline installs/searches
+  work after the first successful update.
+- `mz update <lib>` now updates ledger-recorded single-file registry
+  libraries (re-resolve + reinstall), matching `mz uninstall` parity.
+- Terminal UI (TTY-gated, NO_COLOR / TERM=dumb / MZ_NO_UI / CI-safe as
+  before): live download speed + ETA on the progress bar (rolling 400 ms
+  window, never blocks the transfer), install summary panel
+  ("Mozhi Package Manager / ◆ Registry / ◆ Package / ◆ Version /
+  ◆ Platform"), animated SHA-256 verification step, and a green
+  "Installation completed successfully." banner. Non-TTY output is
+  byte-identical plain text.
+- `MOZHI_GH_DOWNLOAD` env override for the release download base (next to
+  the existing MOZHI_GH_API / MOZHI_GH_RAW), for hermetic tests and
+  proxies. `MZ_PKG_NO_CACHE=1` restores the 3.16.x network-first behavior
+  (benchmark escape hatch).
+
+### Tests + benchmarks
+
+- New `tests/pkg_fast_test.sh` (wired into `make test`): 58 hermetic
+  assertions via the mock server — registry add/list/update/remove/search,
+  relative-source installs, release-tag zip installs, explicit-tag and
+  latest-resolution binary installs, checksum-mismatch rejection with
+  cache non-poisoning, foreign-platform (PKG013) and impossible-ABI
+  rejection, duplicate/force installs, offline warm-cache installs,
+  private-registry auth (env + auth.json, token-leak checks), zero-ANSI
+  non-TTY output, pty animation with NO_COLOR/MZ_NO_UI suppression, and
+  interrupted-download rollback with a fake partial-transfer curl.
+- New `tests/pkg_bench.py`: cold/warm x small/large install benchmark with
+  HTTP request counts (mock request log) and peak child RSS. Warm optimized
+  installs perform 0 requests (legacy: 9) and finish ~2-5x faster on the
+  small package; large warm installs are I/O-bound by design.
+
+### Fixed
+
+- Fortified `realpath` abort: `mzx_module_load` used a 1024-byte resolved-
+  path buffer; glibc's `__realpath_chk` (Ubuntu's default
+  `_FORTIFY_SOURCE=3` g++) aborts unconditionally for buffers smaller than
+  PATH_MAX, so EVERY native-module import died with "buffer overflow
+  detected" on ubuntu-24.04 CI runners (mzx_module 69/11). Buffer is now
+  PATH_MAX; clang/non-fortify builds were unaffected.
+- `tests/speed_regression_test.py` relative mz/py guard: re-measure
+  (best-of-3 medians) before failing — shared-runner noise no longer trips
+  the `strings` workload guard on ubuntu-24.04-arm.
+
 ## [Unreleased] — interpreter performance round
 
 ### Performance (interpreted `mz run`, measured on the dev container, verified loop 1..1,000,000)

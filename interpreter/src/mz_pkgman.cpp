@@ -17,6 +17,7 @@
 #include "mz_diag.h"
 #include "mz_errors.h"
 #include "mz_rg.h"
+#include "mz_fetch.h"
 #include "mz_ttyui.h"
 #include "mz_version.h"
 #include "mz_zip.h"
@@ -1167,6 +1168,9 @@ struct InstallCtx {
     vector<std::pair<string, string>> requested; /* name -> source, conflict check */
     int installed_count = 0;
     vector<string> installed_names;
+    string registry_label = "github";   /* registry the package came from
+                                         * (TUI panel row; "github" for
+                                         * direct github:/https sources) */
 };
 
 /* Extract a manifest from a prepared tree (clone or extraction). */
@@ -1389,147 +1393,42 @@ static bool extract_archive(const string& archive, string* err, string* tree_out
 
 static const unsigned long long MZX_ARTIFACT_CAP = 64ull * 1024 * 1024;
 
-/* Build the curl argv (execvp, no shell). When MOZHI_GITHUB_TOKEN or
- * GITHUB_TOKEN is set, an Authorization header is passed through a
- * 0600 header FILE (curl --header @file) so the token never appears in
- * argv, logs or child process listings. */
-static void build_curl_args(vector<string>* args, const string& url,
-                            const string& dest, bool head_request,
-                            string* hdr_path, int max_time) {
-    args->push_back("curl");
-    args->push_back(head_request ? "-fsIL" : "-fsSL");
-    args->push_back("--max-time");
-    args->push_back(std::to_string(max_time));
-    if (!head_request) {
-        args->push_back("--max-filesize");
-        args->push_back(std::to_string(MZX_ARTIFACT_CAP));
-    }
-    const char* token = getenv("MOZHI_GITHUB_TOKEN");
-    if (!token || !token[0]) token = getenv("GITHUB_TOKEN");
-    if (token && token[0]) {
-        *hdr_path = mozhi_home() + "/cache/.auth-" +
-                    std::to_string((long)getpid());
-        FILE* hf = fopen(hdr_path->c_str(), "w");
-        if (hf) {
-            chmod(hdr_path->c_str(), 0600);
-            fprintf(hf, "Authorization: Bearer %s\n", token);
-            fclose(hf);
-            args->push_back("--header");
-            args->push_back("@" + *hdr_path);
-        }
-    }
-    args->push_back(url);
-    if (!head_request) {
-        args->push_back("-o");
-        args->push_back(dest);
-    }
-}
+/* Sensible metadata freshness (spec: "cache manifests and release
+ * metadata with sensible expiration"): mozhi.toml manifests and
+ * latest-release lookups younger than this are served from the local
+ * cache without a network round trip; `mz update` bypasses the release
+ * JSON cache so version bumps are seen immediately. */
+static const long PKG_META_TTL = 15 * 60; /* seconds */
 
-/* Best-effort Content-Length of the final redirect hop (0 = unknown). */
-static unsigned long long probe_content_length(const string& url) {
-    vector<string> args;
-    string hdr_path;
-    build_curl_args(&args, url, "", true, &hdr_path, 20);
-    string head = run_capture(args);
-    if (!hdr_path.empty()) unlink(hdr_path.c_str());
-    unsigned long long total = 0;
-    size_t pos = 0;
-    while (true) {
-        size_t hit = head.find("content-length", pos);
-        if (hit == string::npos) break;
-        size_t colon = head.find(':', hit);
-        if (colon != string::npos) {
-            string v = trim(head.substr(colon + 1, 32));
-            unsigned long long n = 0;
-            try { n = std::stoull(v); } catch (...) { n = 0; }
-            if (n > 0) total = n;
-        }
-        pos = hit + 14;
-    }
-    return total;
-}
-
-/* curl a URL to a file (execvp, no shell). Returns false with err set.
- * When ui_label is non-NULL and the interactive UI is allowed (see
- * mz_ttyui.h), the download renders a live "[####      ] 42%" progress
- * bar on stderr instead of running silently. */
+/* curl a URL to a file via mz_fetch (execvp, no shell). Returns false
+ * with err set. When ui_label is non-NULL and the interactive UI is
+ * allowed (see mz_ttyui.h), the download renders a live progress bar
+ * (speed + ETA, 3.17.0) on stderr instead of running silently.
+ * total_hint skips the HEAD probe when the size is already known from
+ * release asset metadata. */
 static bool curl_to_file(const string& url, const string& dest, string* err,
-                         const char* ui_label = NULL) {
-    vector<string> args;
-    string hdr_path;
-    build_curl_args(&args, url, dest, false, &hdr_path, 120);
-
-    if (!ui_label || !ui_label[0] || !mz_ttyui_enabled()) {
-        string out = run_capture(args);
-        (void)out;
-        if (!hdr_path.empty()) unlink(hdr_path.c_str());
-        if (!file_exists(dest)) {
-            *err = "download failed or empty: " + url +
-                   " (network error, missing release asset, or offline)";
-            return false;
-        }
-        return true;
+                         const char* ui_label = NULL,
+                         unsigned long long total_hint = 0) {
+    MzFetchOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.max_time_sec = 120;
+    opts.max_bytes = MZX_ARTIFACT_CAP;
+    MzFetchResult res;
+    int ok = mz_fetch_file(url.c_str(), dest.c_str(), &opts, ui_label,
+                           total_hint, &res);
+    if (!ok) {
+        *err = "download failed or empty: " + url;
+        if (res.http_code)
+            *err += " (HTTP " + std::to_string(res.http_code) + ")";
+        else if (res.net_err[0])
+            *err += string(" (") + res.net_err + ")";
+        else
+            *err += " (network error, missing release asset, or offline)";
     }
-
-    /* interactive: run curl as a child and poll the destination size,
-     * rendering the progress bar at ~10 fps. curl's own output goes to
-     * /dev/null; our bar is the only thing on the line. */
-    mz_ttyui_progress_begin(ui_label);
-    unsigned long long total = probe_content_length(url);
-    fflush(stderr);
-    pid_t pid = fork();
-    if (pid < 0) {
-        /* fork failed: fall back to the quiet path */
-        string out = run_capture(args);
-        (void)out;
-        mz_ttyui_progress_end(file_exists(dest) ? 1 : 0, ui_label);
-        if (!hdr_path.empty()) unlink(hdr_path.c_str());
-        if (!file_exists(dest)) {
-            *err = "download failed or empty: " + url +
-                   " (network error, missing release asset, or offline)";
-            return false;
-        }
-        return true;
-    }
-    if (pid == 0) {
-        vector<char*> argv;
-        for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(NULL);
-        devnull_stderr_child();
-        execvp(argv[0], argv.data());
-        _exit(127);
-    }
-    int status = 0;
-    bool done = false;
-    unsigned long long shown = 0;
-    while (!done) {
-        if (waitpid(pid, &status, WNOHANG) == pid) done = true;
-        struct stat st;
-        unsigned long long cur = shown;
-        if (stat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
-            (unsigned long long)st.st_size > shown) {
-            cur = (unsigned long long)st.st_size;
-        }
-        if (cur > shown || done) {
-            mz_ttyui_progress_update(ui_label, cur, total);
-            shown = cur;
-        }
-        if (!done) usleep(100 * 1000);
-    }
-    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    mz_ttyui_progress_end(rc == 0 ? 1 : 0, ui_label);
-    if (!hdr_path.empty()) unlink(hdr_path.c_str());
-    struct stat st;
-    if (rc != 0 || stat(dest.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_size == 0) {
-        unlink(dest.c_str());
-        *err = "download failed or empty: " + url +
-               " (network error, missing release asset, or offline)";
-        return false;
-    }
-    return true;
+    return ok;
 }
 
+/* SHA-256 of a file (vendored rfc6234 implementation, streamed). */
 static bool file_sha256_hex(const string& path, string* hex) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -1553,6 +1452,30 @@ static bool file_sha256_hex(const string& path, string* hex) {
     return true;
 }
 
+/* Copy a single regular file (no symlinks, no shell). Used by the
+ * artifact content cache. Returns false with err set on failure. */
+static bool copy_file_plain(const string& src, const string& dst, string* err) {
+    struct stat st;
+    if (lstat(src.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (err) *err = "missing or irregular file: " + src;
+        return false;
+    }
+    FILE* in = fopen(src.c_str(), "rb");
+    if (!in) { if (err) *err = "cannot read " + src; return false; }
+    FILE* of = fopen(dst.c_str(), "wb");
+    if (!of) { fclose(in); if (err) *err = "cannot write " + dst; return false; }
+    char buf[65536];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, of) != n) { ok = false; break; }
+    }
+    fclose(in);
+    fclose(of);
+    if (!ok && err) *err = "copy failed: " + src;
+    return ok;
+}
+
 /* Extract "user/repo" from an https github URL. */
 static bool github_slug(const PkgSource& src, string* slug) {
     const string& u = src.repo_url;
@@ -1569,20 +1492,28 @@ static bool github_slug(const PkgSource& src, string* slug) {
     return true;
 }
 
-/* Fetch the mozhi.toml manifest for user/repo at ref (HEAD when empty). */
+/* Fetch the mozhi.toml manifest for user/repo at ref (HEAD when empty).
+ * TTL-cached (3.17.0): the raw manifest for a slug@ref is reused for
+ * PKG_META_TTL seconds, so repeated installs/resolutions do one request
+ * instead of N. Offline fallback keeps installs working without network. */
 static bool fetch_remote_manifest(const string& slug, const string& ref,
                                   string* text_out, string* err) {
-    string url = "https://raw.githubusercontent.com/" + slug + "/" +
+    string url = string(mz_fetch_github_raw()) + "/" + slug + "/" +
                  (ref.empty() ? string("HEAD") : ref) + "/mozhi.toml";
-    string tmp = mozhi_home() + "/cache/manifest-" +
-                 std::to_string((long)getpid()) + ".toml";
-    mkdirs(mozhi_home() + "/cache");
-    unlink(tmp.c_str());
-    string label = "fetching mozhi.toml (" + slug +
-                   (ref.empty() ? "" : "@" + ref) + ")";
-    if (!curl_to_file(url, tmp, err, label.c_str())) return false;
-    string text = read_file(tmp);
-    unlink(tmp.c_str());
+    string key = "manifest/" + slug + "@" + (ref.empty() ? "HEAD" : ref);
+    char* body = NULL;
+    int from_cache = 0;
+    MzFetchResult res;
+    if (!mz_fetch_cached(url.c_str(), key.c_str(), PKG_META_TTL,
+                         MZX_ARTIFACT_CAP, NULL, &body, &from_cache, &res)) {
+        *err = "manifest fetch failed for " + slug +
+               (res.http_code ? " (HTTP " + std::to_string(res.http_code) + ")"
+                              : (res.net_err[0] ? string(" (") + res.net_err + ")"
+                                                : string(" (network error, offline)")));
+        return false;
+    }
+    string text = body ? body : "";
+    free(body);
     if (text.empty() || text.find("[package]") == string::npos) {
         *err = "manifest fetch returned no readable mozhi.toml";
         return false;
@@ -1633,40 +1564,97 @@ static string declared_platform_list(const Manifest& m) {
     return out;
 }
 
+/* Extract asset name -> size pairs from a GitHub release JSON body
+ * (minimal scanner: "assets": [ { "name": "x", ..., "size": N, ... } ]).
+ * Used for the progress-bar size hint so downloads do not need a HEAD
+ * probe — the request already paid for itself. */
+static void parse_release_assets(const string& body,
+                                 vector<std::pair<string, unsigned long long>>* out) {
+    if (!out) return;
+    size_t assets = body.find("\"assets\"");
+    if (assets == string::npos) return;
+    size_t end = body.find("]", assets);
+    if (end == string::npos) end = body.size();
+    size_t pos = assets;
+    string name;
+    while (pos < end) {
+        size_t npos = body.find("\"name\"", pos);
+        if (npos == string::npos || npos > end) break;
+        size_t q1 = body.find('"', npos + 6);
+        if (q1 == string::npos) break;
+        size_t q2 = body.find('"', q1 + 1);
+        if (q2 == string::npos) break;
+        name = body.substr(q1 + 1, q2 - q1 - 1);
+        pos = q2 + 1;
+        /* the "size" field that follows THIS name (before the next one) */
+        size_t nnext = body.find("\"name\"", pos);
+        if (nnext == string::npos || nnext > end) nnext = end;
+        size_t spos = body.find("\"size\"", pos);
+        if (spos != string::npos && spos < nnext) {
+            size_t colon = body.find(':', spos);
+            if (colon != string::npos) {
+                unsigned long long v = strtoull(body.c_str() + colon + 1, NULL, 10);
+                if (v > 0 && !name.empty())
+                    out->push_back({name, v});
+            }
+        }
+        pos = nnext;
+    }
+}
+
 /* Resolve the release tag for a binary install: explicit tag, or the
- * repo's latest GitHub release. */
+ * repo's latest GitHub release. When asset_sizes is non-NULL it receives
+ * the release's asset name -> size mapping (used to skip the HEAD probe
+ * for the progress bar — zero extra HTTP requests). */
 static bool resolve_release_tag(const string& slug, const string& ref,
-                                const string& ref_kind, string* tag, string* err) {
+                                const string& ref_kind, string* tag, string* err,
+                                vector<std::pair<string, unsigned long long>>* asset_sizes = NULL,
+                                bool refresh = false) {
     if (ref_kind == "tag" && !ref.empty()) {
+        /* explicit tag: the /releases/latest lookup is unnecessary — the
+         * download URL and checksum sidecar are fully determined. Any
+         * size hint comes from the HEAD probe (interactive only). */
         *tag = ref;
         return true;
     }
-    string api = "https://api.github.com/repos/" + slug + "/releases/latest";
-    string tmp = mozhi_home() + "/cache/release-" +
-                 std::to_string((long)getpid()) + ".json";
-    mkdirs(mozhi_home() + "/cache");
-    unlink(tmp.c_str());
-    if (!curl_to_file(api, tmp, err, "resolving latest release tag")) {
-        *err = "cannot resolve the latest release for " + slug +
-               " (" + *err + ") — pin a version: mz install github:" + slug +
-               "@v1.0.0";
+    string api = string(mz_fetch_github_api()) + "/repos/" + slug + "/releases/latest";
+    char* body = NULL;
+    int from_cache = 0;
+    MzFetchResult res;
+    int ok;
+    if (refresh) {
+        /* `mz update` wants the CURRENT latest release, not the cached
+         * one (within the TTL a new release would be invisible) */
+        ok = mz_fetch_text(api.c_str(), MZX_ARTIFACT_CAP,
+                           "application/vnd.github+json", &body, &res);
+    } else {
+        ok = mz_fetch_cached(api.c_str(), ("release/" + slug).c_str(), PKG_META_TTL,
+                             MZX_ARTIFACT_CAP, "application/vnd.github+json",
+                             &body, &from_cache, &res);
+    }
+    if (!ok) {
+        *err = "cannot resolve the latest release for " + slug + " (" +
+               (res.http_code ? "HTTP " + std::to_string(res.http_code)
+                              : string(res.net_err[0] ? res.net_err : "network error")) +
+               ") — pin a version: mz install github:" + slug + "@v1.0.0";
         return false;
     }
-    string body = read_file(tmp);
-    unlink(tmp.c_str());
-    size_t pos = body.find("\"tag_name\"");
+    string body_str = body ? body : "";
+    free(body);
+    if (asset_sizes) parse_release_assets(body_str, asset_sizes);
+    size_t pos = body_str.find("\"tag_name\"");
     if (pos == string::npos) {
         *err = "latest release lookup returned no tag_name for " + slug +
                " — pin a version: mz install github:" + slug + "@v1.0.0";
         return false;
     }
-    size_t q1 = body.find('"', pos + 10);
-    size_t q2 = q1 == string::npos ? string::npos : body.find('"', q1 + 1);
+    size_t q1 = body_str.find('"', pos + 10);
+    size_t q2 = q1 == string::npos ? string::npos : body_str.find('"', q1 + 1);
     if (q2 == string::npos || q2 == q1 + 1) {
         *err = "latest release lookup returned an invalid tag_name for " + slug;
         return false;
     }
-    *tag = body.substr(q1 + 1, q2 - q1 - 1);
+    *tag = body_str.substr(q1 + 1, q2 - q1 - 1);
     for (char c : *tag) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' ||
@@ -1679,11 +1667,22 @@ static bool resolve_release_tag(const string& slug, const string& ref,
 }
 
 /* Download the artifact + sidecar from the GitHub release and verify the
- * checksum. Returns the temp artifact path via *out. */
+ * checksum. Returns the temp artifact path via *out.
+ *
+ * 3.17.0 fast path:
+ *   - content cache: $MOZHI_HOME/cache/artifacts/<slug>@<tag>-<artifact>
+ *     keeps verified artifacts; a warm reinstall/update of the SAME
+ *     artifact downloads nothing (checksum re-verified from the cached
+ *     sidecar, then the file re-hashed — security checks are never
+ *     skipped for speed).
+ *   - cold path: artifact + sidecar download IN PARALLEL (independent
+ *     read-only transfers, see mz_fetch_pair).
+ *   - known asset sizes skip the interactive HEAD probe. */
 static bool download_release_artifact(const string& slug, const string& tag,
                                       const string& artifact,
                                       string* out_path, string* sha_hex,
-                                      string* err) {
+                                      string* err,
+                                      const vector<std::pair<string, unsigned long long>>* asset_sizes = NULL) {
     string cache = mozhi_home() + "/cache";
     mkdirs(cache);
     string art = cache + "/artifact-" + std::to_string((long)getpid()) + ".mzx";
@@ -1691,13 +1690,82 @@ static bool download_release_artifact(const string& slug, const string& tag,
     unlink(art.c_str());
     unlink(sum.c_str());
 
-    string url = "https://github.com/" + slug + "/releases/download/" + tag +
-                 "/" + artifact;
-    if (!curl_to_file(url, art, err, artifact.c_str())) {
-        *err = "release artifact '" + artifact + "' not available for tag " +
-               tag + " (" + *err + ")";
-        return false;
+    string url = string(mz_fetch_github_download()) + "/" + slug +
+                 "/releases/download/" + tag + "/" + artifact;
+
+    /* persistent artifact cache (keyed by slug@tag+artifact, content-
+     * verified below). MZ_PKG_NO_CACHE=1 = benchmark mode: every install
+     * downloads like the 3.16.x installer did. */
+    bool artifact_cache_ok = true;
+    {
+        const char* noc = getenv("MZ_PKG_NO_CACHE");
+        if (noc && noc[0] && strcmp(noc, "0") != 0) artifact_cache_ok = false;
     }
+    string safe_slug;
+    for (char c : slug) safe_slug.push_back(
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' ? c : '~');
+    string store_dir = cache + "/artifacts";
+    mkdirs(store_dir);
+    string store_art = store_dir + "/" + safe_slug + "@" + tag + "-" + artifact;
+    string store_sum = store_art + ".sha256";
+
+    string expected;
+    bool have_sidecar = false;
+    if (artifact_cache_ok && file_exists(store_art) && file_exists(store_sum)) {
+        string cached_sum = sidecar_checksum(read_file(store_sum));
+        if (cached_sum.size() == 64) {
+            string cached_hash;
+            if (file_sha256_hex(store_art, &cached_hash) && cached_hash == cached_sum) {
+                /* warm cache hit: copy, re-verify, done — no HTTP at all */
+                if (copy_file_plain(store_art, art, err)) {
+                    mz_ttyui_step("down", "artifact served from the local cache (%s)",
+                                  artifact.c_str());
+                    expected = cached_sum;
+                    have_sidecar = true;
+                }
+            } else {
+                /* stale/corrupt cache entry — refresh it */
+                unlink(store_art.c_str());
+                unlink(store_sum.c_str());
+            }
+        }
+    }
+
+    if (!have_sidecar) {
+        unsigned long long size_hint = 0;
+        if (asset_sizes) {
+            for (auto& p : *asset_sizes)
+                if (p.first == artifact) { size_hint = p.second; break; }
+        }
+        /* cold: artifact + sidecar in parallel (safe: independent URLs,
+         * distinct temp destinations); interactive mode draws one bar */
+        MzFetchResult ra, rb;
+        bool both = mz_fetch_pair(url.c_str(), art.c_str(),
+                                  (url + ".sha256").c_str(), sum.c_str(),
+                                  NULL, artifact.c_str(), size_hint,
+                                  (artifact + ".sha256").c_str(),
+                                  &ra, &rb) == 1;
+        if (!both || !file_exists(art) || !file_exists(sum)) {
+            /* fall back to the sequential path for precise diagnostics */
+            if (!file_exists(art)) {
+                if (!curl_to_file(url, art, err, artifact.c_str(), size_hint)) {
+                    *err = "release artifact '" + artifact + "' not available for tag " +
+                           tag + " (" + *err + ")";
+                    return false;
+                }
+            }
+            if (!file_exists(sum) &&
+                !curl_to_file(url + ".sha256", sum, err,
+                              (artifact + ".sha256").c_str())) {
+                *err = "checksum sidecar '" + artifact + ".sha256' not published for " +
+                       tag + " — refusing to install an unverified binary";
+                unlink(art.c_str());
+                return false;
+            }
+        }
+    }
+
     struct stat st;
     if (stat(art.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
         (unsigned long long)st.st_size > MZX_ARTIFACT_CAP ||
@@ -1706,32 +1774,41 @@ static bool download_release_artifact(const string& slug, const string& tag,
         unlink(art.c_str());
         return false;
     }
-    if (!curl_to_file(url + ".sha256", sum, err,
-                      (artifact + ".sha256").c_str())) {
-        *err = "checksum sidecar '" + artifact + ".sha256' not published for " +
-               tag + " — refusing to install an unverified binary";
-        unlink(art.c_str());
-        return false;
-    }
-    string expected = sidecar_checksum(read_file(sum));
+    string expected_final = expected;
+    if (expected_final.empty()) expected_final = sidecar_checksum(read_file(sum));
     unlink(sum.c_str());
-    if (expected.size() != 64) {
+    if (expected_final.size() != 64) {
         *err = "checksum sidecar for " + artifact + " is not a SHA-256 hex string";
         unlink(art.c_str());
         return false;
     }
+    /* checksum verification (animated resolution on a TTY via task lines) */
+    mz_ttyui_task_begin("SHA-256 verifying %s", artifact.c_str());
     string actual;
-    if (!file_sha256_hex(art, &actual)) {
-        *err = "cannot hash the downloaded artifact";
+    bool hash_ok = file_sha256_hex(art, &actual);
+    if (hash_ok && expected_final == actual) {
+        mz_ttyui_task_end(1);
+    } else {
+        mz_ttyui_task_end(0);
+        if (!hash_ok) {
+            *err = "cannot hash the downloaded artifact";
+        } else {
+            *err = "SHA-256 mismatch for " + artifact + " (expected " +
+                   expected_final + ", got " + actual +
+                   ") — the download is corrupted or was tampered with (PKG016)";
+            /* poisoned cache entries are never kept */
+            unlink(store_art.c_str());
+            unlink(store_sum.c_str());
+        }
         unlink(art.c_str());
         return false;
     }
-    if (expected != actual) {
-        *err = "SHA-256 mismatch for " + artifact + " (expected " + expected +
-               ", got " + actual + ") — the download is corrupted or was "
-               "tampered with (PKG016)";
-        unlink(art.c_str());
-        return false;
+
+    /* verified: populate the persistent cache for the next install */
+    {
+        FILE* sf = fopen(store_sum.c_str(), "w");
+        if (sf) { fprintf(sf, "%s  %s\n", expected_final.c_str(), artifact.c_str()); fclose(sf); }
+        if (!copy_file_plain(art, store_art, NULL)) unlink(store_sum.c_str());
     }
     *out_path = art;
     *sha_hex = actual;
@@ -2055,6 +2132,14 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
     mz_ttyui_step("pkg", "%s %s — MZX binary release (%s)", m.name.c_str(),
                   m.version.c_str(), platform_note.c_str());
 
+    mz_ttyui_panel_begin("Mozhi Package Manager");
+    mz_ttyui_panel_row("Registry", "%s", ctx->registry_label.c_str());
+    mz_ttyui_panel_row("Package", "%s", m.name.c_str());
+    mz_ttyui_panel_row("Version", "%s", m.version.c_str());
+    mz_ttyui_panel_row("Platform", "%s", mzx_platform_id());
+    mz_ttyui_panel_row("Source", "%s", slug.c_str());
+    mz_ttyui_panel_end();
+
     /* native-platform artifact selection: the [release.platforms] entry
      * matching this machine wins; the plain [release] artifact is the
      * fallback for single-artifact (3.15.0-style) releases. */
@@ -2084,12 +2169,16 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
         pkg_diag("PKG002", *err, NULL);
         return -1;
     }
-    if (!resolve_release_tag(slug, src.ref, src.ref_kind, &tag, err)) {
+    vector<std::pair<string, unsigned long long>> asset_sizes;
+    if (!resolve_release_tag(slug, src.ref, src.ref_kind, &tag, err, &asset_sizes,
+                             ctx->update_mode)) {
         if (m.release_install == "both") return 0;
         pkg_diag("PKG005", *err, NULL);
         return -1;
     }
-    if (!download_release_artifact(slug, tag, a, &artifact, &sha_hex, err)) {
+    mz_ttyui_panel_row("Tag", "%s", tag.c_str());
+    if (!download_release_artifact(slug, tag, a, &artifact, &sha_hex, err,
+                                   &asset_sizes)) {
         if (m.release_install == "both") {
             fprintf(stderr,
                     "warning: binary release unavailable (%s) — falling back "
@@ -2106,6 +2195,8 @@ static int install_binary_release(const PkgSource& src, InstallCtx* ctx,
                                           m.description, ctx, err);
     unlink(artifact.c_str());
     if (rc == 1 && out_installed) (*out_installed)++;
+    if (rc == 1)
+        mz_ttyui_banner(1, "Installation completed successfully.");
     return rc;
 }
 
@@ -2307,8 +2398,12 @@ static bool install_one(const string& raw_source, InstallCtx* ctx, string* err,
             MzRgEntry e;
             int rr = mz_rg_resolve_bare(raw_source.c_str(), &e);
             if (rr == MZ_RG_OK) {
+                /* the TUI panel shows WHICH registry served the package */
+                ctx->registry_label = e.registry[0] ? e.registry : "default";
                 if (strcmp(e.kind, "relative") == 0) {
-                    return install_registry_relative(&e, ctx, err, out_installed);
+                    bool ok = install_registry_relative(&e, ctx, err, out_installed);
+                    ctx->registry_label = "github";
+                    return ok;
                 }
                 /* Release-tag entry: download <name>.mz.pkg.zip from the
                  * release (verified against checksums-sha256.txt when the
@@ -2635,6 +2730,7 @@ int cmd_pkg_update(int argc, char** argv) {
     }
     /* target = (record, scope that owns it) */
     vector<std::pair<InstalledEntry, bool>> targets;
+    vector<string> lib_updates;   /* ledger libs resolved by name (3.17.0) */
     if (all) {
         for (auto& e : local) targets.push_back({e, false});
         for (auto& e : global) targets.push_back({e, true});
@@ -2653,12 +2749,37 @@ int cmd_pkg_update(int argc, char** argv) {
                 if (e.name == n) { targets.push_back({e, true}); found = true; }
             }
             if (!found) {
-                pkg_diag("PKG003", "package '" + n + "' is not installed", NULL);
-                return 1;
+                /* ledger-recorded single-file lib (registry-relative
+                 * install)? update = re-resolve + reinstall (3.17.0) */
+                if (valid_pkg_name(n) && mz_rg_name_like(n.c_str())) {
+                    MzRgEntry e;
+                    if (mz_rg_resolve_bare(n.c_str(), &e) == MZ_RG_OK) {
+                        lib_updates.push_back(n);
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    pkg_diag("PKG003", "package '" + n + "' is not installed", NULL);
+                    return 1;
+                }
             }
         }
     }
     int rc = 0;
+    for (auto& n : lib_updates) {
+        InstallCtx lctx;
+        lctx.force = true;
+        lctx.global_scope = true;
+        lctx.root = packages_root();
+        string lerr;
+        int count = 0;
+        if (!install_one(n, &lctx, &lerr, &count)) {
+            fprintf(stderr, "update %s failed: %s\n", n.c_str(), lerr.c_str());
+            rc = 1;
+        } else {
+            printf("updated %s (~/.mozhi/libs)\n", n.c_str());
+        }
+    }
     for (auto& t : targets) {
         const InstalledEntry& e = t.first;
         bool gs = t.second;

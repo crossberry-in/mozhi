@@ -43,11 +43,32 @@ void mz_ttyui_task_begin(const char* fmt, ...);
 void mz_ttyui_task_end(int ok);
 
 /* Live download progress. total == 0 means "unknown size": a spinner
- * plus the received byte count is drawn instead of a percentage. */
+ * plus the received byte count is drawn instead of a percentage.
+ * When the size is known the line also carries the live speed and the
+ * estimated remaining time (3.17.0), computed over a rolling window so
+ * the numbers stay smooth without ever blocking the download. */
 void mz_ttyui_progress_begin(const char* label);
 void mz_ttyui_progress_update(const char* label,
                               unsigned long long cur, unsigned long long total);
 void mz_ttyui_progress_end(int ok, const char* label);
+
+/* Install summary panel (3.17.0), drawn on stderr while it runs:
+ *
+ *   Mozhi Package Manager
+ *   ◆ Registry       mzpkg
+ *   ◆ Package        Linker
+ *   ◆ Version        0.4.0
+ *   ◆ Platform       linux-aarch64
+ *
+ * All three calls are no-ops when the UI is disabled — plain stdout
+ * lines printed by the commands remain the machine-readable record. */
+void mz_ttyui_panel_begin(const char* title);
+void mz_ttyui_panel_row(const char* label, const char* fmt, ...);
+void mz_ttyui_panel_end(void);
+
+/* Final success / failure block, e.g. the green
+ * "✓ Installation completed successfully." line (3.17.0). */
+void mz_ttyui_banner(int ok, const char* fmt, ...);
 
 #ifdef __cplusplus
 }
