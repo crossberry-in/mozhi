@@ -2,6 +2,105 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.18.0] — 2026-12-16 — Live Development Ecosystem
+
+### Added
+
+- **Live Development runtime** (`mz dev <file>` / `mz run <file> --watch`):
+  the program executes as a child process of the same interpreter binary,
+  output streams live (stdout/stderr forwarded the moment bytes arrive,
+  never buffered until exit), and every generation carries an ID so late
+  output from a cancelled run can never be attributed to the next one.
+  The watcher survives failures, nonzero exits and crashes; Ctrl+C/SIGTERM
+  tear down the child's whole process group (TERM, 700 ms grace, KILL,
+  reaped) and exit 130 cleanly. New modules: `mz_watch`, `mz_reload`,
+  `mz_output`, `mz_live`, `mz_diff` (all native C++17, no new dependencies).
+- **Native file watcher** (`mz_watch`): Linux inotify (every watched file
+  also registers its parent directory, so writes, editor atomic saves
+  (write-temp-then-rename) and deletes arrive event-driven) with a
+  portable millisecond-resolution scan fallback (`MZ_WATCH_FORCE_POLL=1`
+  or non-Linux platforms). Recursive directory watching, create/modify/
+  delete/rename events, rename pairing, resource caps (512 dirs / 8192
+  files) and an ignore list for build artifacts and editor scratch files.
+- **Trailing-edge debounce + coalescing** (250 ms default, `--debounce-ms`):
+  rapid successive saves collapse into one restart and the LAST saved
+  content always executes (deferred emission — changes are never dropped).
+  Editor save storms, atomic replacement and same-second writes
+  (nanosecond `st_mtim` comparison) are handled; writing identical bytes
+  back never restarts (content-hash check).
+- **File stability validation** (`--stable-ms`, default 150): size + mtime
+  + inode must be unchanged across the window before a restart — partially
+  written files never execute.
+- **Live diagnostics**: each generation's diagnostics are captured from the
+  child's structured diagnostics engine (codes, file:line:col, caret,
+  help), shown in the live DIAGNOSTICS panel, deduplicated across runs
+  ("N diagnostic(s), unchanged from previous run") and preserved until the
+  next run replaces them. Runtime errors keep the watcher alive.
+- **Interactive terminal UI** on stderr (stdout stays pipe-friendly):
+  status block with FILE / STATUS / WATCH / PID / RUN TIME / RESTARTS,
+  LIVE OUTPUT section and DIAGNOSTICS panel. Colors follow the 3.17
+  palette and every existing gate (`NO_COLOR`, `TERM=dumb`, non-TTY,
+  `MZ_NO_UI`, UTF-8/ASCII icons). `--no-ui` prints plain status lines;
+  `--verbose` adds watcher events.
+- **Git-style live diff** (`mz_diff`): line-based Myers diff with
+  prefix/suffix trimming, bounded edit-distance trace, modified block
+  detection, added/removed counts, colored rendering (green added, red
+  removed, yellow modified, gray context) and a coarse-block fallback for
+  oversized inputs. Every accepted change stores the pre-change content
+  under `$MOZHI_HOME/live/`, so `mz diff <file>` shows the change the last
+  restart applied even after the session ends. Base resolution: explicit
+  `--base` -> last live-run snapshot -> `git show HEAD:<file>` -> empty;
+  `mz diff` without a file diffs the git working tree; `--stat` prints
+  per-file summaries; git is always spawned with an argv array (no shell
+  construction).
+- **Editor integration protocol** (`mz dev --protocol`, schema
+  `mozhi.live.v1`): JSON-lines events on stdout (`live.started`,
+  `run.started`, `run.output`, `diff.update`, `run.diagnostics`,
+  `run.finished`, `watch.event`, `live.clear`, `live.stopped`) and JSON
+  commands on stdin (`clear`, `restart`, `stop`). In protocol mode the
+  child runs with `--json` and its raw streams are never mixed into the
+  event stream. Documented in `docs/LIVE_DEV.md` section 8; complements
+  the existing `language-server/` (which keeps owning editor diagnostics).
+- **`.mzx` live execution**: an MZX target (extension or `MZX0` magic)
+  runs through `MOZHI_MZX_RUNNER=<path>` (`<runner> <file> [args...]`,
+  argv array, exit-code passthrough) with full watch/restart/streaming;
+  without a runner a new structured diagnostic `MZDV001` (registered in
+  the code registry, Error Intelligence knowledge base and `mz explain`)
+  reports the missing capability honestly — nothing unverified is ever
+  executed.
+- **Tests**: `tests/live_dev_test.py` (19 tests in the `make test` gate)
+  covering initial .mz/.mzx execution, restart-on-change,
+  unchanged-content suppression, rapid-save coalescing, syntax/runtime
+  diagnostics with source positions, stdout streaming, Ctrl+C with
+  child-group teardown and orphan checks, watcher recovery across
+  deletion, dependency watching, git and standalone diffs, diff stat,
+  color gating (NO_COLOR / TERM=dumb / non-TTY), the MZX runner contract
+  and the editor protocol. The suite also passes against the ASan/UBSan
+  build (`make debug`).
+- **Benchmarks**: `tests/live_bench.py` measures startup vs `mz run`,
+  time-to-first-output, save-to-next-generation latency, watcher idle
+  CPU, peak RSS, rapid-save coalescing and diff performance (measured
+  values in `docs/LIVE_DEV.md` section 10).
+
+### Changed
+
+- `mozhi dev <file>` (with a file argument) now uses the live runtime;
+  the no-argument project form keeps the 3.17 in-process web-reload
+  behavior unchanged. `mozhi run <file> --watch` shares the same engine.
+- `make test` runs the live-development suite; the cpp-migration
+  translation-unit count guard moves 32 -> 37 (five new live-runtime
+  modules).
+- npm package version re-aligned to the interpreter version (3.16.4 ->
+  3.18.0; the 3.13 alignment policy had drifted upstream).
+
+### Documentation
+
+- New `docs/LIVE_DEV.md`: commands, execution model, watcher
+  architecture, hot-reload lifecycle, diagnostics, diff engine, terminal
+  UI, editor protocol (JSON-lines schema), `.mzx` runner contract,
+  measured benchmarks, configuration, platform notes, limitations and
+  troubleshooting.
+
 ## [3.17.0] — MZX package manager: native fast path + terminal UI
 
 ### Package manager (interpreter CLI / MZX binary)

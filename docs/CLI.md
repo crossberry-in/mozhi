@@ -5,6 +5,25 @@
 > [Stdin/heredoc reference](native311/stdin.md); [implementation scope](NATIVE_311_SCRIPTING_REPORT.md).
 > This does not add shell permissions or host-library APIs.
 
+## Live Development (interpreter 3.18.0+)
+
+The full-language interpreter (3.18.0+) runs a live development session
+on any `.mz` or `.mzx` file: watch, automatic restart, streaming output,
+per-run diagnostics and a git-style diff of every change. Complete
+reference: [LIVE_DEV.md](LIVE_DEV.md).
+
+```sh
+mz dev app.mz                  # watch + auto-restart + live output
+mz dev app.mz --no-ui          # plain streaming (CI/pipe friendly)
+mz dev app.mz --protocol       # JSON-lines events for editors
+mz dev app.mzx                 # MZX target via MOZHI_MZX_RUNNER
+mz run app.mz --watch          # same engine from run
+mz diff app.mz                 # what the last restart changed
+mz diff                        # git working-tree diff of .mz files
+```
+
+`mz dev` with no file argument keeps the project mode described below.
+
 ## Mozhi 3.11.0 experimental native CLI
 
 Check `mz --version` before choosing commands. The native scalar CLI does not

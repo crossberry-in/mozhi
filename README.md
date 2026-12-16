@@ -22,6 +22,15 @@ language, web APIs or package commands available in the older npm distribution.
 | **3.11.0 experimental native** | Earlier NXC runtime publication | Inherited scalar/JIT workflow; cannot read the new MZX package 2.0 envelope |
 | **npm 3.10.0** | Earlier published full-language CLI | Interpreter, web platform, package/app commands and a separate C-based native-build subset |
 
+## Live development
+
+The interpreter ships a live development ecosystem: `mz dev app.mz` watches
+the file (and its local imports), restarts on save with a stable-file
+check, streams the program's output live, shows per-run diagnostics at the
+exact source position, prints the git-style diff each restart applied, and
+exposes a JSON-lines protocol for editors. See
+[docs/LIVE_DEV.md](docs/LIVE_DEV.md).
+
 ## Official website
 
 The Next.js website lives independently in [`site/`](site/README.md). Netlify is
