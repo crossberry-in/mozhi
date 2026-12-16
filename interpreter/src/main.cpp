@@ -40,6 +40,7 @@
 #include "py_frontend.h"
 #include "mz_version.h"
 #include "mz_modules.h"
+#include "mz_live.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -71,6 +72,8 @@ static struct {
     int flag_no_ai;
     int flag_ai;
 } g_diag_opts = { 0, -1, 0, 0, 0 };
+
+static const char* g_argv0 = NULL; /* for self re-exec in live mode */
 
 /* Error Intelligence Engine state:
  *   g_fuel          execution fuel limit (RT002); -2 = unset (resolved
@@ -2040,6 +2043,116 @@ static int cmd_fix(int argc, char** argv) {
     return 0;
 }
 
+/* ================= live development commands =================
+ *
+ * `mz dev <file>` and `mz run <file> --watch` run the program as a
+ * child process, watch it and its imports, stream output live and
+ * restart on change (see mz_live.h / docs/LIVE_DEV.md). The no-argument
+ * `mz dev` project mode below keeps the legacy in-process web-reload
+ * behavior for backwards compatibility.
+ */
+
+/* Parse live-mode flags. Returns 0 on success, -1 on an unknown flag
+ * (diagnostic printed). *file receives the target path or NULL.
+ * Remaining arguments become script args for the child process. */
+static int parse_live_args(int argc, char** argv, MzLiveOptions* opt,
+                           const char** file, char*** script_args,
+                           int* n_script) {
+    int i = 0;
+    *file = NULL;
+    *script_args = NULL;
+    *n_script = 0;
+    int no_more_flags = 0;
+    for (; i < argc; i++) {
+        const char* a = argv[i];
+        if (!no_more_flags && strcmp(a, "--") == 0) { no_more_flags = 1; continue; }
+        if (!no_more_flags && a[0] == '-') {
+            if (strcmp(a, "--watch") == 0) opt->watch = 1;
+            else if (strcmp(a, "--no-watch") == 0) opt->watch = 0;
+            else if (strcmp(a, "--verbose") == 0 || strcmp(a, "-v") == 0)
+                opt->verbose = 1;
+            else if (strcmp(a, "--no-ui") == 0) opt->no_ui = 1;
+            else if (strcmp(a, "--protocol") == 0) opt->protocol = 1;
+            else if (strcmp(a, "--diff-live") == 0) opt->diff_live = 1;
+            else if (strcmp(a, "--debounce-ms") == 0 && i + 1 < argc)
+                opt->debounce_ms = atoi(argv[++i]);
+            else if (strcmp(a, "--stable-ms") == 0 && i + 1 < argc)
+                opt->stable_ms = atoi(argv[++i]);
+            else if (strcmp(a, "--diff-base") == 0 && i + 1 < argc)
+                opt->diff_base = argv[++i];
+            else {
+                MZDiagnostics d;
+                diag_setup(&d, NULL, "<cli>");
+                mz_diag_emit_code(&d, "CLI003", 0, 0, 0, 0,
+                                  "unknown live-development option '%s'", a);
+                mz_diag_set_help(&d,
+                                 "live options: --watch --verbose --no-ui "
+                                 "--protocol --debounce-ms N --stable-ms N "
+                                 "--diff-base FILE --diff-live");
+                mz_diag_finalize(&d);
+                mz_diag_render(&d, stderr);
+                return -1;
+            }
+            continue;
+        }
+        if (!*file) *file = a;
+        else {
+            /* script argument for the child */
+            char** grown =
+                (char**)realloc(*script_args, (size_t)(*n_script + 1) * sizeof(char*));
+            if (!grown) return -1;
+            *script_args = grown;
+            (*script_args)[(*n_script)++] = argv[i];
+        }
+    }
+    return 0;
+}
+
+/* `mz dev <file> [flags] [-- script args]` — new live runtime.
+ * `mz run <file> --watch [...]` uses the same engine. */
+static int cmd_live(int argc, char** argv, int default_watch) {
+    MzLiveOptions opt;
+    mz_live_options_init(&opt);
+    opt.watch = default_watch;
+    const char* file = NULL;
+    char** script_args = NULL;
+    int n_script = 0;
+    if (parse_live_args(argc, argv, &opt, &file, &script_args, &n_script) != 0)
+        return 1;
+    if (!file) {
+        MZDiagnostics d;
+        diag_setup(&d, NULL, "<cli>");
+        mz_diag_emit_code(&d, "CLI003", 0, 0, 0, 0,
+                          "live development needs a .mz or .mzx file argument");
+        mz_diag_set_help(&d, "usage: mozhi dev app.mz [--watch]");
+        mz_diag_finalize(&d);
+        mz_diag_render(&d, stderr);
+        free(script_args);
+        return 1;
+    }
+    opt.color = g_diag_opts.color_mode;
+    int rc = mz_live_run_file(file, &opt, g_argv0, n_script, script_args);
+    free(script_args);
+    return rc;
+}
+
+/* True when any live flag appears in the argument list. */
+static int has_live_flag(int argc, char** argv) {
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--watch") == 0 || strcmp(argv[i], "--no-ui") == 0 ||
+            strcmp(argv[i], "--protocol") == 0 ||
+            strcmp(argv[i], "--debounce-ms") == 0 ||
+            strcmp(argv[i], "--stable-ms") == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* `mz diff [file] [flags]` */
+static int cmd_diff(int argc, char** argv) {
+    return mz_live_diff_cmd(argc, argv, g_diag_opts.color_mode);
+}
+
 static void print_usage(void) {
     printf("Mozhi v" MOZHI_VERSION " — a full-stack language with native web, JSON, fs, math and SQLite\n\n");
     printf("usage:\n");
@@ -2049,6 +2162,13 @@ static void print_usage(void) {
     printf("  mozhi new <name> [--template web|minimal]\n");
     printf("                              scaffold a new project\n");
     printf("  mozhi dev                   run the project (mozhi.toml) with auto-reload\n");
+    printf("  mozhi dev <file.mz|.mzx>    live development: watch + auto-restart +\n");
+    printf("                              live output and diagnostics (flags: --watch\n");
+    printf("                              --verbose --no-ui --protocol --debounce-ms N)\n");
+    printf("  mozhi run <file> --watch    live runtime from the run command\n");
+    printf("  mozhi diff [file] [--live] [--git] [--stat] [--base FILE]\n");
+    printf("                              git-style source diff vs the last live run\n");
+    printf("                              or git HEAD\n");
     printf("  mozhi serve [--host H] [--port P]\n");
     printf("                              run the project without auto-reload\n");
     printf("  mozhi test [dir]            run *.test.mz files (default tests/)\n");
@@ -2093,6 +2213,7 @@ static void print_usage(void) {
 }
 
 int main(int argc, char* argv[]) {
+    g_argv0 = argc > 0 ? argv[0] : "mozhi";
     /* Best-effort: raise the stack limit so deep (legitimate) recursion
      * has headroom. The call-depth guard in the interpreter still bounds
      * runaway recursion with a proper diagnostic instead of a crash. */
@@ -2147,6 +2268,8 @@ int main(int argc, char* argv[]) {
             mz_diag_render(&d, stderr);
             return 1;
         }
+        /* --watch and friends switch to the live runtime */
+        if (has_live_flag(argc - 3, argv + 3)) return cmd_live(argc - 2, argv + 2, 1);
         object_set_script_args(argc - 3, argv + 3);
         return run_file(argv[2], 0);
     }
@@ -2169,7 +2292,18 @@ int main(int argc, char* argv[]) {
         return cmd_build(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "dev") == 0) {
+        /* a file argument selects the live runtime; the bare project
+           command keeps the legacy in-process web reload */
+        int file_arg = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--") == 0) { file_arg = 1; break; }
+            if (argv[i][0] != '-') { file_arg = 1; break; }
+        }
+        if (file_arg) return cmd_live(argc - 2, argv + 2, 1);
         return cmd_dev_serve(0, argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "diff") == 0) {
+        return cmd_diff(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "serve") == 0) {
         return cmd_dev_serve(1, argc - 2, argv + 2);

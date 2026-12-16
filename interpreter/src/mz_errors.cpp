@@ -169,6 +169,16 @@ static const MzErrorInfo MZ_ERRORS_REGISTRY[] = {
       "--force to keep the packages but forget the registry",
       "mz i rg remove <name> --force",
       "registry" },
+    { "MZDV001", "MZX runner unavailable",
+      "a live-development session targeted an .mzx program but this "
+      "interpreter build has no MZX program runner available, so the "
+      "binary cannot be executed safely",
+      "install the experimental native toolchain and point "
+      "MOZHI_MZX_RUNNER at it, or run the live session on the .mz "
+      "source instead ('mz dev app.mz'); MZX library modules (.MZXL) "
+      "are unaffected",
+      "mz dev app.mz",
+      "cli" },
 };
 
 #define MZ_ERRORS_N ((int)(sizeof(MZ_ERRORS_REGISTRY) / sizeof(MZ_ERRORS_REGISTRY[0])))

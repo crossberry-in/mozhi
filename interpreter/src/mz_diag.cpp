@@ -79,6 +79,8 @@ static const MZCodeInfo MZ_CODE_REGISTRY[] = {
     { "CLI002",     MZ_SEV_ERROR,   MZ_CAT_CLI,     "unknown command"                        },
     { "CLI003",     MZ_SEV_ERROR,   MZ_CAT_CLI,     "missing required argument"              },
     { "CLI004",     MZ_SEV_INFO,    MZ_CAT_CLI,     "diagnostic output truncated"            },
+    /* --- live development ---------------------------------------------- */
+    { "MZDV001",    MZ_SEV_ERROR,   MZ_CAT_CLI,     "MZX runner unavailable"                 },
     /* --- package manager ----------------------------------------------- */
     { "PKG001",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "installation failed"                    },
     { "PKG002",     MZ_SEV_ERROR,   MZ_CAT_PKG,     "invalid manifest"                       },
