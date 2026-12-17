@@ -91,10 +91,19 @@ static long long now_ms(void) {
 static int stat_file(const char* path, long* mtime, long* size, long* ino) {
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
-    /* millisecond precision: same-second edits must still be seen
-       (st_mtim is nanosecond on Linux/macOS; fall back to seconds) */
+    /* millisecond precision: same-second edits must still be seen.
+       Linux (glibc and musl) exposes nanosecond mtime as st_mtim;
+       macOS names the same field st_mtimespec; anything else falls
+       back to whole seconds. */
+#if defined(__APPLE__)
+    long long ms = (long long)st.st_mtimespec.tv_sec * 1000 +
+                   st.st_mtimespec.tv_nsec / 1000000;
+#elif defined(__linux__) || defined(st_mtim)
     long long ms = (long long)st.st_mtim.tv_sec * 1000 +
                    st.st_mtim.tv_nsec / 1000000;
+#else
+    long long ms = (long long)st.st_mtime * 1000;
+#endif
     if (mtime) *mtime = (long)ms;
     if (size)  *size  = (long)st.st_size;
     if (ino)   *ino   = (long)st.st_ino;
