@@ -1,6 +1,13 @@
 pub mod package;
 mod sha256;
 
+/// MZ-Safe feature gate: the MZX 1.0 bytecode and the package 2.0 scalar
+/// profile have no representation for memory-bearing MIR. Fail closed.
+fn mzs010_gate() -> String {
+    mozhi_mir::safety::Mzs::UnsupportedForBackend
+        .plain("memory-bearing MIR is not supported by the MZX scalar profile")
+}
+
 /// Decode either legacy MIR 1.0 or the explicit package 2.0 envelope.
 /// Old artifacts retain their exact encoder and verifier behavior.
 pub fn decode_program(bytes: &[u8]) -> Result<mozhi_mir::Module, String> {
@@ -60,6 +67,7 @@ pub fn encode(m: &Module) -> Result<Vec<u8>, String> {
                 Type::Number => 0,
                 Type::Bool => 1,
                 Type::String => 2,
+                Type::Owned(_) => return Err(mzs010_gate()),
             });
         }
         u32w(&mut b, f.blocks.len() as u32);
@@ -126,6 +134,9 @@ pub fn encode(m: &Module) -> Result<Vec<u8>, String> {
                     Inst::Print(s) => {
                         b.push(7);
                         u32w(&mut b, *s)
+                    }
+                    Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
+                        return Err(mzs010_gate())
                     }
                 }
             }
@@ -402,6 +413,20 @@ mod tests {
         let a = encode(&m()).unwrap();
         assert_eq!(decode(&a).unwrap(), m());
         assert_eq!(a, encode(&m()).unwrap());
+    }
+    #[test]
+    fn rejects_memory_bearing_modules() {
+        let mut m = m();
+        m.functions[0]
+            .slots
+            .push(mozhi_mir::Type::Owned(mozhi_mir::Scalar::Number));
+        m.functions[0].blocks[0].instructions = vec![
+            Inst::AllocOwned(1, mozhi_mir::Scalar::Number),
+            Inst::Drop(1),
+            Inst::Const(0, Constant::Int(1)),
+        ];
+        let e = encode(&m).unwrap_err();
+        assert!(e.contains("MZS010"), "{e}");
     }
     #[test]
     fn rejects_every_truncation() {

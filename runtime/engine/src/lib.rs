@@ -114,6 +114,11 @@ impl Engine {
     }
     pub fn with_code_limit(module: Module, code_limit: usize) -> Result<Arc<Self>, String> {
         module.verify()?;
+        if module.is_memory_bearing() {
+            return Err(mozhi_mir::safety::Mzs::UnsupportedForBackend.plain(
+                "memory-bearing MIR is not executable by this engine yet; the owned runtime arrives in a later phase",
+            ));
+        }
         if code_limit > 256 << 20 {
             return Err("JIT003: code quota exceeds hard limit".into());
         }
@@ -502,6 +507,20 @@ mod tests {
                 }],
             }],
         }
+    }
+    #[test]
+    fn engine_rejects_memory_bearing_modules() {
+        let mut m = module();
+        m.functions[0].slots.push(Type::Owned(Scalar::Number));
+        m.functions[0].blocks[0].instructions = vec![
+            Inst::AllocOwned(1, Scalar::Number),
+            Inst::Drop(1),
+            Inst::Const(0, Constant::Int(1)),
+        ];
+        let e = Engine::new(m)
+            .err()
+            .expect("engine must reject memory-bearing modules");
+        assert!(e.contains("MZS010"), "{e}");
     }
     #[test]
     fn numeric_contract() {

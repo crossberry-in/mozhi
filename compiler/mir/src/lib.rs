@@ -1,6 +1,8 @@
 //! Typed, bounded, non-SSA MIR. No host addresses or executable source payloads.
 use std::collections::VecDeque;
 pub mod interchange;
+pub mod safety;
+use safety::Mzs;
 pub const MAX_FUNCTIONS: usize = 256;
 pub const MAX_SLOTS: usize = 256;
 pub const MAX_PARAMS: usize = 32;
@@ -15,6 +17,22 @@ pub enum Type {
     Number,
     Bool,
     String,
+    /// Owned value of a scalar inner type (MZ-Safe Phase 1, `docs/MZ_SAFE.md`).
+    /// Non-Copy: it transfers with `Move`, never with `Copy`.
+    Owned(Scalar),
+}
+/// Scalar inner type of an `Owned` slot. A separate enum keeps `Type: Copy`
+/// and makes nested `Owned(Owned(..))` unrepresentable by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    Number,
+    Bool,
+    String,
+}
+impl Type {
+    pub fn is_owned(&self) -> bool {
+        matches!(self, Self::Owned(_))
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bin {
@@ -60,6 +78,16 @@ pub enum Inst {
         args: Vec<Slot>,
     },
     Print(Slot),
+    /// MZ-Safe Phase 1: transfer ownership from `src` to `dst`; `src` becomes
+    /// Moved. Rejected if `src` is not definitely Init on every path.
+    Move(Slot, Slot),
+    /// MZ-Safe Phase 1: drop an owned value in place (deterministic cleanup).
+    /// Rejected on moved, dropped, or never-initialized slots.
+    Drop(Slot),
+    /// MZ-Safe Phase 1: logical owned-value source for an `Owned` slot. The
+    /// checked allocator arrives in Phase 3; engine/MZX/native backends reject
+    /// this opcode with MZS010 until then (feature gate, never a silent accept).
+    AllocOwned(Slot, Scalar),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
@@ -89,6 +117,12 @@ fn err<T>(s: &str) -> Result<T, String> {
     Err(format!("MIR001: {s}"))
 }
 impl Inst {
+    pub fn is_memory_inst(&self) -> bool {
+        matches!(
+            self,
+            Self::Move(..) | Self::Drop(_) | Self::AllocOwned(..)
+        )
+    }
     pub fn reads(&self) -> Vec<Slot> {
         match self {
             Self::Const(..) => vec![],
@@ -99,17 +133,25 @@ impl Inst {
             | Self::Print(s) => vec![*s],
             Self::Binary(_, _, a, b) => vec![*a, *b],
             Self::Call { args, .. } => args.clone(),
+            // Move reads its source (must-init catches moves from never-
+            // initialized slots). Drop consumes rather than reads, so the
+            // ownership pass owns its diagnostics (MZS002/MZS005).
+            Self::Move(_, s) => vec![*s],
+            Self::Drop(_) => vec![],
+            Self::AllocOwned(..) => vec![],
         }
     }
     pub fn dst(&self) -> Option<Slot> {
         match self {
-            Self::Print(_) => None,
+            Self::Print(_) | Self::Drop(_) => None,
             Self::Const(d, _)
             | Self::Copy(d, _)
             | Self::Binary(d, ..)
             | Self::Truthy(d, _)
             | Self::Not(d, _)
             | Self::Neg(d, _)
+            | Self::Move(d, _)
+            | Self::AllocOwned(d, _)
             | Self::Call { dst: d, .. } => Some(*d),
         }
     }
@@ -131,6 +173,17 @@ impl Term {
     }
 }
 impl Module {
+    /// True when any function declares an `Owned` slot or uses a memory
+    /// opcode. Feature gates (engine, MZX, native backends) reject such
+    /// modules with MZS010 instead of silently mishandling them.
+    pub fn is_memory_bearing(&self) -> bool {
+        self.functions.iter().any(|f| {
+            f.slots.iter().any(Type::is_owned)
+                || f.blocks
+                    .iter()
+                    .any(|b| b.instructions.iter().any(Inst::is_memory_inst))
+        })
+    }
     pub fn verify(&self) -> Result<(), String> {
         if self.functions.is_empty()
             || self.functions.len() > MAX_FUNCTIONS
@@ -190,17 +243,25 @@ impl Module {
                     .copied()
                     .ok_or_else(|| "MIR001: slot out of bounds".to_string())
             };
-            for b in &f.blocks {
+            for (bi, b) in f.blocks.iter().enumerate() {
                 insts += b.instructions.len();
                 if insts > MAX_INSTS {
                     return err("instruction budget exceeded");
                 }
-                for i in &b.instructions {
+                for (ii, i) in b.instructions.iter().enumerate() {
                     if let Some(d) = i.dst() {
                         ty(d)?;
                     }
                     for r in i.reads() {
                         ty(r)?;
+                    }
+                    if let Inst::Move(d, s) = i {
+                        if d == s {
+                            return Err(format!(
+                                "MIR001: move requires distinct destination and source slots (function '{}', block {bi}, instruction {ii})",
+                                f.name
+                            ));
+                        }
                     }
                     let valid = match i {
                         Inst::Const(d, c) => {
@@ -211,7 +272,20 @@ impl Module {
                             }
                             ty(*d)? == c.ty()
                         }
-                        Inst::Copy(d, s) => ty(*d)? == ty(*s)?,
+                        Inst::Copy(d, s) => {
+                            if ty(*d)? == ty(*s)? && ty(*s)?.is_owned() {
+                                return Err(Mzs::InvalidDomainConversion.at(
+                                    "copy of non-Copy (Owned) value; ownership transfers with Move",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                            ty(*d)? == ty(*s)?
+                        }
+                        Inst::Move(d, s) => ty(*d)? == ty(*s)? && ty(*s)?.is_owned(),
+                        Inst::Drop(s) => ty(*s)?.is_owned(),
+                        Inst::AllocOwned(d, inner) => ty(*d)? == Type::Owned(*inner),
                         Inst::Binary(d, op, a, b) => {
                             let comparison = matches!(
                                 op,
@@ -338,6 +412,10 @@ impl Module {
                     return err("uninitialized terminator value");
                 }
             }
+            // MZ-Safe Phase 1: ownership verification over Owned slots
+            // (whole-local move paths, explicit Drop). Scalar-only functions
+            // return Ok on a fast path, keeping pre-MZ-Safe behavior identical.
+            crate::safety::ownership::check_function(f)?;
         }
         Ok(())
     }
