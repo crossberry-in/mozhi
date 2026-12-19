@@ -3,6 +3,13 @@
 //! ABI and proof obligations: docs/NATIVE_311_DESIGN.md. Arithmetic helpers are
 //! distinct native intrinsics; no instruction-fetch/bytecode-dispatch runtime.
 use mozhi_mir::*;
+
+/// MZ-Safe feature gate: the native backend has no lowering for memory
+/// operations yet (Phase 6). Reject instead of miscompiling.
+fn mzs010_gate() -> String {
+    mozhi_mir::safety::Mzs::UnsupportedForBackend
+        .plain("memory-bearing MIR is not supported by the native backend yet")
+}
 #[derive(Clone)]
 pub struct Imports {
     pub binary: [usize; 11],
@@ -254,6 +261,9 @@ mod x64 {
                         e.bytes(&[0x4d, 0x8d, 0x85]);
                         e.imm32(*dst as usize * 16);
                         e.call(i.call);
+                    }
+                    Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
+                        return Err(mzs010_gate());
                     }
                 }
             }
@@ -518,6 +528,9 @@ mod arm64 {
                         e.arg(4, *dst as usize * 16);
                         e.call(i.call);
                     }
+                    Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
+                        return Err(mzs010_gate());
+                    }
                 }
             }
             match block.term {
@@ -588,6 +601,26 @@ mod tests {
         let a = emit(&f, &imports(), Target::LinuxArm64).unwrap();
         assert_eq!(&a[..4], &0xd503245fu32.to_le_bytes());
         assert_eq!(&a[a.len() - 4..], &0xd65f03c0u32.to_le_bytes());
+    }
+    #[test]
+    fn emit_rejects_memory_instructions_on_both_targets() {
+        let f = Function {
+            name: "f".into(),
+            params: 0,
+            slots: vec![Type::Owned(Scalar::Number), Type::Number],
+            blocks: vec![Block {
+                instructions: vec![
+                    Inst::AllocOwned(0, Scalar::Number),
+                    Inst::Drop(0),
+                    Inst::Const(1, Constant::Int(1)),
+                ],
+                term: Term::Return(1),
+            }],
+        };
+        let e = emit(&f, &imports(), Target::LinuxX64).unwrap_err();
+        assert!(e.contains("MZS010"), "{e}");
+        let e = emit(&f, &imports(), Target::LinuxArm64).unwrap_err();
+        assert!(e.contains("MZS010"), "{e}");
     }
 }
 

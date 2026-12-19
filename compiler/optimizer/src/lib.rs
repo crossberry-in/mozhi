@@ -175,4 +175,41 @@ mod tests {
         assert!(local_constants_and_cfg(&mut a).is_err());
         assert_eq!(a, before);
     }
+    #[test]
+    fn memory_modules_pass_through_without_folding() {
+        // MZ-Safe Phase 1: the optimizer must not touch memory operations and
+        // must leave them verifiable. Move is never folded like Copy (an Owned
+        // slot can never hold a constant), so a straight pass-through is both
+        // sound and sufficient until Phase 6 lowering exists.
+        let mut m = Module {
+            entry: 0,
+            strings: vec![],
+            functions: vec![Function {
+                name: "entry".into(),
+                params: 0,
+                slots: vec![
+                    Type::Owned(Scalar::Number),
+                    Type::Owned(Scalar::Number),
+                    Type::Number,
+                ],
+                blocks: vec![Block {
+                    instructions: vec![
+                        Inst::AllocOwned(0, Scalar::Number),
+                        Inst::Move(1, 0),
+                        Inst::Drop(1),
+                        Inst::Const(2, Constant::Int(1)),
+                    ],
+                    term: Term::Return(2),
+                }],
+            }],
+        };
+        local_constants_and_cfg(&mut m).unwrap();
+        assert!(m.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .any(|i| matches!(i, Inst::Move(..))));
+        assert_eq!(m.functions[0].blocks[0].instructions.len(), 4);
+        assert!(m.verify().is_ok());
+        assert!(m.is_memory_bearing());
+    }
 }

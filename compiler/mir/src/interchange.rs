@@ -51,28 +51,52 @@
 //! ordering is relied upon by either side. Decoding always re-runs
 //! `Module::verify()`; error codes use the unified `MIR002` family.
 
-use crate::{Block, Constant, Function, Inst, Module, Term, Type, Bin};
+use crate::{Block, Bin, Constant, Function, Inst, Module, Scalar, Term, Type};
 use std::fmt::Write as _;
 
 pub const FORMAT_NAME: &str = "mozhi-mir-interchange";
+/// Version 1: scalar-only grammar, frozen. Scalar modules write v1
+/// byte-identically so old readers keep accepting old documents.
 pub const FORMAT_VERSION: u32 = 1;
+/// Version 2: adds `Owned:<scalar>` slot types and the `move`, `drop`,
+/// `alloc_owned` opcodes. Memory-bearing modules always write version 2.
+pub const FORMAT_VERSION_MEMORY: u32 = 2;
 
 /// |value| below which an i64 is exactly representable as an f64.
 const INT_SAFE_LIMIT: i64 = 1i64 << 53;
 
-fn ty_name(t: Type) -> &'static str {
-    match t {
-        Type::Number => "Number",
-        Type::Bool => "Bool",
-        Type::String => "String",
+fn scalar_name(s: Scalar) -> &'static str {
+    match s {
+        Scalar::Number => "Number",
+        Scalar::Bool => "Bool",
+        Scalar::String => "String",
     }
 }
 
-fn ty_of_name(s: &str) -> Option<Type> {
+fn ty_name(t: Type) -> String {
+    match t {
+        Type::Number => "Number".into(),
+        Type::Bool => "Bool".into(),
+        Type::String => "String".into(),
+        Type::Owned(inner) => format!("Owned:{}", scalar_name(inner)),
+    }
+}
+
+/// Interchange type names. The v1 grammar is frozen: only the three scalar
+/// names. Version 2 adds the `Owned:<scalar>` family; anything else
+/// (including nested `Owned:Owned:..`) is rejected as unknown.
+fn ty_of_name(s: &str, version: u32) -> Option<Type> {
     match s {
         "Number" => Some(Type::Number),
         "Bool" => Some(Type::Bool),
         "String" => Some(Type::String),
+        "Owned:Number" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Owned(Scalar::Number))
+        }
+        "Owned:Bool" if version >= FORMAT_VERSION_MEMORY => Some(Type::Owned(Scalar::Bool)),
+        "Owned:String" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Owned(Scalar::String))
+        }
         _ => None,
     }
 }
@@ -129,11 +153,16 @@ fn escape_json(s: &str, out: &mut String) {
 /// Serialize a verified-or-unverified module. The writer never mutates or
 /// validates; call `Module::verify()` beforehand when required (the CLI does).
 pub fn to_interchange(m: &Module) -> String {
+    let version = if m.is_memory_bearing() {
+        FORMAT_VERSION_MEMORY
+    } else {
+        FORMAT_VERSION
+    };
     let mut s = String::with_capacity(4096);
     s.push_str("{\"format\":\"");
     s.push_str(FORMAT_NAME);
     s.push_str("\",\"version\":");
-    let _ = write!(s, "{}", FORMAT_VERSION);
+    let _ = write!(s, "{version}");
     let _ = write!(s, ",\"entry\":{}", m.entry);
     s.push_str(",\"strings\":[");
     for (i, st) in m.strings.iter().enumerate() {
@@ -158,7 +187,7 @@ pub fn to_interchange(m: &Module) -> String {
                 s.push(',');
             }
             s.push('"');
-            s.push_str(ty_name(*t));
+            s.push_str(&ty_name(*t));
             s.push('"');
         }
         s.push_str("],\"blocks\":[");
@@ -245,6 +274,20 @@ fn write_inst(i: &Inst, m: &Module, s: &mut String) {
         }
         Inst::Print(src) => {
             let _ = write!(s, "{{\"op\":\"print\",\"src\":{}}}", src);
+        }
+        Inst::Move(d, src) => {
+            let _ = write!(s, "{{\"op\":\"move\",\"dst\":{},\"src\":{}}}", d, src);
+        }
+        Inst::Drop(slot) => {
+            let _ = write!(s, "{{\"op\":\"drop\",\"slot\":{}}}", slot);
+        }
+        Inst::AllocOwned(d, inner) => {
+            let _ = write!(
+                s,
+                "{{\"op\":\"alloc_owned\",\"dst\":{},\"type\":\"{}\"}}",
+                d,
+                scalar_name(*inner)
+            );
         }
     }
     let _ = m; // strings are referenced by index; no cross-check needed here
@@ -424,10 +467,10 @@ pub fn from_interchange(text: &str) -> Result<Module, String> {
     j.eat(b',')?;
     j.field("version")?;
     let version = j.u32()?;
-    if version != FORMAT_VERSION {
+    if version != FORMAT_VERSION && version != FORMAT_VERSION_MEMORY {
         return Json::err(&format!(
-            "unsupported interchange version {} (this decoder speaks {})",
-            version, FORMAT_VERSION
+            "unsupported interchange version {} (this decoder speaks {} and {})",
+            version, FORMAT_VERSION, FORMAT_VERSION_MEMORY
         ));
     }
     j.eat(b',')?;
@@ -438,7 +481,7 @@ pub fn from_interchange(text: &str) -> Result<Module, String> {
     let strings = parse_strings(&mut j)?;
     j.eat(b',')?;
     j.field("functions")?;
-    let functions = parse_functions(&mut j)?;
+    let functions = parse_functions(&mut j, version)?;
     j.eat(b'}')?;
     j.ws();
     if j.p != text.len() {
@@ -474,7 +517,7 @@ fn parse_strings(j: &mut Json) -> Result<Vec<String>, String> {
     }
 }
 
-fn parse_functions(j: &mut Json) -> Result<Vec<Function>, String> {
+fn parse_functions(j: &mut Json, version: u32) -> Result<Vec<Function>, String> {
     j.eat(b'[')?;
     let mut out = Vec::new();
     if j.peek() == Some(b']') {
@@ -490,10 +533,10 @@ fn parse_functions(j: &mut Json) -> Result<Vec<Function>, String> {
         let params = j.u32()?;
         j.eat(b',')?;
         j.field("slots")?;
-        let slots = parse_slots(j)?;
+        let slots = parse_slots(j, version)?;
         j.eat(b',')?;
         j.field("blocks")?;
-        let blocks = parse_blocks(j)?;
+        let blocks = parse_blocks(j, version)?;
         j.eat(b'}')?;
         out.push(Function {
             name,
@@ -512,7 +555,7 @@ fn parse_functions(j: &mut Json) -> Result<Vec<Function>, String> {
     }
 }
 
-fn parse_slots(j: &mut Json) -> Result<Vec<Type>, String> {
+fn parse_slots(j: &mut Json, version: u32) -> Result<Vec<Type>, String> {
     j.eat(b'[')?;
     let mut out = Vec::new();
     if j.peek() == Some(b']') {
@@ -521,7 +564,7 @@ fn parse_slots(j: &mut Json) -> Result<Vec<Type>, String> {
     }
     loop {
         let t = j.string()?;
-        let ty = ty_of_name(&t)
+        let ty = ty_of_name(&t, version)
             .ok_or_else(|| format!("MIR002: interchange: unknown type '{t}'"))?;
         out.push(ty);
         match j.peek() {
@@ -535,7 +578,7 @@ fn parse_slots(j: &mut Json) -> Result<Vec<Type>, String> {
     }
 }
 
-fn parse_blocks(j: &mut Json) -> Result<Vec<Block>, String> {
+fn parse_blocks(j: &mut Json, version: u32) -> Result<Vec<Block>, String> {
     j.eat(b'[')?;
     let mut out = Vec::new();
     if j.peek() == Some(b']') {
@@ -545,7 +588,7 @@ fn parse_blocks(j: &mut Json) -> Result<Vec<Block>, String> {
     loop {
         j.eat(b'{')?;
         j.field("instructions")?;
-        let instructions = parse_insts(j)?;
+        let instructions = parse_insts(j, version)?;
         j.eat(b',')?;
         j.field("term")?;
         let term = parse_term(j)?;
@@ -565,7 +608,7 @@ fn parse_blocks(j: &mut Json) -> Result<Vec<Block>, String> {
     }
 }
 
-fn parse_insts(j: &mut Json) -> Result<Vec<Inst>, String> {
+fn parse_insts(j: &mut Json, version: u32) -> Result<Vec<Inst>, String> {
     j.eat(b'[')?;
     let mut out = Vec::new();
     if j.peek() == Some(b']') {
@@ -573,7 +616,7 @@ fn parse_insts(j: &mut Json) -> Result<Vec<Inst>, String> {
         return Ok(out);
     }
     loop {
-        out.push(parse_inst(j)?);
+        out.push(parse_inst(j, version)?);
         match j.peek() {
             Some(b',') => j.p += 1,
             Some(b']') => {
@@ -594,7 +637,7 @@ fn parse_u32_field(j: &mut Json, name: &str) -> Result<u32, String> {
     j.u32()
 }
 
-fn parse_inst(j: &mut Json) -> Result<Inst, String> {
+fn parse_inst(j: &mut Json, version: u32) -> Result<Inst, String> {
     j.eat(b'{')?;
     j.field("op")?;
     let op = j.string()?;
@@ -654,6 +697,34 @@ fn parse_inst(j: &mut Json) -> Result<Inst, String> {
                 }
             }
             Inst::Call { dst, function, args }
+        }
+        // MZ-Safe memory opcodes: v2 grammar only. A v1 document containing
+        // them falls through to the unknown-op rejection below.
+        "move" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let dst = parse_u32_field(j, "dst")?;
+            j.eat(b',')?;
+            let src = parse_u32_field(j, "src")?;
+            Inst::Move(dst, src)
+        }
+        "drop" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let slot = parse_u32_field(j, "slot")?;
+            Inst::Drop(slot)
+        }
+        "alloc_owned" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let dst = parse_u32_field(j, "dst")?;
+            j.eat(b',')?;
+            j.field("type")?;
+            let inner = j.string()?;
+            let scalar = match inner.as_str() {
+                "Number" => Scalar::Number,
+                "Bool" => Scalar::Bool,
+                "String" => Scalar::String,
+                _ => return Json::err(&format!("unknown alloc_owned inner type '{inner}'")),
+            };
+            Inst::AllocOwned(dst, scalar)
         }
         _ if bin_of_name(&op).is_some() => {
             j.eat(b',')?;
@@ -769,7 +840,7 @@ fn parse_term(j: &mut Json) -> Result<Term, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Block, Function};
+    use crate::{Block, Function, Scalar};
 
     fn sample() -> Module {
         Module {
@@ -905,5 +976,93 @@ mod tests {
         ));
         let back = from_interchange(&to_interchange(&m)).unwrap();
         assert_eq!(back.strings.last().unwrap(), "தமிழ் → ✅");
+    }
+
+    /// slots: 0/1 Owned:Number, 2 Number.
+    fn memory_sample() -> Module {
+        Module {
+            entry: 0,
+            strings: vec![],
+            functions: vec![Function {
+                name: "main".into(),
+                params: 0,
+                slots: vec![
+                    Type::Owned(Scalar::Number),
+                    Type::Owned(Scalar::Number),
+                    Type::Number,
+                ],
+                blocks: vec![Block {
+                    instructions: vec![
+                        Inst::AllocOwned(0, Scalar::Number),
+                        Inst::Move(1, 0),
+                        Inst::Drop(1),
+                        Inst::Const(2, Constant::Int(7)),
+                    ],
+                    term: Term::Return(2),
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn scalar_modules_still_write_version_1() {
+        let text = to_interchange(&sample());
+        assert!(
+            text.starts_with("{\"format\":\"mozhi-mir-interchange\",\"version\":1,"),
+            "scalar writer must stay on v1 byte-identically"
+        );
+    }
+
+    #[test]
+    fn memory_modules_write_version_2_and_roundtrip() {
+        let m = memory_sample();
+        let text = to_interchange(&m);
+        assert!(
+            text.starts_with("{\"format\":\"mozhi-mir-interchange\",\"version\":2,"),
+            "memory writer must use v2: {text}"
+        );
+        let back = from_interchange(&text).expect("v2 roundtrip must verify");
+        assert_eq!(m.functions[0].slots, back.functions[0].slots);
+        assert_eq!(m.functions[0].blocks, back.functions[0].blocks);
+        assert_eq!(to_interchange(&back), text);
+        assert_eq!(to_interchange(&m), to_interchange(&m));
+    }
+
+    #[test]
+    fn v1_grammar_rejects_memory_ops_and_types() {
+        let owned_slot_doc = r#"{"format":"mozhi-mir-interchange","version":1,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Owned:Number","Number"],"blocks":[{"instructions":[{"op":"alloc_owned","dst":0,"type":"Number"}],"term":{"op":"return","slot":1}}]}]}"#;
+        let e = from_interchange(owned_slot_doc).unwrap_err();
+        assert!(e.contains("unknown type"), "v1 must reject Owned slots: {e}");
+        let move_doc = r#"{"format":"mozhi-mir-interchange","version":1,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Number"],"blocks":[{"instructions":[{"op":"move","dst":0,"src":0}],"term":{"op":"return","slot":0}}]}]}"#;
+        let e = from_interchange(move_doc).unwrap_err();
+        assert!(e.contains("unknown op"), "v1 must reject move: {e}");
+    }
+
+    #[test]
+    fn v2_accepts_memory_grammar_but_still_verifies() {
+        // Grammar-valid v2 whose MIR violates ownership rules: the decoder
+        // must re-run the complete verifier and reject (never trust input).
+        let bad = r#"{"format":"mozhi-mir-interchange","version":2,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Owned:Number","Owned:Number","Number"],"blocks":[{"instructions":[{"op":"alloc_owned","dst":0,"type":"Number"},{"op":"move","dst":1,"src":0},{"op":"move","dst":1,"src":0},{"op":"const","dst":2,"value":{"int":1}}],"term":{"op":"return","slot":2}}]}]}"#;
+        let e = from_interchange(bad).unwrap_err();
+        assert!(e.contains("MZS001"), "decode must re-verify: {e}");
+    }
+
+    #[test]
+    fn v2_rejects_unknown_inner_type_and_nested_owned() {
+        let bad_inner = r#"{"format":"mozhi-mir-interchange","version":2,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Owned:Vector"],"blocks":[{"instructions":[{"op":"alloc_owned","dst":0,"type":"Vector"}],"term":{"op":"return","slot":0}}]}]}"#;
+        let e = from_interchange(bad_inner).unwrap_err();
+        assert!(
+            e.contains("unknown type") || e.contains("unknown alloc_owned inner type"),
+            "{e}"
+        );
+        let nested = r#"{"format":"mozhi-mir-interchange","version":2,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Owned:Owned:Number"],"blocks":[{"instructions":[],"term":{"op":"return","slot":0}}]}]}"#;
+        assert!(from_interchange(nested).unwrap_err().contains("unknown type"));
+    }
+
+    #[test]
+    fn v3_is_rejected_by_version_check() {
+        let text = r#"{"format":"mozhi-mir-interchange","version":3,"entry":0,"strings":[],"functions":[{"name":"main","params":0,"slots":["Number"],"blocks":[{"instructions":[],"term":{"op":"return","slot":0}}]}]}"#;
+        let e = from_interchange(text).unwrap_err();
+        assert!(e.contains("unsupported interchange version"), "{e}");
     }
 }
