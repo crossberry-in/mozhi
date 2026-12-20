@@ -92,8 +92,8 @@ Mozhi remains a Mozhi-written programming language and compiler. Other languages
 
 | Core component | Status |
 |---|---|
-| Lexer | **`.mz` — `selfhost/frontend/lexer.mz` (SHF stage 1, tested)** |
-| Parser + AST | `.mz` — next SHF stage; Rust/C++ versions are bootstrap-only |
+| Lexer | **`.mz` — `selfhost/frontend/lexer.mz` (stage 3 complete: production token set incl. `=>`/`...`, UTF-8 byte-safe strings, tested)** |
+| Parser + AST | **`.mz` — `selfhost/frontend/parser.mz` (stage 3 complete: full production grammar incl. match + rest params; differential-tested against the production parser on 47 files, 3,668 assertions — see `docs/SELFHOST_STAGE3.md`)** |
 | Semantic / types | `.mz` — planned; MZ-Safe Phases 2–5 land here |
 | MIR generation | `.mz` — planned (`native/mir_model.mz` already models opcodes in Mozhi) |
 | MIR verification | `.mz` — `native/mir_verify.mz` (complete, differential-tested) |
