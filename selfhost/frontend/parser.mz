@@ -660,6 +660,12 @@ fn pa_parse_map(p) {
             pa_skip_seps_after(p)      # cur = next key (or } for trailing comma)
             continue
         }
+        if pa_is_op(ns[0], "}") {
+            # the last value was itself a brace-closing expression (nested
+            # map or fn literal): consume THIS map's closing brace so the
+            # parse does not stop on the inner construct's brace
+            pa_advance_steps(p, ns[1])
+        }
         break
     }
     # empty map and trailing-comma forms end with cur already ON the brace
@@ -1043,15 +1049,15 @@ fn pa_parse_match(p) {
                 continue
             }
             case_node["pattern"] = pat
-            let as = pa_next_sig(p)
-            if pa_is_op(as[0], "=>") == false {
+            let arm_sig = pa_next_sig(p)
+            if pa_is_op(arm_sig[0], "=>") == false {
                 pa_error(p, "SHP008", "Expected '=>' after match pattern; found " + pa_describe(pa_cur(p)))
                 if pa_sync_arm(p) == false {
                     break
                 }
                 continue
             }
-            pa_advance_steps(p, as[1]) # cur = =>
+            pa_advance_steps(p, arm_sig[1]) # cur = =>
             pa_skip_seps_after(p)      # cur = body start
             let body = pa_parse_arm_body(p)
             if body == null { return null }
