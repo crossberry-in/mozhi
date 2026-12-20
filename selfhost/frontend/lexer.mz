@@ -7,8 +7,9 @@
 # remain only as external packages and the current bootstrap substrate.
 #
 # Honest v1 scope:
-#   - identifiers and keywords (including the reserved-inert set: struct,
-#     enum, trait, impl, try, catch, defer, throw, async, await)
+#   - identifiers and keywords (production keyword set, including the
+#     visibility keywords pub/public/private and the reserved-inert set:
+#     struct, enum, trait, impl, try, catch, defer, throw, async, await)
 #   - decimal integer and float literals (optional exponent; no hex/bin/
 #     underscore literal forms yet — same subset the Rust scalar frontend
 #     accepts today)
@@ -57,6 +58,7 @@ fn lx_keywords() {
     let k = []
     push(k, "fn")
     push(k, "let")
+    push(k, "const")
     push(k, "if")
     push(k, "else")
     push(k, "while")
@@ -70,6 +72,8 @@ fn lx_keywords() {
     push(k, "from")
     push(k, "as")
     push(k, "pub")
+    push(k, "public")
+    push(k, "private")
     push(k, "and")
     push(k, "or")
     push(k, "not")

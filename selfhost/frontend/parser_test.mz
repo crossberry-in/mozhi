@@ -1,0 +1,610 @@
+# SHF stage 3 tests — parser + AST written in Mozhi, tested in Mozhi.
+#
+# Run: interpreter/build/mozhi selfhost/frontend/parser_test.mz
+# Convention follows tests/*.test.mz: assert_eq(actual, expected, msg).
+#
+# The parser is exercised through the stage 1 lexer: pt(src) lexes src with
+# lx_lex and parses the token stream with pa_parse. AST nodes are maps with
+# "type"/"line"/"col" plus fields mirroring the production interpreter's
+# NODE_* structs (see parser.mz header).
+
+import lexer
+import parser
+
+# parse helper: [program, errors] for a source string
+fn pt(src) {
+    let r = lx_lex(src)
+    return pa_parse(r[0])
+}
+
+fn perrs(pr) {
+    return len(pr[1])
+}
+
+fn pfirst(pr) {
+    return pr[0]["stmts"][0]
+}
+
+# --- 1. literals ------------------------------------------------------------------
+
+let pr = pt("42 2.5 \"hi\" true false null x")
+assert_eq(perrs(pr), 0, "lit: clean parse")
+assert_eq(len(pr[0]["stmts"]), 7, "lit: seven statements")
+assert_eq(pfirst(pr)["type"], "expression", "lit: wrapped in expression stmt")
+assert_eq(pfirst(pr)["expr"]["type"], "integer", "lit: int node")
+assert_eq(pfirst(pr)["expr"]["value"], 42, "lit: int value")
+assert_eq(pr[0]["stmts"][1]["expr"]["type"], "float", "lit: float node")
+assert_eq(pr[0]["stmts"][1]["expr"]["value"], 2.5, "lit: float value")
+assert_eq(pr[0]["stmts"][2]["expr"]["type"], "string", "lit: string node")
+assert_eq(pr[0]["stmts"][2]["expr"]["value"], "hi", "lit: string value")
+assert_eq(pr[0]["stmts"][3]["expr"]["type"], "boolean", "lit: true node")
+assert_eq(pr[0]["stmts"][3]["expr"]["value"], true, "lit: true value")
+assert_eq(pr[0]["stmts"][4]["expr"]["value"], false, "lit: false value")
+assert_eq(pr[0]["stmts"][5]["expr"]["type"], "null", "lit: null node")
+assert_eq(pr[0]["stmts"][6]["expr"]["type"], "identifier", "lit: ident node")
+assert_eq(pr[0]["stmts"][6]["expr"]["name"], "x", "lit: ident name")
+
+# --- 2. prefix operators ------------------------------------------------------------
+
+pr = pt("-a !b")
+assert_eq(perrs(pr), 0, "pre: clean parse")
+assert_eq(pfirst(pr)["expr"]["type"], "prefix", "pre: minus is prefix")
+assert_eq(pfirst(pr)["expr"]["op"], "-", "pre: minus op")
+assert_eq(pfirst(pr)["expr"]["operand"]["type"], "identifier", "pre: minus operand")
+assert_eq(pr[0]["stmts"][1]["expr"]["op"], "!", "pre: bang op")
+
+pr = pt("let n = not c\nlet m = - -x")
+assert_eq(perrs(pr), 0, "pre: not and nested minus parse")
+assert_eq(pr[0]["stmts"][0]["value"]["op"], "not", "pre: not is keyword prefix")
+assert_eq(pr[0]["stmts"][1]["value"]["operand"]["type"], "prefix", "pre: nested prefix")
+
+pr = pt("-2 ** 2")
+assert_eq(perrs(pr), 0, "pre: power clean")
+assert_eq(pfirst(pr)["expr"]["type"], "power", "pre: prefix binds tighter than **")
+assert_eq(pfirst(pr)["expr"]["left"]["type"], "prefix", "pre: left operand is -2")
+
+# --- 3. precedence and associativity --------------------------------------------------
+
+pr = pt("1 + 2 * 3")
+assert_eq(perrs(pr), 0, "prec: clean")
+assert_eq(pfirst(pr)["expr"]["type"], "infix", "prec: top is infix")
+assert_eq(pfirst(pr)["expr"]["op"], "+", "prec: top op is +")
+assert_eq(pfirst(pr)["expr"]["right"]["op"], "*", "prec: * binds tighter")
+
+pr = pt("(1 + 2) * 3")
+assert_eq(perrs(pr), 0, "prec: grouped clean")
+assert_eq(pfirst(pr)["expr"]["op"], "*", "prec: parens regroup")
+assert_eq(pfirst(pr)["expr"]["left"]["op"], "+", "prec: left is grouped sum")
+
+pr = pt("2 ** 3 ** 2")
+assert_eq(pfirst(pr)["expr"]["type"], "power", "prec: power node")
+assert_eq(pfirst(pr)["expr"]["left"]["type"], "power", "prec: ** is left-associative (production)")
+
+pr = pt("1 < 2 == true")
+assert_eq(pfirst(pr)["expr"]["op"], "==", "prec: equality above comparison")
+
+pr = pt("a and b or c")
+assert_eq(pfirst(pr)["expr"]["op"], "or", "prec: or above and")
+assert_eq(pfirst(pr)["expr"]["left"]["op"], "and", "prec: and group left")
+
+pr = pt("a or b and c or d")
+assert_eq(pfirst(pr)["expr"]["op"], "or", "prec: or chains left")
+assert_eq(pfirst(pr)["expr"]["left"]["op"], "or", "prec: left side nests first or")
+assert_eq(pfirst(pr)["expr"]["left"]["right"]["op"], "and", "prec: and-group binds inside or")
+
+pr = pt("a = b = 1")
+assert_eq(pfirst(pr)["expr"]["type"], "assign", "prec: assign node")
+assert_eq(pfirst(pr)["expr"]["value"]["type"], "assign", "prec: assign is right-associative")
+
+pr = pt("x += 1")
+assert_eq(pfirst(pr)["expr"]["type"], "compound_assign", "prec: compound node")
+assert_eq(pfirst(pr)["expr"]["op"], "+=", "prec: += op")
+assert_eq(pfirst(pr)["expr"]["target"]["type"], "identifier", "prec: compound target")
+
+pr = pt("x += 1 y *= 2 z /= 3 w %= 4")
+assert_eq(perrs(pr), 0, "prec: all compound ops parse")
+assert_eq(pr[0]["stmts"][1]["expr"]["op"], "*=", "prec: *=")
+assert_eq(pr[0]["stmts"][2]["expr"]["op"], "/=", "prec: /=")
+assert_eq(pr[0]["stmts"][3]["expr"]["op"], "%=", "prec: %=")
+
+pr = pt("a ?? b ?? c")
+assert_eq(pfirst(pr)["expr"]["op"], "??", "prec: coalescing node")
+assert_eq(pfirst(pr)["expr"]["left"]["op"], "??", "prec: ?? chains left (like or)")
+
+# --- 4. arrays -----------------------------------------------------------------------
+#
+# NOTE: two array literals separated only by a space chain into an INDEX
+# expression (production Pratt behavior: `[` has an infix index rule), so
+# array statements below are newline-separated.
+
+pr = pt("[]\n[1]\n[1, 2, 3]\n[1, 2, ]")
+assert_eq(perrs(pr), 0, "arr: all forms parse")
+assert_eq(pfirst(pr)["expr"]["type"], "array", "arr: empty array")
+assert_eq(len(pfirst(pr)["expr"]["elements"]), 0, "arr: empty count")
+assert_eq(len(pr[0]["stmts"][1]["expr"]["elements"]), 1, "arr: single")
+assert_eq(len(pr[0]["stmts"][2]["expr"]["elements"]), 3, "arr: three elements")
+assert_eq(len(pr[0]["stmts"][3]["expr"]["elements"]), 2, "arr: trailing comma allowed")
+
+pr = pt("[[1, 2], [3]]")
+assert_eq(len(pfirst(pr)["expr"]["elements"][0]["elements"]), 2, "arr: nested arrays")
+
+# space-separated array literals chain as index expressions (production parity):
+# [1] [2] means "index the array [1] with 2" — the second brackets are the index
+pr = pt("[1] [2]")
+assert_eq(perrs(pr), 0, "arr: adjacent arrays chain as index")
+assert_eq(pfirst(pr)["expr"]["type"], "index", "arr: index node")
+assert_eq(pfirst(pr)["expr"]["left"]["type"], "array", "arr: left is array")
+assert_eq(pfirst(pr)["expr"]["index"]["type"], "integer", "arr: second brackets are the index syntax")
+
+# --- 5. map literals -----------------------------------------------------------------
+
+pr = pt("{}\n{a: 1}\n{\"k\": 2}\n{a: 1, b: 2, }")
+assert_eq(perrs(pr), 0, "map: all forms parse")
+assert_eq(len(pfirst(pr)["expr"]["keys"]), 0, "map: empty map")
+assert_eq(pr[0]["stmts"][1]["expr"]["keys"][0]["type"], "identifier", "map: ident key")
+assert_eq(pr[0]["stmts"][1]["expr"]["keys"][0]["name"], "a", "map: ident key name")
+assert_eq(pr[0]["stmts"][2]["expr"]["keys"][0]["type"], "string", "map: string key")
+assert_eq(pr[0]["stmts"][2]["expr"]["keys"][0]["value"], "k", "map: string key value")
+assert_eq(len(pr[0]["stmts"][3]["expr"]["keys"]), 2, "map: trailing comma allowed")
+
+pr = pt("{a: [1, {b: 2}]}")
+assert_eq(perrs(pr), 0, "map: nested values")
+assert_eq(pfirst(pr)["expr"]["values"][0]["type"], "array", "map: value is array")
+
+pr = pt("{1: 2}")
+assert_eq(perrs(pr), 3, "map: bad key cascades like production (3 errors)")
+assert_eq(pr[1][0][0], "SHP001", "map: key error code first")
+assert_eq(pr[1][1][0], "SHP003", "map: colon cascade")
+assert_eq(pr[1][2][0], "SHP003", "map: brace cascade")
+
+# --- 6. calls and indexes -------------------------------------------------------------
+
+pr = pt("f() f(1) f(1, 2) f(g(1), [2]) obj.m(1, 2)")
+assert_eq(perrs(pr), 0, "call: all forms parse")
+assert_eq(pfirst(pr)["expr"]["type"], "call", "call: node")
+assert_eq(len(pfirst(pr)["expr"]["args"]), 0, "call: zero args")
+assert_eq(len(pr[0]["stmts"][1]["expr"]["args"]), 1, "call: one arg")
+assert_eq(len(pr[0]["stmts"][2]["expr"]["args"]), 2, "call: two args")
+assert_eq(pr[0]["stmts"][3]["expr"]["args"][0]["type"], "call", "call: nested call arg")
+
+pr = pt("f(1,)")
+assert_eq(perrs(pr), 1, "call: trailing comma rejected (production)")
+assert_eq(pr[1][0][0], "SHP003", "call: trailing comma code")
+
+pr = pt("a[0] m[\"k\"] a[i + 1]")
+assert_eq(perrs(pr), 0, "idx: forms parse")
+assert_eq(pfirst(pr)["expr"]["type"], "index", "idx: node")
+assert_eq(pr[0]["stmts"][1]["expr"]["index"]["type"], "string", "idx: string index")
+
+pr = pt("a[")
+assert_eq(perrs(pr) >= 1, true, "idx: unterminated errors")
+assert_eq(pr[1][0][0], "SHP004", "idx: eof prefix error first (production PARSE005 parity)")
+assert_eq(pr[1][1][0], "SHP002", "idx: then unbalanced closer")
+
+# --- 7. method calls and safe navigation ------------------------------------------------
+
+pr = pt("a.b a.b() a.b(1) a?.b x.y.z(1)?.w")
+assert_eq(perrs(pr), 0, "meth: forms parse")
+assert_eq(pfirst(pr)["expr"]["type"], "method_call", "meth: node")
+assert_eq(pfirst(pr)["expr"]["method"], "b", "meth: method name")
+assert_eq(pfirst(pr)["expr"]["safe"], false, "meth: plain dot")
+assert_eq(pr[0]["stmts"][3]["expr"]["safe"], true, "meth: safe nav flag")
+assert_eq(pr[0]["stmts"][4]["expr"]["type"], "method_call", "meth: outer safe call")
+assert_eq(pr[0]["stmts"][4]["expr"]["object"]["type"], "method_call", "meth: chain middle")
+assert_eq(pr[0]["stmts"][4]["expr"]["object"]["object"]["object"]["type"], "identifier", "meth: chain root")
+
+pr = pt("a.")
+assert_eq(perrs(pr), 1, "meth: missing name errors")
+assert_eq(pr[1][0][0], "SHP004", "meth: missing name at eof (production PARSE005 parity)")
+
+# --- 8. fn literals -----------------------------------------------------------------------
+
+pr = pt("let f0 = fn() { 1 }\nlet f1 = fn(a) { a }\nlet f2 = fn(a, b) { a + b }")
+assert_eq(perrs(pr), 0, "fnlit: forms parse")
+assert_eq(pr[0]["stmts"][0]["value"]["type"], "function", "fnlit: node")
+assert_eq(pr[0]["stmts"][0]["value"]["name"], null, "fnlit: anonymous")
+assert_eq(len(pr[0]["stmts"][0]["value"]["params"]), 0, "fnlit: empty params")
+assert_eq(len(pr[0]["stmts"][1]["value"]["params"]), 1, "fnlit: one param")
+assert_eq(pr[0]["stmts"][2]["value"]["body"]["type"], "block", "fnlit: body is block")
+
+# bare fn literals are statement-position errors (production parity)
+pr = pt("fn() { 1 }")
+assert_eq(perrs(pr) >= 1, true, "fnlit: bare fn literal is a decl error")
+assert_eq(pr[1][0][0], "SHP001", "fnlit: expects a function name (production parity)")
+
+pr = pt("let g = fn(a = 1, ...rest) { rest }")
+assert_eq(perrs(pr), 0, "fnlit: defaults and rest")
+assert_eq(pr[0]["stmts"][0]["value"]["rest"], "rest", "fnlit: rest name")
+assert_eq(pr[0]["stmts"][0]["value"]["defaults"][0]["type"], "integer", "fnlit: default value node")
+
+# --- 9. const / let statements -------------------------------------------------------------
+
+pr = pt("let x = 5 const y = 6 let z: int = 7")
+assert_eq(perrs(pr), 0, "const: forms parse")
+assert_eq(pfirst(pr)["type"], "const", "const: node")
+assert_eq(pfirst(pr)["name"], "x", "const: name")
+assert_eq(pfirst(pr)["value"]["value"], 5, "const: value")
+assert_eq(pr[0]["stmts"][1]["name"], "y", "const: const keyword same node")
+assert_eq(pr[0]["stmts"][2]["value"]["value"], 7, "const: type annotation skipped")
+
+pr = pt("let x")
+assert_eq(perrs(pr), 1, "const: missing = errors")
+assert_eq(pr[1][0][0], "SHP001", "const: missing = code")
+
+pr = pt("let = 5")
+assert_eq(perrs(pr), 1, "const: missing name errors")
+assert_eq(pr[1][0][0], "SHP001", "const: missing name code")
+
+# --- 10. if / else if / else ------------------------------------------------------------------
+
+pr = pt("if a { 1 }")
+assert_eq(perrs(pr), 0, "if: basic")
+assert_eq(pfirst(pr)["type"], "if", "if: node")
+assert_eq(pfirst(pr)["condition"]["type"], "identifier", "if: condition")
+assert_eq(pfirst(pr)["else"], null, "if: no else")
+
+pr = pt("if a { 1 } else { 2 }")
+assert_eq(pfirst(pr)["else"]["type"], "block", "if: else block")
+
+pr = pt("if a { 1 } else if b { 2 } else { 3 }")
+assert_eq(pfirst(pr)["else"]["type"], "if", "if: else-if node")
+assert_eq(pfirst(pr)["else"]["condition"]["name"], "b", "if: else-if condition")
+
+pr = pt("if a\n{\n1\n}\nelse\n{\n2\n}")
+assert_eq(perrs(pr), 0, "if: braces and else on their own lines")
+
+pr = pt("if a 1")
+assert_eq(perrs(pr), 1, "if: missing block errors")
+assert_eq(pr[1][0][0], "SHP001", "if: missing block code")
+
+# --- 11. while / for --------------------------------------------------------------------------
+
+pr = pt("while x < 10 { x += 1 }")
+assert_eq(perrs(pr), 0, "while: basic")
+assert_eq(pfirst(pr)["type"], "while", "while: node")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["expr"]["type"], "compound_assign", "while: body stmt")
+
+pr = pt("for i = 0; i < 3; i += 1 { echo(i) }")
+assert_eq(perrs(pr), 0, "for: c-style")
+assert_eq(pfirst(pr)["type"], "for", "for: node")
+assert_eq(pfirst(pr)["init"]["type"], "assign", "for: init")
+assert_eq(pfirst(pr)["condition"]["op"], "<", "for: condition")
+assert_eq(pfirst(pr)["increment"]["type"], "compound_assign", "for: increment")
+assert_eq(len(pfirst(pr)["body"]["stmts"]), 1, "for: body")
+
+# `for ;;` is broken in production too (empty clauses misparse as a map
+# literal — verified with the production parser); SHF also rejects it
+pr = pt("for ;; { }")
+assert_eq(perrs(pr) >= 1, true, "for: empty clauses rejected (production misparses too)")
+
+pr = pt("for item in list { echo(item) }")
+assert_eq(perrs(pr), 0, "forin: basic")
+assert_eq(pfirst(pr)["type"], "for_in", "forin: node")
+assert_eq(pfirst(pr)["variable"], "item", "forin: variable")
+assert_eq(pfirst(pr)["iterable"]["name"], "list", "forin: iterable")
+
+# --- 12. return / break / continue --------------------------------------------------------------
+
+pr = pt("fn f() { return }")
+assert_eq(perrs(pr), 0, "ret: bare return")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["type"], "return", "ret: node")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["value"], null, "ret: no value")
+
+pr = pt("fn f() { return a + b }")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["value"]["op"], "+", "ret: value expression")
+
+pr = pt("fn f(c) { if c { return 1 } return 2 }")
+assert_eq(perrs(pr), 0, "ret: return inside if block")
+
+pr = pt("while true { break }")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["type"], "break", "brk: node")
+pr = pt("while true { continue }")
+assert_eq(pfirst(pr)["body"]["stmts"][0]["type"], "continue", "cont: node")
+
+# --- 13. function declarations, defaults, rest parameters -----------------------------------------
+
+pr = pt("fn f() { }")
+assert_eq(perrs(pr), 0, "fn: basic")
+assert_eq(pfirst(pr)["type"], "func", "fn: node")
+assert_eq(pfirst(pr)["name"], "f", "fn: name")
+assert_eq(len(pfirst(pr)["params"]), 0, "fn: no params")
+assert_eq(pfirst(pr)["rest"], null, "fn: no rest")
+assert_eq(pfirst(pr)["public"], false, "fn: not public")
+
+pr = pt("fn add(a, b) { return a + b }")
+assert_eq(len(pfirst(pr)["params"]), 2, "fn: two params count")
+assert_eq(pfirst(pr)["params"][0], "a", "fn: param a")
+assert_eq(pfirst(pr)["params"][1], "b", "fn: param b")
+
+pr = pt("fn g(a, b = 2) { a }")
+assert_eq(perrs(pr), 0, "fn: default param")
+assert_eq(pfirst(pr)["defaults"][0], null, "fn: first required")
+assert_eq(pfirst(pr)["defaults"][1]["value"], 2, "fn: default value")
+
+pr = pt("fn h(a, ...rest) { rest }")
+assert_eq(perrs(pr), 0, "fn: rest param")
+assert_eq(pfirst(pr)["rest"], "rest", "fn: rest name")
+assert_eq(len(pfirst(pr)["params"]), 1, "fn: rest excluded from params")
+assert_eq(pfirst(pr)["params"][0], "a", "fn: rest param list")
+
+pr = pt("fn k(a = 1, b = 2, ...rest) { }")
+assert_eq(perrs(pr), 0, "fn: rest after defaulted params allowed (production)")
+assert_eq(pfirst(pr)["rest"], "rest", "fn: rest name after defaults")
+
+pr = pt("fn t(a: int, b: std.io.File) -> bool { true }")
+assert_eq(perrs(pr), 0, "fn: type annotations and return type skipped")
+assert_eq(pfirst(pr)["params"][0], "a", "fn: annotated param a")
+assert_eq(pfirst(pr)["params"][1], "b", "fn: annotated param b")
+
+pr = pt("fn f(a, b,) { }")
+assert_eq(perrs(pr), 1, "fn: trailing comma in params rejected")
+assert_eq(pr[1][0][0], "SHP001", "fn: trailing comma code")
+
+pr = pt("fn f(a ...rest) { }")
+assert_eq(perrs(pr), 3, "fn: rest needs comma before it (3 errors, production parity)")
+assert_eq(pr[1][0][0], "SHP002", "fn: missing closer first")
+
+# rest parameter diagnostics (production message parity)
+pr = pt("fn f(a, ...r, b) { }")
+assert_eq(perrs(pr) >= 1, true, "fn: rest not last errors")
+assert_eq(pr[1][0][0], "SHP005", "fn: SHP005 rest not last")
+assert_eq(pr[1][0][1], "Rest parameter must be the last parameter", "fn: SHP005 message")
+
+pr = pt("fn f(...a, ...b) { }")
+assert_eq(pr[1][0][0], "SHP005", "fn: second rest hit by last-param check first (production order)")
+
+pr = pt("fn f(...a ...b) { }")
+assert_eq(pr[1][0][0], "SHP002", "fn: two rests without comma fail on closer first (production parity)")
+
+pr = pt("fn f(a = 1, b) { }")
+assert_eq(perrs(pr) >= 1, true, "fn: required after default errors")
+assert_eq(pr[1][0][0], "SHP007", "fn: SHP007 code")
+
+pr = pt("fn f(...a = 1) { }")
+assert_eq(pr[1][0][0], "SHP002", "fn: rest with default fails on missing ) (production)")
+
+pr = pt("fn f(... ) { }")
+assert_eq(perrs(pr) >= 1, true, "fn: rest without name errors")
+assert_eq(pr[1][0][0], "SHP001", "fn: rest name code")
+
+# --- 14. visibility modifiers ---------------------------------------------------------------------
+
+pr = pt("pub fn g() { } public fn h() { } private fn i() { }")
+assert_eq(perrs(pr), 0, "vis: all modifiers parse")
+assert_eq(pfirst(pr)["public"], true, "vis: pub marks func")
+assert_eq(pr[0]["stmts"][1]["public"], true, "vis: public marks func")
+assert_eq(pr[0]["stmts"][2]["public"], false, "vis: private does not mark")
+
+# --- 15. match -------------------------------------------------------------------------------------
+
+pr = pt("match v { 1 => \"one\" }")
+assert_eq(perrs(pr), 0, "match: single expression arm")
+assert_eq(pfirst(pr)["type"], "match", "match: node")
+assert_eq(pfirst(pr)["value"]["name"], "v", "match: value")
+assert_eq(len(pfirst(pr)["cases"]), 1, "match: one case")
+assert_eq(pfirst(pr)["cases"][0]["type"], "case", "match: case node")
+assert_eq(pfirst(pr)["cases"][0]["pattern"]["value"], 1, "match: int pattern")
+assert_eq(pfirst(pr)["cases"][0]["body"]["value"], "one", "match: expression body")
+assert_eq(pfirst(pr)["default"], null, "match: no default")
+
+pr = pt("match v {\n  1 => \"one\"\n  2 => \"two\"\n  _ => \"other\"\n}")
+assert_eq(perrs(pr), 0, "match: multi-line arms")
+assert_eq(len(pfirst(pr)["cases"]), 2, "match: two pattern arms")
+assert_eq(pfirst(pr)["default"] != null, true, "match: default arm present")
+assert_eq(pfirst(pr)["default"]["value"], "other", "match: default body")
+
+pr = pt("match v {\n  1 => {\n    let a = 1\n    a\n  }\n  _ => 0\n}")
+assert_eq(perrs(pr), 0, "match: block body arm (SHF divergence fix)")
+assert_eq(pfirst(pr)["cases"][0]["body"]["type"], "block", "match: block body")
+assert_eq(len(pfirst(pr)["cases"][0]["body"]["stmts"]), 2, "match: block body statements")
+assert_eq(pfirst(pr)["default"]["value"], 0, "match: default after block arm")
+
+pr = pt("match v { 1 => { return 1 } 2 => \"two\" _ => {} }")
+assert_eq(perrs(pr), 0, "match: block arm followed by more arms")
+assert_eq(len(pfirst(pr)["cases"]), 2, "match: both arms parsed")
+assert_eq(pfirst(pr)["cases"][0]["body"]["stmts"][0]["type"], "return", "match: return in block arm")
+assert_eq(pfirst(pr)["default"]["type"], "block", "match: empty block default")
+
+pr = pt("match x + 1 { 1 + 1 => \"two\" _ => 0 }")
+assert_eq(perrs(pr), 0, "match: expressions as value and pattern")
+assert_eq(pfirst(pr)["value"]["op"], "+", "match: expression value")
+assert_eq(pfirst(pr)["cases"][0]["pattern"]["op"], "+", "match: expression pattern")
+
+pr = pt("match s { \"a\" => 1 true => 2 _ => 3 }")
+assert_eq(perrs(pr), 0, "match: string and bool patterns")
+assert_eq(pfirst(pr)["cases"][0]["pattern"]["value"], "a", "match: string pattern")
+assert_eq(pfirst(pr)["cases"][1]["pattern"]["value"], true, "match: bool pattern")
+
+pr = pt("match v { 1 => \"a\" }")
+assert_eq(pfirst(pr)["line"], 1, "match: position recorded")
+assert_eq(pfirst(pr)["cases"][0]["line"], 1, "match: case position")
+
+pr = pt("match")
+assert_eq(perrs(pr) >= 1, true, "match: missing value errors")
+assert_eq(pr[1][0][0], "SHP004", "match: eof error code")
+
+pr = pt("match v 1")
+assert_eq(pr[1][0][0], "SHP001", "match: missing brace errors")
+
+pr = pt("match v { 1 \"one\" }")
+assert_eq(pr[1][0][0], "SHP008", "match: missing arrow errors")
+
+pr = pt("match v { _ }")
+assert_eq(pr[1][0][0], "SHP008", "match: default arm missing arrow")
+
+# match is statement-position (production parity: `let x = match ...` errors)
+pr = pt("let x = match y { 1 => 2 }")
+assert_eq(perrs(pr) >= 1, true, "match: not an expression (production parity)")
+assert_eq(pr[1][0][0], "SHP003", "match: expression position rejected")
+
+# --- 16. imports ------------------------------------------------------------------------------------
+
+pr = pt("import util")
+assert_eq(perrs(pr), 0, "imp: module")
+assert_eq(pfirst(pr)["type"], "import", "imp: node")
+assert_eq(pfirst(pr)["module"], "util", "imp: module name")
+
+pr = pt("import std.io")
+assert_eq(pfirst(pr)["module"], "std.io", "imp: dotted module")
+
+pr = pt("import http as h")
+assert_eq(pfirst(pr)["module"], "http", "imp: aliased module")
+assert_eq(pfirst(pr)["alias"], "h", "imp: alias")
+
+pr = pt("import pkg from \"registry\"")
+assert_eq(pfirst(pr)["module"], "pkg|registry", "imp: from-package canonical name")
+
+pr = pt("from math import add, multiply")
+assert_eq(pfirst(pr)["module"], "math", "fromimp: package")
+assert_eq(len(pfirst(pr)["select"]), 2, "fromimp: two names")
+assert_eq(pfirst(pr)["select"][0], "add", "fromimp: add")
+assert_eq(pfirst(pr)["select"][1], "multiply", "fromimp: multiply")
+
+pr = pt("from std.io import File")
+assert_eq(pfirst(pr)["module"], "std.io", "fromimp: dotted package")
+assert_eq(len(pfirst(pr)["select"]), 1, "fromimp: single name")
+assert_eq(pfirst(pr)["select"][0], "File", "fromimp: File")
+
+pr = pt("import python \"mod.py\" as pm")
+assert_eq(pfirst(pr)["lang"], "python", "langimp: language")
+assert_eq(pfirst(pr)["path"], "mod.py", "langimp: path")
+assert_eq(pfirst(pr)["alias"], "pm", "langimp: alias")
+
+pr = pt("import zz \"x.zz\" as z")
+assert_eq(perrs(pr) >= 1, true, "langimp: unknown language errors")
+assert_eq(pr[1][0][0], "SHP001", "langimp: unknown language code")
+# (2nd error is the documented `as`-keyword divergence cascading in recovery)
+
+pr = pt("import(\"math\")")
+assert_eq(pr[1][0][0], "SHP001", "imp: call form rejected with hint")
+
+# --- 17. reserved-inert declarations ---------------------------------------------------------------
+
+pr = pt("struct P { }")
+assert_eq(perrs(pr), 0, "decl: struct")
+assert_eq(pfirst(pr)["type"], "struct", "decl: struct node")
+assert_eq(pfirst(pr)["name"], "P", "decl: struct name")
+assert_eq(pfirst(pr)["fields"]["type"], "block", "decl: struct body block")
+
+pr = pt("enum E { } trait T { }")
+assert_eq(pr[0]["stmts"][0]["type"], "enum", "decl: enum node")
+assert_eq(pr[0]["stmts"][1]["type"], "trait", "decl: trait node")
+
+pr = pt("impl T for P { }")
+assert_eq(pfirst(pr)["type"], "impl", "decl: impl node")
+assert_eq(pfirst(pr)["trait"], "T", "decl: impl trait")
+assert_eq(pfirst(pr)["impl_type"], "P", "decl: impl target type")
+
+pr = pt("try { } defer { }")
+assert_eq(pr[0]["stmts"][0]["type"], "try", "decl: try node")
+assert_eq(pr[0]["stmts"][1]["type"], "defer", "decl: defer node")
+
+# --- 18. delimiter diagnostics ----------------------------------------------------------------------
+
+pr = pt("let x = (1 + 2")
+assert_eq(perrs(pr), 1, "delim: unbalanced paren")
+assert_eq(pr[1][0][0], "SHP002", "delim: code")
+assert_eq(pr[1][0][2], 1, "delim: error line")
+
+pr = pt("let m = {\"a\": 1")
+assert_eq(pr[1][0][0], "SHP001", "delim: unterminated map uses map-key error (production parity)")
+
+pr = pt("fn f( {\n")
+assert_eq(pr[1][0][0], "SHP001", "delim: param-name error first (production parity)")
+
+pr = pt("let x = (")
+assert_eq(pr[1][0][0], "SHP004", "delim: eof prefix error first (production parity)")
+assert_eq(pr[1][1][0], "SHP002", "delim: then unbalanced paren")
+
+# unterminated blocks are NOT errors (production parity: e1 probe)
+pr = pt("fn f() { return 1")
+assert_eq(perrs(pr), 0, "delim: unterminated fn block accepted (production parity)")
+pr = pt("if a { b")
+assert_eq(perrs(pr), 0, "delim: unterminated if block accepted")
+
+# --- 19. expression-start diagnostics ----------------------------------------------------------------
+
+pr = pt("= 5")
+assert_eq(pr[1][0][0], "SHP003", "expr: cannot start with =")
+pr = pt(",1")
+assert_eq(pr[1][0][0], "SHP003", "expr: cannot start with comma")
+pr = pt(")")
+assert_eq(pr[1][0][0], "SHP003", "expr: cannot start with close paren")
+pr = pt("1 => 2")
+assert_eq(pr[1][0][0], "SHP003", "expr: cannot start with arrow")
+pr = pt("...rest = 1")
+assert_eq(pr[1][0][0], "SHP003", "expr: cannot start with ellipsis")
+pr = pt("while x { }")
+assert_eq(perrs(pr), 0, "expr: while is a statement")
+
+# --- 20. eof diagnostics (SHP004 mirrors production PARSE005) ------------------------------------------
+
+pr = pt("let")
+assert_eq(pr[1][0][0], "SHP004", "eof: expected name at input end")
+pr = pt("let x =")
+assert_eq(pr[1][0][0], "SHP004", "eof: expected value at input end")
+pr = pt("fn f(a")
+assert_eq(pr[1][0][0], "SHP002", "eof: missing closer after last param (production parity)")
+
+# --- 21. error recovery ---------------------------------------------------------------------------------
+
+pr = pt("let a = \nlet b = 2\nlet c = 3")
+assert_eq(perrs(pr) >= 1, true, "rec: bad const detected")
+assert_eq(len(pr[0]["stmts"]) >= 2, true, "rec: later statements recovered")
+
+pr = pt("@\nlet x = 1\nlet y = 2")
+assert_eq(len(pr[0]["stmts"]), 2, "rec: lexer error char skipped, statements parsed")
+
+pr = pt("fn a() { }\nfn b( { }\nfn c() { }")
+assert_eq(len(pr[0]["stmts"]) >= 2, true, "rec: parse continues after bad fn")
+
+pr = pt("match v {\n  1 \"one\"\n  2 => \"two\"\n}")
+assert_eq(perrs(pr) >= 1, true, "rec: bad arm detected")
+assert_eq(len(pfirst(pr)["cases"]), 1, "rec: next arm recovered")
+
+# --- 22. positions ---------------------------------------------------------------------------------------
+
+pr = pt("fn add(a, b) {\n  return a + b\n}\nlet r = add(2, 3)")
+assert_eq(perrs(pr), 0, "pos: sample parses")
+assert_eq(pfirst(pr)["line"], 1, "pos: fn line 1")
+assert_eq(pfirst(pr)["col"], 1, "pos: fn col 1")
+assert_eq(pr[0]["stmts"][0]["body"]["stmts"][0]["line"], 2, "pos: return on line 2")
+assert_eq(pr[0]["stmts"][1]["line"], 4, "pos: let on line 4")
+assert_eq(pr[0]["stmts"][1]["value"]["args"][0]["value"], 2, "pos: call arg value")
+
+pr = pt("let x = 1\nlet y = 2\n\n\nlet z = 3")
+assert_eq(pr[0]["stmts"][2]["line"], 5, "pos: blank lines tracked")
+
+# --- 23. newline-separated statements and semicolons -----------------------------------------------------
+
+pr = pt("let a = 1 let b = 2")
+assert_eq(len(pr[0]["stmts"]), 2, "sep: space-separated statements")
+
+pr = pt("let a = 1; let b = 2;")
+assert_eq(perrs(pr), 0, "sep: semicolons accepted")
+assert_eq(len(pr[0]["stmts"]), 2, "sep: semicolons do not add statements")
+
+pr = pt("echo(1)\necho(2)")
+assert_eq(len(pr[0]["stmts"]), 2, "sep: newline separates calls")
+
+# --- 24. realistic programs --------------------------------------------------------------------------------
+
+let prog = "fn pick(v, ...rest) {\n  match v {\n    1 => \"one\"\n    2 => { return 2 }\n    _ => \"other\"\n  }\n}\nlet r = pick(2)\n"
+pr = pt(prog)
+assert_eq(perrs(pr), 0, "prog: pick sample parses")
+assert_eq(pfirst(pr)["rest"], "rest", "prog: rest param present")
+let m = pfirst(pr)["body"]["stmts"][0]
+assert_eq(m["type"], "match", "prog: match inside fn")
+assert_eq(len(m["cases"]), 2, "prog: two arms")
+assert_eq(m["cases"][1]["body"]["type"], "block", "prog: block arm")
+assert_eq(m["default"]["value"], "other", "prog: default arm")
+assert_eq(pr[0]["stmts"][1]["value"]["function"]["name"], "pick", "prog: call to pick")
+assert_eq(pr[0]["stmts"][1]["value"]["args"][0]["value"], 2, "prog: call argument")
+
+let prog2 = "import util\nfn main() {\n  let parts = util.split(\"a,b,c\", \",\")\n  let out = []\n  for p in parts {\n    push(out, util.trim(p))\n  }\n  return join(out, \"|\")\n}\n"
+pr = pt(prog2)
+assert_eq(perrs(pr), 0, "prog: main sample parses")
+assert_eq(pr[0]["stmts"][0]["module"], "util", "prog: import first")
+assert_eq(len(pr[0]["stmts"][1]["body"]["stmts"]), 4, "prog: four body statements")
+
+echo("parser_test: all assertions passed")
