@@ -15,7 +15,11 @@
 #   - double-quoted strings with escapes: \n \t \r \" \' \\
 #   - line comments (# and //) and NESTED block comments (production
 #     semantics: /* /* */ */)
-#   - operators, longest-match, including ** ?. ?? and compound assignments
+#   - operators, longest-match, including ** ?. ?? -> => and compound
+#     assignments, plus "..." (rest parameter; a bare ".." is not a token)
+#   - UTF-8: multi-byte sequences are preserved verbatim inside string
+#     literals (byte-oriented columns, matching the production lexer);
+#     non-ASCII bytes outside strings are one SHX001 diagnostic per byte
 #   - significant newlines, runs collapsed to a single "newline" token
 #   - 1-based line/column tracking
 #
@@ -99,6 +103,7 @@ fn lx_in(list, s) {
 
 fn lx_ops2() {
     let o = []
+    push(o, "=>")
     push(o, "**")
     push(o, "==")
     push(o, "!=")
@@ -338,13 +343,13 @@ fn lx_lex(src) {
                         s = s + "\\"
                     } else {
                         push(errs, ["SHX004", "unknown string escape", line, col])
-                        s = s + char(e)
+                        s = s + slice(src, i + 1, i + 2)
                     }
                     i = i + 2
                     col = col + 2
                     continue
                 }
-                s = s + char(ch)
+                s = s + slice(src, i, i + 1)
                 i = i + 1
                 col = col + 1
             }
@@ -355,22 +360,40 @@ fn lx_lex(src) {
             continue
         }
 
-        # operators, longest match first
-        if i + 1 < n {
-            let two = char(c) + char(ord(src, i + 1))
-            if lx_in(ops2, two) {
-                push(toks, ["op", two, line, col])
-                i = i + 2
-                col = col + 2
+        # ellipsis: "..." introduces a rest parameter; a bare ".." is not a
+        # Mozhi token (production lexer reports it illegal) — SHX001, skip both
+        if c == 46 and i + 2 < n and ord(src, i + 1) == 46 and ord(src, i + 2) == 46 {
+            push(toks, ["op", "...", line, col])
+            i = i + 3
+            col = col + 3
+            continue
+        }
+        if c == 46 and i + 1 < n and ord(src, i + 1) == 46 {
+            push(errs, ["SHX001", "unexpected character", line, col])
+            i = i + 2
+            col = col + 2
+            continue
+        }
+
+        # operators, longest match first (all Mozhi operators are ASCII;
+        # bytes >= 128 fall through to the SHX001 diagnostic below)
+        if c < 128 {
+            if i + 1 < n {
+                let two = char(c) + char(ord(src, i + 1))
+                if lx_in(ops2, two) {
+                    push(toks, ["op", two, line, col])
+                    i = i + 2
+                    col = col + 2
+                    continue
+                }
+            }
+            let one = char(c)
+            if lx_in(ops1, one) {
+                push(toks, ["op", one, line, col])
+                i = i + 1
+                col = col + 1
                 continue
             }
-        }
-        let one = char(c)
-        if lx_in(ops1, one) {
-            push(toks, ["op", one, line, col])
-            i = i + 1
-            col = col + 1
-            continue
         }
 
         # anything else: diagnostic, recover by skipping one character

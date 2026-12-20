@@ -143,4 +143,100 @@ assert_eq(r[0][26][0], "float", "prog: 1.5 float")
 assert_eq(r[0][27][0], "newline", "prog: final newline")
 assert_eq(r[0][28][0], "eof", "prog: eof last")
 
+# --- 10. fat arrow => (SHF stage 3) --------------------------------------------
+
+r = lx_lex("x => y")
+assert_eq(len(r[1]), 0, "fa: no errors")
+assert_eq(r[0][1][0], "op", "fa: => is op")
+assert_eq(r[0][1][1], "=>", "fa: => value")
+assert_eq(r[0][1][2], 1, "fa: => line")
+assert_eq(r[0][1][3], 3, "fa: => col")
+assert_eq(len(r[0]), 4, "fa: x, =>, y, eof")
+
+r = lx_lex("a == b >= c = d -> e")
+assert_eq(len(r[1]), 0, "fa: neighbours no errors")
+assert_eq(r[0][1][1], "==", "fa: == unaffected")
+assert_eq(r[0][3][1], ">=", "fa: >= unaffected")
+assert_eq(r[0][5][1], "=", "fa: lone = unaffected")
+assert_eq(r[0][7][1], "->", "fa: -> unaffected")
+
+r = lx_lex("match v {\n  1 => \"one\"\n}")
+assert_eq(len(r[1]), 0, "fa: match-shaped source clean")
+assert_eq(r[0][5][1], "=>", "fa: => inside match")
+assert_eq(r[0][5][2], 2, "fa: => on arm line")
+
+# --- 11. ellipsis ... and bare .. (SHF stage 3) ---------------------------------
+
+r = lx_lex("fn f(a, ...rest) { }")
+assert_eq(len(r[1]), 0, "rest: param list clean")
+assert_eq(r[0][5][0], "op", "rest: ellipsis is op")
+assert_eq(r[0][5][1], "...", "rest: ellipsis value")
+assert_eq(r[0][5][3], 9, "rest: ellipsis col")
+assert_eq(r[0][6][1], "rest", "rest: name follows ellipsis")
+
+r = lx_lex("a .. b")
+assert_eq(len(r[1]), 1, "rest: bare .. errors")
+assert_eq(r[1][0][0], "SHX001", "rest: bare .. code")
+assert_eq(r[1][0][2], 1, "rest: bare .. line")
+assert_eq(r[1][0][3], 3, "rest: bare .. col")
+assert_eq(r[0][0][1], "a", "rest: recovery keeps a")
+assert_eq(r[0][1][1], "b", "rest: recovery keeps b")
+
+r = lx_lex("1..2")
+assert_eq(len(r[1]), 1, "rest: 1..2 errors")
+assert_eq(r[0][0][0], "int", "rest: 1 stays int")
+assert_eq(r[0][0][1], "1", "rest: 1 value")
+assert_eq(r[0][1][0], "int", "rest: 2 stays int")
+assert_eq(r[0][1][1], "2", "rest: 2 value")
+
+r = lx_lex("a.b")
+assert_eq(len(r[1]), 0, "rest: single dot clean")
+assert_eq(r[0][1][1], ".", "rest: single dot stays dot")
+
+r = lx_lex("...")
+assert_eq(len(r[1]), 0, "rest: lone ellipsis clean")
+assert_eq(r[0][0][1], "...", "rest: lone ellipsis value")
+assert_eq(r[0][1][0], "eof", "rest: eof after ellipsis")
+
+# --- 12. UTF-8 byte preservation (SHF stage 3) ----------------------------------
+
+let utf_src = "let s = " + q + "héllo wörld" + q
+r = lx_lex(utf_src)
+assert_eq(len(r[1]), 0, "utf: string bytes preserved, no errors")
+assert_eq(r[0][3][0], "string", "utf: string token")
+assert_eq(r[0][3][1], "héllo wörld", "utf: value verbatim")
+assert_eq(r[0][3][3], 9, "utf: byte column tracking")
+
+r = lx_lex("héllo")
+assert_eq(len(r[1]), 2, "utf: one diagnostic per non-ASCII byte")
+assert_eq(r[1][0][0], "SHX001", "utf: non-ASCII byte code")
+assert_eq(r[1][0][2], 1, "utf: diagnostic line")
+assert_eq(r[0][0][1], "h", "utf: ident stops at byte")
+assert_eq(r[0][1][1], "llo", "utf: rest ident recovers")
+
+r = lx_lex("# é\nx")
+assert_eq(len(r[1]), 0, "utf: non-ASCII in comment ignored")
+assert_eq(r[0][0][1], "x", "utf: token after comment")
+
+let raw5 = q + "m" + bs + "é" + q
+r = lx_lex(raw5)
+assert_eq(len(r[1]), 1, "utf: unknown escape with multibyte char errors")
+assert_eq(r[1][0][0], "SHX004", "utf: SHX004 preserved")
+assert_eq(r[0][0][1], "m" + "é", "utf: multibyte escape recovered verbatim")
+
+# --- 13. realistic match/rest program end-to-end ---------------------------------
+
+let prog2 = "fn pick(v, ...rest) {\n  match v {\n    1 => \"one\"\n    2 => { return 2 }\n    _ => \"other\"\n  }\n}\n"
+r = lx_lex(prog2)
+assert_eq(len(r[1]), 0, "prog2: no errors")
+assert_eq(r[0][0][0], "keyword", "prog2: fn keyword")
+assert_eq(r[0][4][1], ",", "prog2: comma before rest")
+assert_eq(r[0][5][1], "...", "prog2: ellipsis in params")
+assert_eq(r[0][10][0], "keyword", "prog2: match keyword")
+assert_eq(r[0][15][1], "=>", "prog2: first arm arrow")
+assert_eq(r[0][20][1], "{", "prog2: block body opens")
+assert_eq(r[0][25][1], "_", "prog2: default arm underscore")
+assert_eq(r[0][26][1], "=>", "prog2: default arm arrow")
+assert_eq(r[0][33][0], "eof", "prog2: eof last")
+
 echo("lexer_test: all assertions passed")
