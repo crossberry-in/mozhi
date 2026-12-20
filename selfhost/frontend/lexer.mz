@@ -1,0 +1,384 @@
+# SHF — Self-Hosting Frontend, stage 1: the lexer, written in Mozhi.
+#
+# This is the first Mozhi-core compiler component implemented in ".mz" itself,
+# per the Mozhi-only core rule (docs/SELFHOST_POLICY.md): lexers, parsers,
+# semantic analysis, type checking, MIR generation/verification, optimizers,
+# code generators and the compiler driver must be Mozhi source. Rust/C/C++
+# remain only as external packages and the current bootstrap substrate.
+#
+# Honest v1 scope:
+#   - identifiers and keywords (including the reserved-inert set: struct,
+#     enum, trait, impl, try, catch, defer, throw, async, await)
+#   - decimal integer and float literals (optional exponent; no hex/bin/
+#     underscore literal forms yet — same subset the Rust scalar frontend
+#     accepts today)
+#   - double-quoted strings with escapes: \n \t \r \" \' \\
+#   - line comments (# and //) and NESTED block comments (production
+#     semantics: /* /* */ */)
+#   - operators, longest-match, including ** ?. ?? and compound assignments
+#   - significant newlines, runs collapsed to a single "newline" token
+#   - 1-based line/column tracking
+#
+# Diagnostics (SHX namespace, owned by this module):
+#   SHX001 unexpected character
+#   SHX002 unterminated string literal
+#   SHX003 unterminated block comment
+#   SHX004 unknown string escape (recovered: escape char kept verbatim)
+#
+# Token records are 4-element arrays: [type, value, line, col] with type in
+# "keyword" | "ident" | "int" | "float" | "string" | "op" | "newline" | "eof".
+# lx_lex(src) returns [tokens, errors]; tokens always end with one "eof";
+# errors are [code, message, line, col] records.
+#
+# Execution substrate today: the production interpreter (see audit §1). Once
+# the .mz parser and driver bootstrap, this module compiles under Mozhi.
+
+# --- character classes -------------------------------------------------------
+
+fn lx_is_ident_start(c) {
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+}
+
+fn lx_is_ident_char(c) {
+    return lx_is_ident_start(c) or (c >= 48 and c <= 57)
+}
+
+fn lx_is_digit(c) {
+    return c >= 48 and c <= 57
+}
+
+# --- keyword table -----------------------------------------------------------
+
+fn lx_keywords() {
+    let k = []
+    push(k, "fn")
+    push(k, "let")
+    push(k, "if")
+    push(k, "else")
+    push(k, "while")
+    push(k, "for")
+    push(k, "in")
+    push(k, "return")
+    push(k, "break")
+    push(k, "continue")
+    push(k, "match")
+    push(k, "import")
+    push(k, "from")
+    push(k, "as")
+    push(k, "pub")
+    push(k, "and")
+    push(k, "or")
+    push(k, "not")
+    push(k, "true")
+    push(k, "false")
+    push(k, "null")
+    # reserved-inert: parsed but not yet evaluated by the runtime
+    push(k, "struct")
+    push(k, "enum")
+    push(k, "trait")
+    push(k, "impl")
+    push(k, "try")
+    push(k, "catch")
+    push(k, "defer")
+    push(k, "throw")
+    push(k, "async")
+    push(k, "await")
+    return k
+}
+
+fn lx_in(list, s) {
+    let i = 0
+    while i < len(list) {
+        if list[i] == s { return true }
+        i = i + 1
+    }
+    return false
+}
+
+# --- operator tables (longest match first) -----------------------------------
+
+fn lx_ops2() {
+    let o = []
+    push(o, "**")
+    push(o, "==")
+    push(o, "!=")
+    push(o, "<=")
+    push(o, ">=")
+    push(o, "&&")
+    push(o, "||")
+    push(o, "?.")
+    push(o, "??")
+    push(o, "+=")
+    push(o, "-=")
+    push(o, "*=")
+    push(o, "/=")
+    push(o, "%=")
+    push(o, "->")
+    return o
+}
+
+fn lx_ops1() {
+    let o = []
+    push(o, "+")
+    push(o, "-")
+    push(o, "*")
+    push(o, "/")
+    push(o, "%")
+    push(o, "=")
+    push(o, "<")
+    push(o, ">")
+    push(o, "!")
+    push(o, "&")
+    push(o, "|")
+    push(o, "^")
+    push(o, "?")
+    push(o, ":")
+    push(o, ";")
+    push(o, ",")
+    push(o, ".")
+    push(o, "(")
+    push(o, ")")
+    push(o, "{")
+    push(o, "}")
+    push(o, "[")
+    push(o, "]")
+    return o
+}
+
+# --- lexer -------------------------------------------------------------------
+
+fn lx_lex(src) {
+    let toks = []
+    let errs = []
+    let n = src.len()
+    let i = 0
+    let line = 1
+    let col = 1
+    let kws = lx_keywords()
+    let ops2 = lx_ops2()
+    let ops1 = lx_ops1()
+
+    while i < n {
+        let c = ord(src, i)
+
+        # newline: significant, runs collapsed to one token
+        if c == 10 {
+            i = i + 1
+            line = line + 1
+            col = 1
+            if len(toks) > 0 {
+                let last = toks[len(toks) - 1]
+                if last[0] != "newline" {
+                    push(toks, ["newline", "", line - 1, 1])
+                }
+            }
+            continue
+        }
+
+        # horizontal whitespace
+        if c == 32 or c == 9 or c == 13 or c == 11 or c == 12 {
+            i = i + 1
+            col = col + 1
+            continue
+        }
+
+        # line comments: # and //
+        if c == 35 or (c == 47 and i + 1 < n and ord(src, i + 1) == 47) {
+            while i < n and ord(src, i) != 10 {
+                i = i + 1
+                col = col + 1
+            }
+            continue
+        }
+
+        # nested block comments: /* /* */ */
+        if c == 47 and i + 1 < n and ord(src, i + 1) == 42 {
+            let start_line = line
+            let start_col = col
+            let depth = 1
+            let closed = false
+            i = i + 2
+            col = col + 2
+            while i < n {
+                let ch = ord(src, i)
+                if ch == 10 {
+                    i = i + 1
+                    line = line + 1
+                    col = 1
+                    continue
+                }
+                if ch == 42 and i + 1 < n and ord(src, i + 1) == 47 {
+                    depth = depth - 1
+                    i = i + 2
+                    col = col + 2
+                    if depth == 0 {
+                        closed = true
+                        break
+                    }
+                    continue
+                }
+                if ch == 47 and i + 1 < n and ord(src, i + 1) == 42 {
+                    depth = depth + 1
+                    i = i + 2
+                    col = col + 2
+                    continue
+                }
+                i = i + 1
+                col = col + 1
+            }
+            if closed == false {
+                push(errs, ["SHX003", "unterminated block comment", start_line, start_col])
+            }
+            continue
+        }
+
+        # identifiers and keywords
+        if lx_is_ident_start(c) {
+            let start_col = col
+            let s = ""
+            while i < n and lx_is_ident_char(ord(src, i)) {
+                s = s + char(ord(src, i))
+                i = i + 1
+                col = col + 1
+            }
+            if lx_in(kws, s) {
+                push(toks, ["keyword", s, line, start_col])
+            } else {
+                push(toks, ["ident", s, line, start_col])
+            }
+            continue
+        }
+
+        # numeric literals: digits [ . digits ] [ (e|E) [+-] digits ]
+        if lx_is_digit(c) {
+            let start_col = col
+            let s = ""
+            while i < n and lx_is_digit(ord(src, i)) {
+                s = s + char(ord(src, i))
+                i = i + 1
+                col = col + 1
+            }
+            let is_float = false
+            if i + 1 < n and ord(src, i) == 46 and lx_is_digit(ord(src, i + 1)) {
+                is_float = true
+                s = s + "."
+                i = i + 1
+                col = col + 1
+                while i < n and lx_is_digit(ord(src, i)) {
+                    s = s + char(ord(src, i))
+                    i = i + 1
+                    col = col + 1
+                }
+            }
+            if i < n and (ord(src, i) == 101 or ord(src, i) == 69) {
+                let j = i + 1
+                if j < n and (ord(src, j) == 43 or ord(src, j) == 45) {
+                    j = j + 1
+                }
+                if j < n and lx_is_digit(ord(src, j)) {
+                    is_float = true
+                    s = s + char(ord(src, i))
+                    i = i + 1
+                    col = col + 1
+                    if ord(src, i) == 43 or ord(src, i) == 45 {
+                        s = s + char(ord(src, i))
+                        i = i + 1
+                        col = col + 1
+                    }
+                    while i < n and lx_is_digit(ord(src, i)) {
+                        s = s + char(ord(src, i))
+                        i = i + 1
+                        col = col + 1
+                    }
+                }
+            }
+            if is_float {
+                push(toks, ["float", s, line, start_col])
+            } else {
+                push(toks, ["int", s, line, start_col])
+            }
+            continue
+        }
+
+        # string literals: "..." with escapes; newlines terminate (SHX002)
+        if c == 34 {
+            let start_line = line
+            let start_col = col
+            i = i + 1
+            col = col + 1
+            let s = ""
+            let closed = false
+            while i < n {
+                let ch = ord(src, i)
+                if ch == 34 {
+                    i = i + 1
+                    col = col + 1
+                    closed = true
+                    break
+                }
+                if ch == 10 {
+                    break
+                }
+                if ch == 92 {
+                    if i + 1 >= n {
+                        break
+                    }
+                    let e = ord(src, i + 1)
+                    if e == 110 {
+                        s = s + "\n"
+                    } else if e == 116 {
+                        s = s + "\t"
+                    } else if e == 114 {
+                        s = s + "\r"
+                    } else if e == 34 {
+                        s = s + "\""
+                    } else if e == 39 {
+                        s = s + "'"
+                    } else if e == 92 {
+                        s = s + "\\"
+                    } else {
+                        push(errs, ["SHX004", "unknown string escape", line, col])
+                        s = s + char(e)
+                    }
+                    i = i + 2
+                    col = col + 2
+                    continue
+                }
+                s = s + char(ch)
+                i = i + 1
+                col = col + 1
+            }
+            if closed == false {
+                push(errs, ["SHX002", "unterminated string literal", start_line, start_col])
+            }
+            push(toks, ["string", s, start_line, start_col])
+            continue
+        }
+
+        # operators, longest match first
+        if i + 1 < n {
+            let two = char(c) + char(ord(src, i + 1))
+            if lx_in(ops2, two) {
+                push(toks, ["op", two, line, col])
+                i = i + 2
+                col = col + 2
+                continue
+            }
+        }
+        let one = char(c)
+        if lx_in(ops1, one) {
+            push(toks, ["op", one, line, col])
+            i = i + 1
+            col = col + 1
+            continue
+        }
+
+        # anything else: diagnostic, recover by skipping one character
+        push(errs, ["SHX001", "unexpected character", line, col])
+        i = i + 1
+        col = col + 1
+    }
+
+    push(toks, ["eof", "", line, col])
+    return [toks, errs]
+}
