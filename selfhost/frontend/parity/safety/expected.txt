@@ -32,3 +32,10 @@ s31_ownership_transfer.mir.json: reject: MZS003: copy of a reference is not allo
 s32_join_conflict.mir.json: reject: MZS003: conflicting mutable/shared borrow (function '__entry', block 3, instruction 0)
 s33_double_end.mir.json: reject: MZS005: double end of borrow (function '__entry', block 0, instruction 3)
 s34_drop_after_loan_ok.mir.json: accept
+s35_loop_reborrow_ok.mir.json: accept
+s36_loop_carried_ok.mir.json: accept
+s37_nested_loops_ok.mir.json: accept
+s38_loop_multi_exit_ok.mir.json: accept
+s39_loop_end_backedge_rej.mir.json: reject: MZS005: use of expired borrow (function '__entry', block 2, instruction 0)
+s40_loop_use_after_end_rej.mir.json: reject: MZS005: double end of borrow (function '__entry', block 2, instruction 0)
+s41_loop_join_conflict_rej.mir.json: reject: MZS003: conflicting mutable/shared borrow (function '__entry', block 4, instruction 0)

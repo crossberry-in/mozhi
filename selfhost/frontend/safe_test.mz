@@ -1,8 +1,11 @@
 # SHF stage 5/6 tests — MZ-Safe ownership (Phase 1) + loans (Phase 2)
 # verifiers (mir_safety.mz + loan.mz + region.mz + borrow_check.mz).
 #
-# Frozen differential: parity/safety/*.mir.json holds 34 interchange
-# documents (s01-s15 ownership, s16-s34 loans/regions);
+# Frozen differential: parity/safety/*.mir.json holds 41 interchange
+# documents (s01-s15 ownership, s16-s34 loans/regions, s35-s41 stage 7
+# loop-precision shapes: re-borrow per iteration, loop-carried loans,
+# nested loops, multi-exit breaks, back-edge ends, post-loop uses, join
+# conflicts);
 # parity/safety/expected.txt holds the NORMATIVE Rust verdicts
 # (tools/safety_oracle over compiler/mir's Phase 1+2 verifier, captured on
 # this machine). This suite asserts the Mozhi port reproduces every
@@ -70,9 +73,9 @@ while ei < expected_lines.len() {
     }
     ei = ei + 1
 }
-assert_eq(corpus_ok + corpus_rej, 34, "corpus: all 34 documents checked")
-assert_eq(corpus_ok, 11, "corpus: eleven accepts (2 ownership + 9 loan forms)")
-assert_eq(corpus_rej, 23, "corpus: twenty-three rejections (13 ownership + 10 loan conflicts)")
+assert_eq(corpus_ok + corpus_rej, 41, "corpus: all 41 documents checked")
+assert_eq(corpus_ok, 15, "corpus: fifteen accepts (2 ownership + 9 loan forms + 4 stage 7 loop shapes)")
+assert_eq(corpus_rej, 26, "corpus: twenty-six rejections (13 ownership + 13 loan/conflict forms incl. 3 stage 7 loop shapes)")
 
 # --- 2. the accept/reject matrix, in-memory -------------------------------------
 

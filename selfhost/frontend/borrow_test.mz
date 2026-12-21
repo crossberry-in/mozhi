@@ -381,4 +381,95 @@ assert_eq(gres.ok, true, "gate: the structural verifier types loan opcodes (stag
 let gsafe = msf_verify(gated)
 assert_eq(gsafe.ok, true, "gate: the safety verifier still accepts the same document")
 
+# --- 8. loop-precision shapes (stage 7; frozen corpus s35-s41) -------------------
+
+# fresh loan per iteration: the borrow re-establishes validity before the
+# use on every path — the must-join at the header must NOT poison it
+expect_accept(bdoc([S_OWN, S_BOOL, S_NUM, S_MUT],
+    [blk([alloc(0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([bm(3, 0, 0), rr(2, 3), eb(3)], jump(1)),
+     blk([consti(2, 0)], ret(2))]),
+    "loop: fresh loan per iteration accepted")
+
+# loan born before the loop, used in the body, ended after the exit
+expect_accept(bdoc([S_OWN, S_BOOL, S_NUM, S_SH],
+    [blk([alloc(0), bs(3, 0, 0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([rr(2, 3)], jump(1)),
+     blk([eb(3), consti(2, 0)], ret(2))]),
+    "loop: loop-carried loan accepted")
+
+# nested loops: outer loan in slot 4 carried across the nest, inner loan
+# re-borrowed into slot 5 each iteration (the frozen s37 shape)
+expect_accept(bdoc([S_OWN, S_OWN, S_BOOL, S_NUM, S_SH, S_MUT],
+    [blk([alloc(0), alloc(1), bs(4, 0, 0)], jump(1)),
+     blk([constb(2, false)], branch(2, 2, 6)),
+     blk([constb(2, false)], branch(2, 3, 5)),
+     blk([bm(5, 1, 1), rr(3, 5), eb(5)], jump(4)),
+     blk([rr(3, 4)], jump(1)),
+     blk([consti(3, 0)], jump(1)),
+     blk([eb(4), consti(3, 0)], ret(3))]),
+    "loop: nested loops accepted")
+
+# multi-exit loop (break shape): loan used before both exits
+expect_accept(bdoc([S_OWN, S_BOOL, S_NUM, S_SH],
+    [blk([alloc(0), bs(3, 0, 0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([rr(2, 3), consti(2, 0)], ret(2)),
+     blk([rr(2, 3), eb(3), consti(2, 0)], ret(2))]),
+    "loop: multi-exit loan accepted")
+
+# end on one back-edge path: the body use is expired from iteration 2 on
+expect_reject(bdoc([S_OWN, S_BOOL, S_NUM, S_SH],
+    [blk([alloc(0), bs(3, 0, 0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([rr(2, 3)], jump(1)),
+     blk([eb(3)], jump(1))]),
+    "loop: end on one back-edge rejected",
+    "MZS005: use of expired borrow (function '__entry', block 2, instruction 0)")
+
+# loan ended inside the loop, used after the loop: expired (fail-closed)
+expect_reject(bdoc([S_OWN, S_BOOL, S_NUM, S_SH],
+    [blk([alloc(0), bs(3, 0, 0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([eb(3)], jump(1)),
+     blk([rr(2, 3), consti(2, 0)], ret(2))]),
+    "loop: use after loop post-end rejected",
+    "MZS005: double end of borrow (function '__entry', block 2, instruction 0)")
+
+# conflicting mut borrow at the loop merge while the loan is used on the
+# other in-loop path
+expect_reject(bdoc([S_OWN, S_BOOL, S_NUM, S_SH, S_MUT],
+    [blk([alloc(0), bs(3, 0, 0)], jump(1)),
+     blk([constb(1, false)], branch(1, 2, 3)),
+     blk([rr(2, 3)], jump(4)),
+     blk([consti(2, 0)], jump(4)),
+     blk([bm(4, 0, 1), eb(3), consti(2, 0)], ret(2))]),
+    "loop: mut borrow at the merge rejected",
+    "MZS003: conflicting mutable/shared borrow (function '__entry', block 4, instruction 0)")
+
+# convergence stress: 50 sequential self-contained loops, a loan borrowed
+# before the first and used in every body — the worklist must converge
+# exactly across the whole chain (no cross-loop interference), then end
+# after the last exit
+let lp_slots = [S_OWN, S_BOOL, S_NUM, S_SH]
+let lp_blocks = [blk([alloc(0), bs(3, 0, 0)], jump(1))]
+let lp = 0
+while lp < 50 {
+    let h = 1 + 3 * lp
+    # header: branch to the body or fall through to the latch
+    push(lp_blocks, blk([constb(1, false)], branch(1, h + 1, h + 2)))
+    # body: the carried loan is used every iteration, then back-edge
+    push(lp_blocks, blk([rr(2, 3)], jump(h)))
+    # latch: falls through to the next loop's header (or the final exit)
+    let nxt = h + 3
+    push(lp_blocks, blk([consti(2, 0)], jump(nxt)))
+    lp = lp + 1
+}
+# the last latch jumps to the exit block (index 1 + 3*50 = 151)
+push(lp_blocks, blk([eb(3), consti(2, 0)], ret(2)))
+assert_eq(lp_blocks.len(), 152, "loop: stress block layout is 152 blocks")
+expect_accept(bdoc(lp_slots, lp_blocks), "loop: 50 chained loops converge")
+
 echo("borrow_test: all assertions passed")

@@ -805,6 +805,191 @@ mod tests {
         assert!(m.is_memory_bearing());
     }
 
+    // ---- stage 7: loop-precision shapes (frozen corpus s35-s41) ------------
+
+    #[test]
+    fn accepts_reborrow_per_iteration_in_loop() {
+        // fresh loan per iteration: the borrow re-establishes validity
+        // before the use on every path (s35)
+        let m = module(vec![
+            block(vec![alloc_x()], Term::Jump(1)),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(
+                vec![
+                    crate::Inst::BorrowMut(4, 0, 0),
+                    crate::Inst::ReadRef(1, 4),
+                    crate::Inst::EndBorrow(4),
+                ],
+                Term::Jump(1),
+            ),
+            ret5(),
+        ]);
+        assert!(m.verify().is_ok());
+    }
+
+    #[test]
+    fn accepts_loop_carried_loan_ended_after_exit() {
+        // loan born before the loop, used in the body, ended after exit (s36)
+        let m = module(vec![
+            block(
+                vec![alloc_x(), crate::Inst::BorrowShared(3, 0, 0)],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(vec![crate::Inst::ReadRef(1, 3)], Term::Jump(1)),
+            block(
+                vec![crate::Inst::EndBorrow(3), crate::Inst::Const(5, Constant::Int(0))],
+                Term::Return(5),
+            ),
+        ]);
+        assert!(m.verify().is_ok());
+    }
+
+    #[test]
+    fn accepts_nested_loops_inner_reborrow_outer_carried() {
+        // inner loop re-borrows slot 4 each iteration; the outer loop
+        // carries loan 3 across the whole nest (s37)
+        let m = module(vec![
+            block(
+                vec![
+                    alloc_x(),
+                    crate::Inst::AllocOwned(6, crate::Scalar::Number),
+                    crate::Inst::BorrowShared(3, 0, 0),
+                ],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 6 },
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 3, no: 5 },
+            ),
+            block(
+                vec![
+                    crate::Inst::BorrowMut(4, 6, 1),
+                    crate::Inst::ReadRef(1, 4),
+                    crate::Inst::EndBorrow(4),
+                ],
+                Term::Jump(4),
+            ),
+            block(vec![crate::Inst::ReadRef(1, 3)], Term::Jump(1)),
+            block(vec![crate::Inst::Const(1, Constant::Int(0))], Term::Jump(1)),
+            block(
+                vec![crate::Inst::EndBorrow(3), crate::Inst::Const(5, Constant::Int(0))],
+                Term::Return(5),
+            ),
+        ]);
+        assert!(m.verify().is_ok());
+    }
+
+    #[test]
+    fn accepts_multi_exit_loop_uses_before_both_exits() {
+        // loan used before both exits, ended only after (s38)
+        let m = module(vec![
+            block(
+                vec![alloc_x(), crate::Inst::BorrowShared(3, 0, 0)],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(
+                vec![crate::Inst::ReadRef(1, 3), crate::Inst::Const(5, Constant::Int(0))],
+                Term::Return(5),
+            ),
+            block(
+                vec![
+                    crate::Inst::ReadRef(1, 3),
+                    crate::Inst::EndBorrow(3),
+                    crate::Inst::Const(5, Constant::Int(0)),
+                ],
+                Term::Return(5),
+            ),
+        ]);
+        assert!(m.verify().is_ok());
+    }
+
+    #[test]
+    fn rejects_end_on_one_backedge_use_in_body() {
+        // the loan is ended on one back-edge path, so the body use is
+        // expired from the second iteration on (s39, fail-closed)
+        let m = module(vec![
+            block(
+                vec![alloc_x(), crate::Inst::BorrowShared(3, 0, 0)],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(vec![crate::Inst::ReadRef(1, 3)], Term::Jump(1)),
+            block(vec![crate::Inst::EndBorrow(3)], Term::Jump(1)),
+        ]);
+        let e = m.verify().unwrap_err();
+        assert!(e.contains("MZS005"), "{e}");
+    }
+
+    #[test]
+    fn rejects_end_in_loop_use_after_loop() {
+        // the loan ends inside the loop; a use after the loop is expired
+        // (s40, fail-closed)
+        let m = module(vec![
+            block(
+                vec![alloc_x(), crate::Inst::BorrowShared(3, 0, 0)],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(vec![crate::Inst::EndBorrow(3)], Term::Jump(1)),
+            block(
+                vec![crate::Inst::ReadRef(1, 3), crate::Inst::Const(5, Constant::Int(0))],
+                Term::Return(5),
+            ),
+        ]);
+        let e = m.verify().unwrap_err();
+        assert!(e.contains("MZS005"), "{e}");
+    }
+
+    #[test]
+    fn rejects_mut_borrow_at_loop_merge_while_loan_used_on_other_path() {
+        // the shared loan is used on one in-loop path and the mutable
+        // borrow sits at the join (s41)
+        let m = module(vec![
+            block(
+                vec![alloc_x(), crate::Inst::BorrowShared(3, 0, 0)],
+                Term::Jump(1),
+            ),
+            block(
+                vec![crate::Inst::Const(2, Constant::Bool(false))],
+                Term::Branch { cond: 2, yes: 2, no: 3 },
+            ),
+            block(vec![crate::Inst::ReadRef(1, 3)], Term::Jump(4)),
+            block(vec![crate::Inst::Const(1, Constant::Int(0))], Term::Jump(4)),
+            block(
+                vec![
+                    crate::Inst::BorrowMut(4, 0, 1),
+                    crate::Inst::EndBorrow(3),
+                    crate::Inst::Const(5, Constant::Int(0)),
+                ],
+                Term::Return(5),
+            ),
+        ]);
+        let e = m.verify().unwrap_err();
+        assert!(e.contains("MZS003"), "{e}");
+        assert!(e.contains("conflicting mutable/shared borrow"), "{e}");
+    }
+
     #[test]
     fn scalar_module_takes_loan_fast_path() {
         let m = Module {

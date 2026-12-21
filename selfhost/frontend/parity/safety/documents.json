@@ -33,6 +33,13 @@
   "s31_ownership_transfer",
   "s32_join_conflict",
   "s33_double_end",
-  "s34_drop_after_loan_ok"
+  "s34_drop_after_loan_ok",
+  "s35_loop_reborrow_ok",
+  "s36_loop_carried_ok",
+  "s37_nested_loops_ok",
+  "s38_loop_multi_exit_ok",
+  "s39_loop_end_backedge_rej",
+  "s40_loop_use_after_end_rej",
+  "s41_loop_join_conflict_rej"
  ]
 }
