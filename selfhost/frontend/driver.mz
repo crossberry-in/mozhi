@@ -169,18 +169,18 @@ fn drv_verify_text(text) {
     # native validator (std/json's own dependency)
     let chk = json_native.validate(text)
     if !chk.valid {
-        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON: " + chk.error, 0, 0]], "stats": {}}
+        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON: " + chk.error, 0, 0]], "warnings": [], "stats": {}}
     }
     let doc = json.parse(text)
     if typeof(doc) != "map" {
-        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON", 0, 0]], "stats": {}}
+        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON", 0, 0]], "warnings": [], "stats": {}}
     }
     if !doc.has("format") or doc["format"] != "mozhi-mir-interchange" {
-        return {"ok": false, "errors": [["DRV003", "not a mozhi-mir-interchange document", 0, 0]], "stats": {}}
+        return {"ok": false, "errors": [["DRV003", "not a mozhi-mir-interchange document", 0, 0]], "warnings": [], "stats": {}}
     }
     let version = doc["version"]
     if version != 1 {
-        return {"ok": false, "errors": [["DRV002", "unsupported interchange version " + string(version) + " for scalar verification", 0, 0]], "stats": {}}
+        return {"ok": false, "errors": [["DRV002", "unsupported interchange version " + string(version) + " for scalar verification", 0, 0]], "warnings": [], "stats": {}}
     }
     let v = mc_module(doc)
     let errors = []
@@ -189,7 +189,7 @@ fn drv_verify_text(text) {
         push(errors, ["SHM010", v.errors[i], 0, 0])
         i = i + 1
     }
-    return {"ok": v.ok, "errors": errors, "stats": drv_module_stats(doc, 0, 0)}
+    return {"ok": v.ok, "errors": errors, "warnings": [], "stats": drv_module_stats(doc, 0, 0)}
 }
 
 # --- diagnostic rendering ------------------------------------------------------
