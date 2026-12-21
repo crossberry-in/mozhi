@@ -93,14 +93,14 @@ Mozhi remains a Mozhi-written programming language and compiler. Other languages
 | Core component | Status |
 |---|---|
 | Lexer | **`.mz` — `selfhost/frontend/lexer.mz` (stage 3 complete: production token set incl. `=>`/`...`, UTF-8 byte-safe strings, tested)** |
-| Parser + AST | **`.mz` — `selfhost/frontend/parser.mz` (stage 3 complete: full production grammar incl. match + rest params; differential-tested against the production parser on 47 files, 3,668 assertions — see `docs/SELFHOST_STAGE3.md`)** |
-| Semantic / types | `.mz` — planned; MZ-Safe Phases 2–5 land here |
-| MIR generation | `.mz` — planned (`native/mir_model.mz` already models opcodes in Mozhi) |
-| MIR verification | `.mz` — `native/mir_verify.mz` (complete, differential-tested) |
+| Parser + AST | **`.mz` — `selfhost/frontend/parser.mz` (stage 3 complete: full production grammar incl. match + rest params; differential-tested against the production parser on 47 files — see `docs/SELFHOST_STAGE3.md`; stage 4 adds additive annotation/lexeme capture and int64-exact integers)** |
+| Semantic / types | **`.mz` — `selfhost/frontend/semantic.mz` (stage 4 complete: symbol table, scopes, SHS001–012 diagnostics, conservative type lattice, annotation contracts; zero errors on the 39-file corpus)** |
+| MIR generation | **`.mz` — `selfhost/frontend/mir.mz` (stage 4 complete: scalar-profile lowering, interchange v1 writer, IEEE-754 bit derivation; 8 corpus programs byte-identical to `mz export`)** |
+| MIR verification | **`.mz` — frontend `selfhost/frontend/mir_check.mz` (stage 4, verifies every lowered module; backend `native/mir_verify.mz` unchanged)** |
 | Ownership/borrow checker | `.mz` — MZ-Safe track; Rust verifier is the bootstrap oracle |
 | Optimizer | `.mz` — backend passes exist in `native/opt_*.mz`; frontend IR passes planned |
 | Native code generator | `.mz` — `native/target_{x86_64,arm64,riscv64}.mz` (working, differential-tested) |
-| Compiler driver | `.mz` — planned |
+| Compiler driver | `.mz` — planned (stage 5) |
 | Runtime architecture | `.mz` — planned; OS access via external packages/FFI |
 | Bootstrap logic | `.mz` — planned (Phase 4 of the self-hosting roadmap) |
 
