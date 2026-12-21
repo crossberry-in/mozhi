@@ -1231,10 +1231,13 @@ fn ml_f64_bits(v) {
         return "fff0000000000000"
     }
     let sign = 0
-    let a = v
+    # force float arithmetic: the substrate divides integers integrally, so
+    # an int input (e.g. a large int constant) must be widened before the
+    # normalization loop or every / 2 truncates
+    let a = v + 0.0
     if v < 0 {
         sign = 1
-        a = -v
+        a = -a
     }
     if a == 0 {
         if sign == 1 {

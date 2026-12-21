@@ -1,0 +1,302 @@
+# SHF stage 5 — reference scalar-MIR evaluator (frontend execution engine).
+#
+# Executes the interchange-shaped module map (the same structure
+# mir.mz lowers to, mir_check.mz verifies, and the optimizer transforms)
+# directly in Mozhi. Purpose: semantic-equivalence validation of the
+# optimizer (opt_equiv_test.mz compares observable behavior before and
+# after optimization) and the first Mozhi-implemented execution engine
+# for the frontend's MIR — the shape the bootstrap stage will consume.
+#
+# Scope = the scalar interchange v1 profile exactly (mir.mz header):
+#   const (int | int_str | float_bits | bool | string), copy, binary
+#   (add sub mul div rem eq ne lt le gt ge), truthy, not, neg, call
+#   (user functions by index), print; return / jump / branch terminators.
+# A verified module never branches on a non-Bool slot and never prints
+# through anything but print, so the evaluator rejects those defensively.
+#
+# Known, documented limits (not silent gaps):
+#   - int_str constants above 2^53 are accumulated digit-by-digit in f64,
+#     which can differ from correctly-rounded decimal parsing by ulps.
+#     The scalar test corpus stays inside the exact range.
+#   - exp==2047 float_bits (inf/nan) is rejected: the lowering already
+#     rejects non-finite literals, so verified modules cannot carry them.
+#
+# Prefix: `msi_`.
+
+import mir_model
+
+# --- budgets ------------------------------------------------------------------
+
+fn msi_max_steps() { return 2000000 }
+fn msi_max_output() { return 1000 }
+fn msi_max_depth() { return 128 }
+
+# --- IEEE-754 reconstruction (inverse of mir.mz ml_f64_bits) ------------------
+
+fn msi_hex_val(c) {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    return -1
+}
+
+# 16 lowercase hex digits -> f64 value. Returns null for inf/nan patterns.
+fn msi_bits_to_f64(bits) {
+    let h = msi_hex_val(ord(bits, 0)) * 256 + msi_hex_val(ord(bits, 1)) * 16 + msi_hex_val(ord(bits, 2))
+    let sign = h >= 2048
+    let exp = h
+    if sign { exp = h - 2048 }
+    let mant = 0
+    let i = 3
+    while i < 16 {
+        mant = mant * 16 + msi_hex_val(ord(bits, i))
+        i = i + 1
+    }
+    if exp == 2047 {
+        return null
+    }
+    # force float arithmetic: the substrate divides integers integrally
+    let two52 = 4503599627370496
+    let mf = mant + 0.0
+    let t52 = two52 + 0.0
+    let v = 0.0
+    if exp == 0 {
+        v = mf / t52 / pow(2, 1022)
+    } else {
+        v = (1 + mf / t52) * pow(2, exp - 1023)
+    }
+    if sign { v = -v }
+    return v
+}
+
+# --- const materialization ----------------------------------------------------
+
+fn msi_const_value(prog, value) {
+    let tag = value.has("int")
+    if tag { return value.int }
+    if value.has("int_str") {
+        let s = value.int_str
+        let acc = 0
+        let i = 0
+        while i < s.len() {
+            let c = ord(s, i)
+            if c < 48 or c > 57 { return null }
+            acc = acc * 10 + (c - 48)
+            i = i + 1
+        }
+        return acc
+    }
+    if value.has("float_bits") {
+        return msi_bits_to_f64(value.float_bits)
+    }
+    if value.has("bool") {
+        return value.bool
+    }
+    if value.has("string") {
+        let idx = value.string
+        if idx >= prog.strings.len() { return null }
+        return prog.strings[idx]
+    }
+    return null
+}
+
+# --- frames -------------------------------------------------------------------
+
+fn msi_frame(prog, fnidx, args) {
+    let f = prog.functions[fnidx]
+    let slots = []
+    let si = 0
+    while si < f.slots.len() {
+        push(slots, 0)
+        si = si + 1
+    }
+    let ai = 0
+    while ai < args.len() {
+        slots[ai] = args[ai]
+        ai = ai + 1
+    }
+    return {"fidx": fnidx, "slots": slots, "b": 0, "i": 0, "ret_dst": -1, "ret_b": 0, "ret_i": 0}
+}
+
+# --- binary operations --------------------------------------------------------
+
+fn msi_binary(op, a, b, errors) {
+    if op == "add" { return a + b }
+    if op == "sub" { return a - b }
+    if op == "mul" { return a * b }
+    if op == "div" { return a / b }
+    if op == "rem" { return a % b }
+    if op == "eq" { return a == b }
+    if op == "ne" { return a != b }
+    if op == "lt" { return a < b }
+    if op == "le" { return a <= b }
+    if op == "gt" { return a > b }
+    if op == "ge" { return a >= b }
+    push(errors, "msi: unknown binary op '" + op + "'")
+    return null
+}
+
+# --- the execution loop -------------------------------------------------------
+
+# Runs prog (verified scalar module) from the entry function.
+# opts may carry max_steps / max_output / max_depth; budget exhaustion is
+# reported as truncated=true with ok=true — bounded execution, not failure.
+# Returns {"ok", "errors", "output", "ret", "steps", "truncated"}.
+fn msi_run(prog, opts) {
+    let errors = []
+    let output = []
+    let max_steps = msi_max_steps()
+    let max_output = msi_max_output()
+    let max_depth = msi_max_depth()
+    if opts.has("max_steps") { max_steps = opts.max_steps }
+    if opts.has("max_output") { max_output = opts.max_output }
+    if opts.has("max_depth") { max_depth = opts.max_depth }
+
+    let fns = prog.functions
+    if prog.entry >= fns.len() {
+        push(errors, "msi: entry out of bounds")
+        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": 0, "truncated": false}
+    }
+
+    let stack = [msi_frame(prog, prog.entry, [])]
+    let steps = 0
+    let truncated = false
+    let ret = null
+    let done = false
+
+    while !done {
+        if stack.len() == 0 {
+            done = true
+            continue
+        }
+        let t = stack.len() - 1
+        let frame = stack[t]
+        let f = fns[frame.fidx]
+        if frame.b >= f.blocks.len() {
+            push(errors, "msi: block out of bounds in '" + f.name + "'")
+            return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+        }
+        let block = f.blocks[frame.b]
+        let value = null
+        let action = ""
+
+        if frame.i < block.instructions.len() {
+            let inst = block.instructions[frame.i]
+            let op = inst.op
+            if op == "const" {
+                value = msi_const_value(prog, inst.value)
+                if value == null {
+                    push(errors, "msi: bad constant in '" + f.name + "'")
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "set"
+            } else if op == "copy" {
+                value = frame.slots[inst.src]
+                action = "set"
+            } else if op == "truthy" {
+                let src = frame.slots[inst.src]
+                if typeof(src) != "boolean" {
+                    push(errors, "msi: truthy of non-Bool in '" + f.name + "' block " + string(frame.b) + " inst " + string(frame.i))
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                value = src
+                action = "set"
+            } else if op == "not" {
+                value = !frame.slots[inst.src]
+                action = "set"
+            } else if op == "neg" {
+                value = -frame.slots[inst.src]
+                action = "set"
+            } else if mop_is_bin(op) {
+                value = msi_binary(op, frame.slots[inst.lhs], frame.slots[inst.rhs], errors)
+                if value == null and errors.len() > 0 {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "set"
+            } else if op == "print" {
+                push(output, string(frame.slots[inst.src]))
+                if output.len() >= max_output {
+                    truncated = true
+                    done = true
+                }
+                action = "none"
+            } else if op == "call" {
+                if inst.function >= fns.len() {
+                    push(errors, "msi: call out of bounds in '" + f.name + "'")
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                let callee = fns[inst.function]
+                let args = []
+                let ai = 0
+                while ai < callee.params {
+                    args.push(frame.slots[inst.args[ai]])
+                    ai = ai + 1
+                }
+                frame.ret_dst = inst.dst
+                frame.ret_b = frame.b
+                frame.ret_i = frame.i + 1
+                if stack.len() >= max_depth {
+                    push(errors, "msi: call depth budget exceeded")
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                stack[t] = frame
+                push(stack, msi_frame(prog, inst.function, args))
+                action = "jumped"
+            } else {
+                push(errors, "msi: unknown opcode '" + op + "'")
+                return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+            }
+
+            if action == "set" {
+                frame.slots[inst.dst] = value
+            }
+            if action != "jumped" {
+                frame.i = frame.i + 1
+                stack[t] = frame
+            }
+        } else {
+            let term = block.term
+            if term.op == "return" {
+                ret = frame.slots[term.slot]
+                pop(stack)
+                if stack.len() > 0 {
+                    let ct = stack.len() - 1
+                    let caller = stack[ct]
+                    caller.slots[caller.ret_dst] = ret
+                    caller.b = caller.ret_b
+                    caller.i = caller.ret_i
+                    stack[ct] = caller
+                } else {
+                    done = true
+                }
+            } else if term.op == "jump" {
+                frame.b = term.block
+                frame.i = 0
+                stack[t] = frame
+            } else if term.op == "branch" {
+                let cond = frame.slots[term.cond]
+                if typeof(cond) != "boolean" {
+                    push(errors, "msi: branch on non-Bool in '" + f.name + "' block " + string(frame.b) + " inst " + string(frame.i) + " cond slot " + string(term.cond))
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                if cond {
+                    frame.b = term.yes
+                } else {
+                    frame.b = term.no
+                }
+                frame.i = 0
+                stack[t] = frame
+            } else {
+                push(errors, "msi: unknown terminator '" + term.op + "'")
+                return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+            }
+        }
+
+        steps = steps + 1
+        if steps >= max_steps {
+            truncated = true
+            done = true
+        }
+    }
+
+    return {"ok": true, "errors": errors, "output": output, "ret": ret, "steps": steps, "truncated": truncated}
+}
