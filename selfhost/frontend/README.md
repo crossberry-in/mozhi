@@ -13,6 +13,10 @@ compiler: it must never be reimplemented in Rust/C/C++.
 | 3. Semantic / types | `semantic.mz` | **complete (stage 4: symbol table, scopes, SHS001–012, conservative type lattice, annotation contracts)** |
 | 4. MIR lowering | `mir.mz` | **complete (stage 4: scalar-profile lowering, interchange v1 writer, IEEE-754 bit derivation)** |
 | 5. MIR verification | `mir_check.mz` | **complete (stage 4: budgets, slot typing, reachability, must-init)** |
+| 6. Optimizer | `opt.mz` + `opt_copy_prop.mz` | **complete (stage 5: O0–O3 dispatcher reusing the backend passes through the `mir_model`/`util` adapter shims; copy propagation is new; verify-after-every-pass with rollback)** |
+| 7. Reference evaluator | `mir_interp.mz` | **complete (stage 5: executes interchange-shaped modules; powers the optimizer equivalence proof)** |
+| 8. MZ-Safe Phase 1 | `mir_safety.mz` | **complete (stage 5: ownership verifier port — v2 documents verified, MZS001/002/005/008, drop elaboration; differential-tested against the Rust oracle)** |
+| 9. Compiler driver | `driver.mz` + `mzc.mz` | **complete (stage 5: `check`/`build`/`export`/`verify` CLI behind the mz contract, structured diagnostics, exit codes)** |
 
 Stage reports: `docs/SELFHOST_STAGE3.md`, `docs/SELFHOST_STAGE4.md`.
 
@@ -122,7 +126,30 @@ cd selfhost/frontend
 ../../interpreter/build/mozhi selfhost_dogfood_test.mz semir
 ../../interpreter/build/mozhi selfhost_dogfood_test.mz t1
 ../../interpreter/build/mozhi selfhost_dogfood_test.mz t2
+../../interpreter/build/mozhi selfhost_dogfood_test.mz s5
+../../interpreter/build/mozhi opt_adapters_test.mz         # backend passes reused through the adapter shims
+../../interpreter/build/mozhi opt_test.mz                  # copy propagation + O0-O3 dispatcher
+../../interpreter/build/mozhi opt_equiv_test.mz            # optimizer semantic equivalence (O0 == O1 == O2 == O3)
+../../interpreter/build/mozhi driver_test.mz               # compiler driver + artifact round trips
+../../interpreter/build/mozhi safe_test.mz                 # MZ-Safe Phase 1 vs the frozen Rust oracle verdicts
+../../interpreter/build/mozhi selfhost_pipeline_test.mz    # end-to-end: file -> artifact -> verify -> execute
 # -> ...: all assertions passed
+```
+
+The self-hosted CLI (stage 5):
+
+```sh
+../../interpreter/build/mozhi mzc.mz check  parity/p01_arith.mz
+../../interpreter/build/mozhi mzc.mz build  parity/p01_arith.mz -O2 -o /tmp/p01.mir.json
+../../interpreter/build/mozhi mzc.mz export parity/p01_arith.mz
+../../interpreter/build/mozhi mzc.mz verify /tmp/p01.mir.json
+# exit codes: 0 success, 1 diagnostics (CLI001), 2 misuse (CLI003)
+```
+
+The live MZ-Safe differential (Rust oracle vs the Mozhi port; needs cargo):
+
+```sh
+python3 tools/run_safety_differential.py   # offline cargo build; verdicts are diffed line-by-line
 ```
 
 The differential harnesses compare the SHF parse inventory against
@@ -135,8 +162,29 @@ per-file ASTs until exit and the package has outgrown one process's memory
 budget. `parser.mz`, `semantic.mz` and `mir.mz` parsing themselves with
 zero errors are the self-hosting milestone checks.
 
+## Stage 5 notes
+
+- **Adapter shims** (`mir_model.mz`, `util.mz`): plain imports resolve
+  against the process CWD (probe-verified), so the backend passes are
+  loaded through these two files, which forward every call to the real
+  `native/` modules via script-dir-relative file-path imports. The
+  optimization algorithms stay single-sourced in `native/`.
+- **`opt_dead_code.mz` bug fixed (stage 5):** terminator reads were
+  collected inside the per-instruction loop, so values whose only uses
+  were empty blocks' return/branch terminators were deleted as dead. The
+  backend selftest and the stage 5 equivalence tests cover the fix.
+- **`ml_f64_bits` int-input bug fixed (stage 5):** the normalization loop
+  used the substrate's integer division for int inputs; float literals
+  were unaffected (which is why the frozen interchange parity passed).
+- The frozen inventory (`native_inventory.mz`) was regenerated with the
+  production-parse oracle so the stage 5 files are covered by the same
+  production-parse differential as stages 1-4 (70 files, 639 functions).
+
 ## Next stages (in order)
 
-1. Driver: `build`/`verify` surface behind the existing `mz` CLI contract.
-2. Optimizer integration with `native/opt_*.mz`.
-3. MZ-Safe Phase 2 ownership checks landing in the semantic layer.
+1. MZ-Safe Phase 2 (loans/regions, NLL) — the Phase 1 rules are now
+   available on both sides of the Rust/Mozhi differential.
+2. Bootstrap: compile the frontend with itself (the evaluator is the
+   seed execution engine for owned MIR).
+3. Extend the interchange beyond the scalar profile (arrays/maps opcodes)
+   as a backend project.
