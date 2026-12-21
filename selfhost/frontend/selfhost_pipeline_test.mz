@@ -1,0 +1,103 @@
+# SHF stage 5 — self-hosting pipeline regression (mission Phase D).
+#
+# The full Mozhi-implemented pipeline, exercised end to end through the
+# driver's file surface:
+#
+#   parity program (.mz file)
+#     -> drv_build_file (lex -> parse -> semantic -> lower -> interchange)
+#     -> artifact written to disk (byte-identical interchange v1)
+#     -> drv_verify_text re-loads and structurally verifies the artifact
+#     -> msf_verify (the MZ-Safe verifier) independently accepts it
+#     -> the artifact round-trips through JSON and EXECUTES correctly
+#        (the evaluator runs the reloaded module; output identical to the
+#        in-process module)
+#     -> drv_build_file -O2 -> the optimized artifact verifies and executes
+#        identically
+#
+# This is the self-hosting regression: the frontend compiles files the way
+# a compiler driver must, the artifacts survive a disk round trip, and two
+# independent Mozhi verifiers agree on every artifact.
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi selfhost_pipeline_test.mz
+
+import json
+import lexer
+import parser
+import semantic
+import mir
+import mir_check
+import mir_safety
+import mir_interp
+import driver
+
+fn outs_equal(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+let programs = ["p01_arith", "p02_float", "p04_elseif", "p05_logic",
+                "p07_break", "p09_neg", "p10_multi"]
+
+let pi = 0
+while pi < programs.len() {
+    let name = programs[pi]
+    let path = "parity/" + name + ".mz"
+
+    # 1. build at O0
+    let b0 = drv_build_file(path, {})
+    assert_eq(b0.ok, true, name + ": driver build O0 ok")
+    assert_eq(b0.stage, "done", name + ": driver stage done")
+    assert_eq(b0.stats.functions > 0, true, name + ": stats populated")
+
+    # 2. the artifact is the byte-identical interchange of the module
+    let inproc = ml_to_interchange(b0.module)
+    assert_eq(read_file(b0.artifact), inproc, name + ": artifact byte-identical")
+
+    # 3. the driver re-verifies the artifact from disk
+    let v0 = drv_verify_text(read_file(b0.artifact))
+    assert_eq(v0.ok, true, name + ": driver verifies artifact")
+    assert_eq(v0.stats.functions, b0.stats.functions, name + ": artifact stats match")
+
+    # 4. the MZ-Safe verifier independently accepts the v1 artifact
+    let s0 = msf_verify(json.parse(read_file(b0.artifact)))
+    assert_eq(s0.ok, true, name + ": safety verifier accepts artifact")
+
+    # 5. the artifact executes correctly after the JSON round trip
+    let reloaded = json.parse(read_file(b0.artifact))
+    let e0 = msi_run(b0.module, {"max_output": 100})
+    let er0 = msi_run(reloaded, {"max_output": 100})
+    assert_eq(er0.ok, true, name + ": reloaded artifact executes")
+    assert_eq(outs_equal(e0.output, er0.output), true, name + ": round trip preserves behavior")
+
+    # 6. build at O2: optimized artifact verifies and executes identically
+    let b2 = drv_build_file(path, {"level": "O2"})
+    assert_eq(b2.ok, true, name + ": driver build O2 ok")
+    let v2 = drv_verify_text(read_file(b2.artifact))
+    assert_eq(v2.ok, true, name + ": driver verifies optimized artifact")
+    let s2 = msf_verify(json.parse(read_file(b2.artifact)))
+    assert_eq(s2.ok, true, name + ": safety verifier accepts optimized artifact")
+    let er2 = msi_run(json.parse(read_file(b2.artifact)), {"max_output": 100})
+    assert_eq(outs_equal(e0.output, er2.output), true, name + ": optimized artifact behaves identically")
+
+    pi = pi + 1
+}
+
+# the driver classifies importing programs exactly like the production
+# scalar frontend: imports exceed the scalar interchange profile (SHM001)
+write_file("/tmp/s5_pipeline_importer.mz", "import math\necho(math.abs(-2))\n")
+let bimp = drv_build_file("/tmp/s5_pipeline_importer.mz", {})
+assert_eq(bimp.ok, false, "pipeline: importing program refused by the scalar profile")
+assert_eq(bimp.stage, "lower", "pipeline: refusal at the lowering stage")
+assert_eq(bimp.errors[0][0], "SHM001", "pipeline: SHM001 classification")
+
+# a broken artifact is refused with a structured diagnostic, not a crash
+let bad = drv_verify_text("{\"format\":\"mozhi-mir-interchange\",\"version\":1,\"entry\":0,\"strings\":[],\"functions\":[{\"name\":\"__entry\",\"params\":0,\"slots\":[\"Number\"],\"blocks\":[{\"instructions\":[{\"op\":\"selfdestruct\",\"dst\":0}],\"term\":{\"op\":\"return\",\"slot\":0}}]}]}")
+assert_eq(bad.ok, false, "pipeline: invalid opcode refused")
+assert_eq(bad.errors[0][0], "SHM010", "pipeline: SHM010 wrapper code")
+
+echo("selfhost_pipeline_test: all assertions passed (" + string(programs.len()) + " programs x 6 checks)")
