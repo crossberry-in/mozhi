@@ -83,12 +83,26 @@ assert_eq(nsem_ok == nchecked, true, "corpus: every checked file analyzed clean"
 # stage 5 cross-module frontend functions: the frozen inventory predates the
 # stage 5 files, so the plain-import bindings they rely on are modeled here
 # exactly like the corpus extern above
+# stage 6 cross-module frontend functions (same modeling as the stage 5
+# names: the frozen inventory predates the loan checker's modules)
+let s6_names = ["rg_max_regions", "rg_region_ok", "rg_ref_parts", "rg_is_ref",
+                "rg_ref_kind", "rg_ref_inner", "rg_ref_name",
+                "ln_facts", "ln_all", "ln_copy", "ln_intersect", "ln_union",
+                "ln_eq", "ln_term_edges", "ln_is_refs", "ln_registry",
+                "ln_has_loan_ops", "ln_validity_solve", "ln_relevance_solve",
+                "ln_relevance_snaps",
+                "bc_at", "bc_slot_facts", "bc_live_loan_on", "bc_check"]
 let s5_names = ["lx_lex", "pa_parse", "se_check", "ml_lower", "ml_to_interchange",
                 "oft_run", "ocp_module", "msf_verify", "msf_elaborate_drops", "drv_compile_source", "drv_build_file", "drv_verify_text", "drv_render"]
 let s5i = 0
 while s5i < len(s5_names) {
     extern[s5_names[s5i]] = 1
     s5i = s5i + 1
+}
+let s6i = 0
+while s6i < len(s6_names) {
+    extern[s6_names[s6i]] = 1
+    s6i = s6i + 1
 }
 
 let self_files = ["selfhost/frontend/lexer.mz", "selfhost/frontend/parser.mz",
@@ -97,6 +111,8 @@ let self_files = ["selfhost/frontend/lexer.mz", "selfhost/frontend/parser.mz",
                   "selfhost/frontend/mir_model.mz", "selfhost/frontend/util.mz",
                   "selfhost/frontend/opt_copy_prop.mz", "selfhost/frontend/opt.mz",
                   "selfhost/frontend/mir_interp.mz", "selfhost/frontend/mir_safety.mz",
+                  "selfhost/frontend/region.mz", "selfhost/frontend/loan.mz",
+                  "selfhost/frontend/borrow_check.mz",
                   "selfhost/frontend/driver.mz", "selfhost/frontend/mzc.mz",
                   "selfhost/frontend/safety_corpus_run.mz"]
 let si = 0

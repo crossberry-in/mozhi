@@ -1,0 +1,373 @@
+# SHF stage 6 tests — Phase 2 borrow checking beyond the frozen corpus.
+#
+# Covers what the frozen corpus does not: the in-memory NLL matrix,
+# malformed-MIR rejections, borrow stress (many sequential loans), large
+# CFG scalability (loan liveness over a long block chain), and the
+# optimizer/driver feature gates (fail-closed rejection of loan-bearing
+# programs by the structural verifier, which stays Stage 4-frozen).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi borrow_test.mz
+
+import mir_safety
+import opt
+
+# --- helpers ---------------------------------------------------------------------
+
+fn bdoc(slots, blocks) {
+    return {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+            "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": slots, "blocks": blocks}]}
+}
+
+fn blk(insts, term) {
+    return {"instructions": insts, "term": term}
+}
+
+fn ret(slot) { return {"op": "return", "slot": slot} }
+fn jump(b) { return {"op": "jump", "block": b} }
+fn branch(c, y, n) { return {"op": "branch", "cond": c, "yes": y, "no": n} }
+fn alloc(d) { return {"op": "alloc_owned", "dst": d, "type": "Number"} }
+fn bs(d, s, r) { return {"op": "borrow_shared", "dst": d, "src": s, "region": r} }
+fn bm(d, s, r) { return {"op": "borrow_mut", "dst": d, "src": s, "region": r} }
+fn rr(d, b) { return {"op": "read_ref", "dst": d, "ref": b} }
+fn eb(b) { return {"op": "end_borrow", "ref": b} }
+fn consti(d, v) { return {"op": "const", "dst": d, "value": {"int": v}} }
+fn constb(d, v) { return {"op": "const", "dst": d, "value": {"bool": v}} }
+fn mov(d, s) { return {"op": "move", "dst": d, "src": s} }
+fn drop(s) { return {"op": "drop", "slot": s} }
+
+let S_OWN = "Owned:Number"
+let S_NUM = "Number"
+let S_BOOL = "Bool"
+let S_SH = "Ref:Shared:Number"
+let S_MUT = "Ref:Mut:Number"
+
+fn expect_accept(doc, label) {
+    let r = msf_verify(doc)
+    assert_eq(r.ok, true, label + ": expected accept")
+    if r.error != "" {
+        fail(label + ": accept carries an error: " + r.error)
+    }
+    return r
+}
+
+fn expect_reject(doc, label, want) {
+    let r = msf_verify(doc)
+    assert_eq(r.ok, false, label + ": expected reject")
+    assert_eq(r.error, want, label + ": exact diagnostic")
+    return r
+}
+
+# --- 1. NLL acceptance matrix (in-memory) ----------------------------------------
+
+# single shared borrow, read through it, end it
+expect_accept(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), rr(1, 2), eb(2), consti(1, 0)], ret(1))]),
+    "nll: single shared borrow")
+
+# shared + shared coexist
+expect_accept(bdoc([S_OWN, S_NUM, S_SH, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), bs(3, 0, 1), rr(1, 2), rr(1, 3), eb(2), eb(3), consti(1, 0)], ret(1))]),
+    "nll: multiple shared borrows")
+
+# an unused loan dies immediately after its borrow (pure NLL acceptance)
+expect_accept(bdoc([S_OWN, S_NUM, S_SH, S_MUT],
+    [blk([alloc(0), bs(2, 0, 0), bm(3, 0, 1), rr(1, 3), eb(3), consti(1, 0)], ret(1))]),
+    "nll: unused shared loan does not conflict with a later mut borrow")
+
+# sequential mutable borrows through fresh slots
+expect_accept(bdoc([S_OWN, S_NUM, S_MUT, S_MUT],
+    [blk([alloc(0), bm(2, 0, 0), rr(1, 2), eb(2), bm(3, 0, 1), rr(1, 3), eb(3), consti(1, 0)], ret(1))]),
+    "nll: sequential mutable borrows")
+
+# nested regions: two overlapping shared loans, reverse-order ends
+expect_accept(bdoc([S_OWN, S_NUM, S_SH, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), bs(3, 0, 1), rr(1, 2), rr(1, 3), eb(3), eb(2), consti(1, 0)], ret(1))]),
+    "nll: nested valid regions")
+
+# a loan that survives a call to another function of the same module
+expect_accept({"format": "mozhi-mir-interchange", "version": 2, "entry": 0, "strings": [],
+    "functions": [
+        {"name": "__entry", "params": 0, "slots": [S_OWN, S_NUM, S_SH, S_NUM],
+         "blocks": [blk([alloc(0), bs(2, 0, 0), consti(1, 7), consti(3, 0),
+                         {"op": "call", "dst": 3, "function": 1, "args": [1]},
+                         rr(1, 2), eb(2), consti(3, 0)], ret(3))]},
+        {"name": "callee", "params": 1, "slots": [S_NUM, S_NUM],
+         "blocks": [blk([{"op": "add", "dst": 1, "lhs": 0, "rhs": 0}], ret(1))]}]},
+    "nll: loan survives a call (function-call borrowing)")
+
+# join where both paths end the loan: mut borrow at the join is fine
+expect_accept(bdoc([S_OWN, S_BOOL, S_NUM, S_SH, S_MUT],
+    [blk([alloc(0), bs(3, 0, 0), constb(1, true), consti(2, 0)], branch(1, 1, 2)),
+     blk([rr(2, 3), eb(3)], jump(3)),
+     blk([eb(3)], jump(3)),
+     blk([bm(4, 0, 1), rr(2, 4), eb(4), consti(2, 0)], ret(2))]),
+    "nll: join with the loan ended on both paths")
+
+# --- 2. NLL rejection matrix (in-memory) -----------------------------------------
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH, S_MUT],
+    [blk([alloc(0), bs(2, 0, 0), rr(1, 2), bm(3, 0, 1), rr(1, 2), eb(3), eb(2), consti(1, 0)], ret(1))]),
+    "nll: read during conflicting mutable borrow",
+    "MZS003: conflicting mutable/shared borrow (function '__entry', block 0, instruction 3)")
+
+expect_reject(bdoc([S_OWN, S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), bs(3, 0, 0), mov(1, 0), rr(2, 3), eb(3), consti(2, 0)], ret(2))]),
+    "nll: owner moved while shared loan is live",
+    "MZS004: reference outlives owner (function '__entry', block 0, instruction 2)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), drop(0), rr(1, 2), eb(2), consti(1, 0)], ret(1))]),
+    "nll: owner dropped while shared loan is live",
+    "MZS004: reference outlives owner (function '__entry', block 0, instruction 2)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_MUT, S_MUT],
+    [blk([alloc(0), bm(2, 0, 0), rr(1, 2), bm(3, 0, 1), rr(1, 2), eb(2), consti(1, 0)], ret(1))]),
+    "nll: two conflicting mutable borrows",
+    "MZS003: conflicting mutable/shared borrow (function '__entry', block 0, instruction 3)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), eb(2), rr(1, 2), consti(1, 0)], ret(1))]),
+    "nll: use of expired borrow",
+    "MZS005: use of expired borrow (function '__entry', block 0, instruction 3)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), eb(2), eb(2), consti(1, 0)], ret(1))]),
+    "nll: double end of borrow",
+    "MZS005: double end of borrow (function '__entry', block 0, instruction 3)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), drop(0), bs(2, 0, 0), consti(1, 0)], ret(1))]),
+    "nll: borrow of dropped owner",
+    "MZS005: borrow of dropped value (function '__entry', block 0, instruction 2)")
+
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([bs(2, 0, 0), consti(1, 0)], ret(1))]),
+    "nll: borrow of uninitialized owner",
+    "MZS002: borrow of uninitialized value (function '__entry', block 0, instruction 0)")
+
+# join where ONE path keeps the loan live: the mut borrow at the join conflicts
+expect_reject(bdoc([S_OWN, S_BOOL, S_NUM, S_SH, S_MUT, S_NUM],
+    [blk([alloc(0), bs(3, 0, 0), constb(1, true), consti(2, 0)], branch(1, 1, 2)),
+     blk([], jump(3)),
+     blk([eb(3)], jump(3)),
+     blk([bm(4, 0, 1), rr(2, 3), eb(4), eb(3), consti(5, 0)], ret(5))]),
+    "nll: loan live on one path conflicts at the join",
+    "MZS003: conflicting mutable/shared borrow (function '__entry', block 3, instruction 0)")
+
+# --- 3. boundary validation --------------------------------------------------------
+
+# Ref as a call argument escapes the function
+expect_reject({"format": "mozhi-mir-interchange", "version": 2, "entry": 0, "strings": [],
+    "functions": [
+        {"name": "__entry", "params": 0, "slots": [S_OWN, S_SH, S_NUM],
+         "blocks": [blk([alloc(0), bs(1, 0, 0),
+                         {"op": "call", "dst": 2, "function": 1, "args": [1]},
+                         eb(1), consti(2, 0)], ret(2))]},
+        {"name": "callee", "params": 1, "slots": [S_NUM, S_NUM],
+         "blocks": [blk([{"op": "add", "dst": 1, "lhs": 0, "rhs": 0}], ret(1))]}]},
+    "boundary: ref escapes into a call argument",
+    "MZS004: reference escapes into a call argument (function '__entry', block 0, instruction 2)")
+
+# Ref returned from the entry function
+expect_reject(bdoc([S_OWN, S_SH],
+    [blk([alloc(0), bs(1, 0, 0), eb(1)], ret(1))]),
+    "boundary: ref escapes via return",
+    "MZS004: reference escapes the function via return (function '__entry', block 0, instruction 3)")
+
+# Ref as a branch condition (branch targets block 0 so the edge check passes
+# and the term-level diagnostic fires, like in Rust)
+expect_reject(bdoc([S_OWN, S_SH],
+    [blk([alloc(0), bs(1, 0, 0)], branch(1, 0, 0))]),
+    "boundary: ref as a branch condition",
+    "MZS003: reference used as a scalar operand (function '__entry', block 0, instruction 2)")
+
+# Ref in a binary operand position
+expect_reject(bdoc([S_OWN, S_NUM, S_SH],
+    [blk([alloc(0), consti(1, 1), bs(2, 0, 0),
+          {"op": "add", "dst": 1, "lhs": 1, "rhs": 2}], ret(1))]),
+    "boundary: ref as a binary operand",
+    "MZS003: reference used as a scalar operand (function '__entry', block 0, instruction 3)")
+
+# copy / move / drop of a Ref slot
+expect_reject(bdoc([S_OWN, S_SH, S_SH],
+    [blk([alloc(0), bs(1, 0, 0),
+          {"op": "copy", "dst": 2, "src": 1}], ret(1))]),
+    "boundary: copy of a reference",
+    "MZS003: copy of a reference is not allowed (function '__entry', block 0, instruction 2)")
+
+expect_reject(bdoc([S_OWN, S_SH, S_SH],
+    [blk([alloc(0), bs(1, 0, 0), mov(2, 1)], ret(1))]),
+    "boundary: move of a reference",
+    "MZS003: move of a reference is not allowed (function '__entry', block 0, instruction 2)")
+
+expect_reject(bdoc([S_OWN, S_SH],
+    [blk([alloc(0), bs(1, 0, 0), drop(1)], ret(1))]),
+    "boundary: drop of a reference",
+    "MZS003: drop of a reference is not allowed; use end_borrow (function '__entry', block 0, instruction 2)")
+
+# a ref slot holds at most one loan (typing-level rule)
+expect_reject(bdoc([S_OWN, S_SH],
+    [blk([alloc(0), bs(1, 0, 0), eb(1), bs(1, 0, 1), consti(0, 0)], ret(1))]),
+    "boundary: reborrow into the same slot",
+    "MZS003: a reference slot holds at most one borrow (use a fresh slot) (function '__entry', block 0, instruction 3)")
+
+# --- 4. malformed MIR ----------------------------------------------------------------
+
+# v1 document with a Ref tag: decode-class rejection (frozen v1 grammar)
+let rv1 = msf_verify({"format": "mozhi-mir-interchange", "version": 1, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": [S_SH, S_NUM],
+    "blocks": [blk([consti(1, 0)], ret(1))]}]})
+assert_eq(rv1.ok, false, "malformed: v1 rejects Ref tags")
+assert_eq(rv1.error, "MIR002: interchange: unknown type 'Ref:Shared:Number'", "malformed: v1 Ref rejection is decode-class")
+
+# malformed ref tag
+expect_reject(bdoc(["Ref:Bogus:Number", S_NUM],
+    [blk([consti(1, 0)], ret(1))]),
+    "malformed: unknown ref tag",
+    "MIR002: interchange: unknown type 'Ref:Bogus:Number'")
+
+# region id at the budget boundary
+expect_reject(bdoc([S_OWN, S_SH],
+    [blk([alloc(0), bs(1, 0, 1024)], ret(1))]),
+    "malformed: region id at the budget boundary",
+    "MIR001: region id out of range")
+
+# region id one below the budget: accepted
+expect_accept(bdoc([S_OWN, S_SH, S_NUM],
+    [blk([alloc(0), bs(1, 0, 1023), eb(1), consti(2, 0)], ret(2))]),
+    "malformed: region id one below the budget")
+
+# borrow whose owner is a scalar slot: typing mismatch
+expect_reject(bdoc([S_NUM, S_SH],
+    [blk([consti(0, 0), bs(1, 0, 0), consti(0, 0)], ret(0))]),
+    "malformed: borrow of a scalar owner",
+    "MIR001: instruction type/signature mismatch")
+
+# shared borrow into a Mut-typed slot
+expect_reject(bdoc([S_OWN, S_MUT],
+    [blk([alloc(0), bs(1, 0, 0), consti(0, 0)], ret(0))]),
+    "malformed: shared borrow into a Mut slot",
+    "MIR001: instruction type/signature mismatch")
+
+# read_ref type mismatch (Bool dst, Number-ref source)
+expect_reject(bdoc([S_OWN, S_BOOL, S_SH],
+    [blk([alloc(0), bs(2, 0, 0), rr(1, 2), eb(2), consti(0, 0)], ret(0))]),
+    "malformed: read_ref into the wrong inner type",
+    "MIR001: instruction type/signature mismatch")
+
+# end_borrow of a never-defined ref slot: must-init fires first
+expect_reject(bdoc([S_SH, S_NUM],
+    [blk([eb(0), consti(1, 0)], ret(1))]),
+    "malformed: end_borrow of an undefined ref",
+    "MIR001: read before initialization")
+
+# read_ref of an undefined ref slot
+expect_reject(bdoc([S_SH, S_NUM],
+    [blk([rr(1, 0), consti(1, 0)], ret(1))]),
+    "malformed: read_ref of an undefined ref",
+    "MIR001: read before initialization")
+
+# --- 5. stress: many sequential loans ------------------------------------------------
+
+# 200 borrow/read/end cycles over 200 fresh ref slots (the 256-slot budget
+# caps the count): the validity and
+# relevance solvers must stay exact (no cross-loan interference).
+let stress_slots = [S_OWN, S_NUM]
+let stress_insts = [alloc(0)]
+let k = 0
+while k < 200 {
+    push(stress_slots, S_MUT)
+    push(stress_insts, bm(2 + k, 0, k % 1024))
+    push(stress_insts, rr(1, 2 + k))
+    push(stress_insts, eb(2 + k))
+    k = k + 1
+}
+push(stress_insts, consti(1, 0))
+echo("T1");
+expect_accept(bdoc(stress_slots, [blk(stress_insts, ret(1))]),
+    "stress: 200 sequential mutable loans")
+
+# 400 overlapping shared loans of the same owner: all coexist
+let ov_slots = [S_OWN, S_NUM]
+let ov_insts = [alloc(0)]
+k = 0
+while k < 200 {
+    push(ov_slots, S_SH)
+    push(ov_insts, bs(2 + k, 0, k % 1024))
+    k = k + 1
+}
+k = 0
+while k < 200 {
+    push(ov_insts, rr(1, 2 + k))
+    k = k + 1
+}
+k = 0
+while k < 200 {
+    push(ov_insts, eb(2 + k))
+    k = k + 1
+}
+push(ov_insts, consti(1, 0))
+echo("T2");
+expect_accept(bdoc(ov_slots, [blk(ov_insts, ret(1))]),
+    "stress: 200 overlapping shared loans")
+
+# --- 6. large CFG scalability ----------------------------------------------------------
+
+# A chain of 300 blocks; a shared loan is born in block 0, used and ended in
+# the last block. The validity GFP and the relevance solve must propagate
+# across the whole chain and still accept.
+let chain_blocks = []
+let chain_slots = [S_OWN, S_BOOL, S_NUM, S_SH]
+let NB = 300
+push(chain_blocks, blk([alloc(0), bs(3, 0, 0), consti(2, 0)], jump(1)))
+k = 1
+while k < NB {
+    push(chain_blocks, blk([consti(2, k)], jump(k + 1)))
+    k = k + 1
+}
+push(chain_blocks, blk([rr(2, 3), eb(3), consti(2, 0)], ret(2)))
+echo("T3");
+expect_accept(bdoc(chain_slots, chain_blocks), "cfg: loan across a 300-block chain")
+
+# Same chain, but the loan is DROPPED-on-owner in the middle block while the
+# last block still uses it: the relevance dataflow must catch it.
+let bad_blocks = []
+push(bad_blocks, blk([alloc(0), bs(3, 0, 0), consti(2, 0)], jump(1)))
+k = 1
+while k < NB {
+    if k == NB / 2 {
+        push(bad_blocks, blk([drop(0)], jump(k + 1)))
+    } else {
+        push(bad_blocks, blk([consti(2, k)], jump(k + 1)))
+    }
+    k = k + 1
+}
+push(bad_blocks, blk([rr(2, 3), eb(3), consti(2, 0)], ret(2)))
+echo("T4");
+expect_reject(bdoc(chain_slots, bad_blocks), "cfg: owner dropped mid-chain, loan used at the end",
+    "MZS004: reference outlives owner (function '__entry', block " + string(NB / 2) + ", instruction 0)")
+
+# --- 7. optimizer / structural-verifier feature gates -----------------------------------
+
+# The Stage 4 structural verifier (mc_module, used by the driver and the
+# optimizer dispatcher) stays frozen at the Stage 4 opcode set: it rejects
+# loan-bearing documents instead of silently mishandling them. This is the
+# documented fail-closed gate for every component that has not grown Phase 2
+# support (the engine and MZX reject memory-bearing modules with MZS010).
+let loan_doc = bdoc([S_OWN, S_SH, S_NUM],
+    [blk([alloc(0), bs(1, 0, 0), rr(2, 1), eb(1), consti(2, 0)], ret(2))])
+echo("T5");
+expect_accept(loan_doc, "gate: the safety verifier accepts the loan document")
+
+let gated = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": [S_OWN, S_SH, S_NUM],
+    "blocks": [blk([alloc(0), bs(1, 0, 0), rr(2, 1), eb(1), consti(2, 0)], ret(2))]}]}
+import mir_check
+echo("T6");
+let gres = mc_module(gated)
+assert_eq(gres.ok, false, "gate: the structural verifier rejects loan opcodes")
+
+echo("borrow_test: all assertions passed")

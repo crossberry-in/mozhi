@@ -107,7 +107,8 @@ fn mc_bin_is_cmp2(op) {
 }
 
 fn mc_dst(inst) {
-    if inst["op"] == "print" {
+    let op = inst["op"]
+    if op == "print" or op == "drop" or op == "end_borrow" {
         return -1
     }
     return inst["dst"]
