@@ -31,7 +31,7 @@ while ei < len(manifest["documents"]) {
     ei = ei + 1
 }
 
-assert_eq(len(names), 34, "round trip: 34 frozen documents found")
+assert_eq(len(names), 41, "round trip: 41 frozen documents found")
 
 # The frozen safety documents were captured with one trailing newline; the
 # interchange writer's contract (parity oracle documents, parity_test.mz) has
@@ -86,8 +86,8 @@ while ni < len(names) {
     }
     ni = ni + 1
 }
-assert_eq(nv1 == 0 and nv2 == 31, true, "round trip: all 31 accepted safety documents are memory-bearing (v2)")
-assert_eq(nrt == 31, true, "round trip: 31 documents round-tripped (s12/s13/s30 pinned as reader rejections)")
+assert_eq(nv1 == 0 and nv2 == 38, true, "round trip: all 38 accepted safety documents are memory-bearing (v2)")
+assert_eq(nrt == 38, true, "round trip: 38 documents round-tripped (s12/s13/s30 pinned as reader rejections)")
 
 # --- 2. version auto-detection ---------------------------------------------------
 
