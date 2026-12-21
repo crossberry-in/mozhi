@@ -789,13 +789,11 @@ fn parse_inst(j: &mut Json, version: u32) -> Result<Inst, String> {
             j.eat(b',')?;
             let dst = parse_u32_field(j, "dst")?;
             j.eat(b',')?;
-            j.field("ref")?;
             let r = parse_u32_field(j, "ref")?;
             Inst::ReadRef(dst, r)
         }
         "end_borrow" if version >= FORMAT_VERSION_MEMORY => {
             j.eat(b',')?;
-            j.field("ref")?;
             let r = parse_u32_field(j, "ref")?;
             Inst::EndBorrow(r)
         }
