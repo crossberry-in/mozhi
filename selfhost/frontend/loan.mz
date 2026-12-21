@@ -1,0 +1,359 @@
+# SHF stage 6 — loan tracking dataflow for the MZ-Safe Phase 2 port.
+#
+# Faithful port of compiler/mir/src/safety/loans.rs (the normative Rust
+# analysis) to Mozhi, in slot-id fact space (the language has no 256-bit
+# integers, so facts are boolean arrays indexed by slot id — the same
+# approach the Phase 1 port takes in tracked-index space).
+#
+# Two dataflows, both deterministic and fail-closed:
+#
+# 1. ln_validity_solve — forward greatest-fixed-point, per ref slot:
+#    V(s) = "a loan on s is born and not yet ended at this point".
+#    Entry facts are all-false (no loans exist before the first borrow);
+#    every other block starts from all-true TOP and intersects its
+#    predecessors (a loan counts as ended unless valid on EVERY path —
+#    the must direction, fail-closed). borrow_* generates, end_borrow
+#    kills. A use of an invalid loan is rejected (MZS005).
+#
+# 2. ln_relevance_solve — backward may-liveness over ref slots: a loan is
+#    conflict-relevant from its birth to its last use (read_ref) or its
+#    explicit end_borrow, whichever comes first — the classic NLL loan
+#    interval. Joins union (may-analysis): a loan is relevant at a join
+#    if relevant on any incoming path, the sound direction for conflict
+#    detection. An unused loan dies immediately after its borrow.
+#
+# ln_relevance_snaps provides per-instruction relevance snapshots so the
+# walk in borrow_check.mz can check conflicts against the exact point.
+#
+# Prefix: `ln_`.
+
+import region
+
+# term edges (local copy of the shape in mir_safety.mz; kept local to avoid
+# a circular import — mir_safety imports borrow_check which imports this)
+fn ln_term_edges(term) {
+    if term.op == "jump" { return [term.block] }
+    if term.op == "branch" { return [term.yes, term.no] }
+    return []
+}
+
+# boolean array helpers (slot-id space)
+
+fn ln_facts(n) {
+    let v = []
+    let i = 0
+    while i < n {
+        push(v, false)
+        i = i + 1
+    }
+    return v
+}
+
+fn ln_all(n) {
+    let v = []
+    let i = 0
+    while i < n {
+        push(v, true)
+        i = i + 1
+    }
+    return v
+}
+
+fn ln_copy(v) {
+    let out = []
+    let i = 0
+    while i < v.len() {
+        push(out, v[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn ln_intersect(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() {
+        if a[i] and b[i] {
+            push(out, true)
+        } else {
+            push(out, false)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn ln_union(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() {
+        if a[i] or b[i] {
+            push(out, true)
+        } else {
+            push(out, false)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn ln_eq(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# --- static loan facts ------------------------------------------------------------
+
+# Per slot: true when the slot tag is a Ref type (region containment).
+fn ln_is_refs(f) {
+    let refs = []
+    let i = 0
+    while i < f.slots.len() {
+        push(refs, rg_is_ref(f.slots[i]))
+        i = i + 1
+    }
+    return refs
+}
+
+# Static loan registry: one loan per ref slot (the typing pass rejects a
+# second borrow into the same slot). Each entry is
+# {"owner": slot, "mutable": bool} or "" when the slot holds no loan.
+fn ln_registry(f) {
+    let reg = []
+    let i = 0
+    while i < f.slots.len() {
+        push(reg, "")
+        i = i + 1
+    }
+    let bi = 0
+    while bi < f.blocks.len() {
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let inst = insts[ii]
+            if inst.op == "borrow_shared" or inst.op == "borrow_mut" {
+                reg[inst.dst] = {"owner": inst.src, "mutable": inst.op == "borrow_mut"}
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    return reg
+}
+
+fn ln_has_loan_ops(f) {
+    let bi = 0
+    while bi < f.blocks.len() {
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let op = insts[ii].op
+            if op == "borrow_shared" or op == "borrow_mut" or op == "read_ref" or op == "end_borrow" {
+                return true
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    return false
+}
+
+# --- validity: forward greatest fixed point ----------------------------------------
+
+fn ln_validity_solve(f) {
+    let n = f.blocks.len()
+    let ns = f.slots.len()
+    let preds = []
+    let bi = 0
+    while bi < n {
+        push(preds, [])
+        bi = bi + 1
+    }
+    bi = 0
+    while bi < n {
+        let edges = ln_term_edges(f.blocks[bi].term)
+        let ei = 0
+        while ei < edges.len() {
+            let p = preds[edges[ei]]
+            push(p, bi)
+            preds[edges[ei]] = p
+            ei = ei + 1
+        }
+        bi = bi + 1
+    }
+    let outs = []
+    bi = 0
+    while bi < n {
+        push(outs, ln_all(ns))
+        bi = bi + 1
+    }
+    let ins = []
+    bi = 0
+    while bi < n {
+        push(ins, ln_facts(ns))
+        bi = bi + 1
+    }
+    let queue = []
+    let queued = []
+    bi = 0
+    while bi < n {
+        push(queue, bi)
+        push(queued, true)
+        bi = bi + 1
+    }
+    while queue.len() > 0 {
+        let b = pop(queue)
+        queued[b] = false
+        let input = []
+        if b == 0 or preds[b].len() == 0 {
+            input = ln_facts(ns)
+        } else {
+            input = ln_all(ns)
+            let pi = 0
+            while pi < preds[b].len() {
+                input = ln_intersect(input, outs[preds[b][pi]])
+                pi = pi + 1
+            }
+        }
+        # entry facts captured before the block's instructions mutate input
+        let entry_facts = ln_copy(input)
+        let insts = f.blocks[b].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let inst = insts[ii]
+            if inst.op == "borrow_shared" or inst.op == "borrow_mut" {
+                input[inst.dst] = true
+            } else if inst.op == "end_borrow" {
+                input[inst["ref"]] = false
+            }
+            ii = ii + 1
+        }
+        ins[b] = entry_facts
+        if !ln_eq(outs[b], input) {
+            outs[b] = input
+            let edges = ln_term_edges(f.blocks[b].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if !queued[e] {
+                    queued[e] = true
+                    push(queue, e)
+                }
+                ei = ei + 1
+            }
+        }
+    }
+    return {"ins": ins, "outs": outs}
+}
+
+# --- conflict relevance: backward may-liveness --------------------------------------
+
+fn ln_relevance_solve(f) {
+    let n = f.blocks.len()
+    let ns = f.slots.len()
+    let succs = []
+    let bi = 0
+    while bi < n {
+        push(succs, ln_term_edges(f.blocks[bi].term))
+        bi = bi + 1
+    }
+    let ins = []
+    let outs = []
+    bi = 0
+    while bi < n {
+        push(ins, ln_facts(ns))
+        push(outs, ln_facts(ns))
+        bi = bi + 1
+    }
+    let queue = []
+    let queued = []
+    bi = 0
+    while bi < n {
+        push(queue, bi)
+        push(queued, true)
+        bi = bi + 1
+    }
+    while queue.len() > 0 {
+        let b = pop(queue)
+        queued[b] = false
+        let out = ln_facts(ns)
+        let si = 0
+        while si < succs[b].len() {
+            out = ln_union(out, ins[succs[b][si]])
+            si = si + 1
+        }
+        outs[b] = out
+        # backward scan through the block: uses make the loan relevant
+        # before the use; a borrow is the birth boundary of its own loan
+        let input = ln_copy(out)
+        let ii = f.blocks[b].instructions.len()
+        while ii > 0 {
+            ii = ii - 1
+            let inst = f.blocks[b].instructions[ii]
+            if inst.op == "read_ref" or inst.op == "end_borrow" {
+                input[inst["ref"]] = true
+            } else if inst.op == "borrow_shared" or inst.op == "borrow_mut" {
+                input[inst.dst] = false
+            }
+        }
+        if !ln_eq(ins[b], input) {
+            ins[b] = input
+            let pi = 0
+            while pi < n {
+                if !queued[pi] {
+                    let si = 0
+                    let is_pred = false
+                    while si < succs[pi].len() {
+                        if succs[pi][si] == b {
+                            is_pred = true
+                        }
+                        si = si + 1
+                    }
+                    if is_pred {
+                        queued[pi] = true
+                        push(queue, pi)
+                    }
+                }
+                pi = pi + 1
+            }
+        }
+    }
+    return {"ins": ins, "outs": outs}
+}
+
+# Per-instruction relevance snapshots: snaps[bi][k] = loans relevant BEFORE
+# instruction k of block bi; snaps[bi][insts.len()] = after the block.
+fn ln_relevance_snaps(f, outs) {
+    let snaps = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        let insts = f.blocks[bi].instructions
+        let block_snaps = []
+        let k = 0
+        while k <= insts.len() {
+            push(block_snaps, ln_facts(f.slots.len()))
+            k = k + 1
+        }
+        block_snaps[insts.len()] = ln_copy(outs[bi])
+        let cur = ln_copy(outs[bi])
+        k = insts.len()
+        while k > 0 {
+            k = k - 1
+            let inst = insts[k]
+            if inst.op == "read_ref" or inst.op == "end_borrow" {
+                cur[inst["ref"]] = true
+            } else if inst.op == "borrow_shared" or inst.op == "borrow_mut" {
+                cur[inst.dst] = false
+            }
+            block_snaps[k] = ln_copy(cur)
+        }
+        push(snaps, block_snaps)
+        bi = bi + 1
+    }
+    return snaps
+}

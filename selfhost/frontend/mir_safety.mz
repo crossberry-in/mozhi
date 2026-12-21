@@ -1,35 +1,42 @@
-# SHF stage 5 — MZ-Safe Phase 1 ownership verifier, ported to Mozhi
-# (mission Phase C: improve ownership and borrowing validation; reject
-# unsafe programs with clear diagnostics).
+# SHF stage 5/6 — MZ-Safe ownership (Phase 1) + loans/regions (Phase 2)
+# verifiers, ported to Mozhi.
 #
 # This is a faithful port of the normative Rust verifier
-# (compiler/mir/src/safety/ownership.rs + the verify() pipeline in
-# compiler/mir/src/lib.rs) so the Mozhi side can accept interchange v2
-# documents instead of rejecting them by construction (the gap recorded in
-# docs/MZ_SAFE.md section 6, "native/*.mz backend: rejects memory-bearing
-# MIR ... until the Phase 2 port").
+# (compiler/mir/src/safety/ownership.rs + safety/loans.rs + the verify()
+# pipeline in compiler/mir/src/lib.rs) so the Mozhi side can accept and
+# judge interchange v2 documents instead of rejecting them by
+# construction.
 #
 # What this module verifies, in the Rust pipeline's exact order:
 #   1. budgets, function count/entry, string/name budgets
 #   2. per function: shape, parameter typing, per-instruction reads/bounds,
-#      the full v2 typing table (incl. copy-of-Owned -> MZS008), edges,
-#      return/branch typing, reachability, greatest-fixed-point must-init
+#      the full v2 typing table (incl. copy-of-Owned -> MZS008, ref-handle
+#      misuse -> MZS003/MZS004, one-borrow-per-ref-slot, region budget),
+#      edges, return/branch typing, reachability, greatest-fixed-point
+#      must-init
 #   3. ownership: whole-local states Uninit/Init/Moved/Dropped per Owned
 #      slot, solved as three greatest-fixed-point fact sets (the language
 #      has no 256-bit integers, so facts are boolean arrays indexed by
 #      tracked slot), then the walk-with-checks emitting MZS-coded errors
+#   4. loans (stage 6, borrow_check.mz + loan.mz + region.mz): NLL-style
+#      loan validity and conflict relevance over Ref slots, reusing the
+#      ownership fact sets for owner initialization
 #
 # Error strings mirror the Rust ones byte-for-byte (same wording, same
 # `CODE: message (function 'f', block b, instruction i)` shape) so the
 # differential against the Rust oracle is textual.
 #
-# Phase-1 boundary (unchanged): Owned values cannot be parameters, call
-# arguments, or return values; loans/regions are Phase 2 and NOT modeled
-# here. Scalar-only modules take the fast path (no dataflow).
+# Phase-2 boundary: Ref slots are function-local loan handles — they cannot
+# be parameters (typing), call arguments or returns (MZS004), and a ref
+# slot holds at most one loan. Owned values still cannot be parameters,
+# call arguments, or return values. Scalar-only modules take the fast path
+# (no dataflow).
 #
 # Prefix: `msf_`.
 
 import mir_check
+import borrow_check
+import region
 
 # --- budgets (mirror compiler/mir/src/lib.rs MAX_*) ---------------------------
 
@@ -49,7 +56,7 @@ fn msf_scalar_ok(inner) {
 }
 
 # Slot type tag validity for the given interchange version. Version 1
-# rejects the Owned family exactly like the v1 decoder.
+# rejects the Owned and Ref families exactly like the v1 decoder.
 fn msf_type_ok(name, version) {
     if name == "Number" { return true }
     if name == "Bool" { return true }
@@ -60,11 +67,18 @@ fn msf_type_ok(name, version) {
             return msf_scalar_ok(slice(name, 6, name.len()))
         }
     }
+    if version >= 2 {
+        return rg_ref_parts(name) != ""
+    }
     return false
 }
 
 fn msf_is_owned(name) {
     return name.len() > 6 and slice(name, 0, 6) == "Owned:"
+}
+
+fn msf_is_ref(name) {
+    return rg_is_ref(name)
 }
 
 # --- structural queries (v2 opcode set; superset of mir_model) -----------------
@@ -74,10 +88,12 @@ fn msf_dst(inst) {
     let op = inst.op
     if op == "print" { return -1 }
     if op == "drop" { return -1 }
+    if op == "end_borrow" { return -1 }
     return inst.dst
 }
 
-# Slots read by the instruction (Move reads its source; Drop consumes).
+# Slots read by the instruction (Move reads its source; Drop consumes;
+# borrow ops consume their owner through the loan pass instead).
 fn msf_uses(inst) {
     let op = inst.op
     if op == "copy" or op == "truthy" or op == "not" or op == "neg" or op == "print" {
@@ -86,6 +102,9 @@ fn msf_uses(inst) {
     if op == "move" { return [inst.src] }
     if op == "drop" { return [] }
     if op == "alloc_owned" { return [] }
+    if op == "borrow_shared" or op == "borrow_mut" { return [] }
+    if op == "read_ref" { return [inst["ref"]] }
+    if op == "end_borrow" { return [inst["ref"]] }
     if mc_is_bin(op) { return [inst.lhs, inst.rhs] }
     if op == "call" { return inst.args }
     return []
@@ -540,6 +559,9 @@ fn msf_typecheck(prog, version, errors) {
 # Returns true when the function passes; pushes the first error otherwise.
 fn msf_function(prog, f, version, errors) {
     let ty_ok = f.slots.len() > 0
+    # Phase 2: a ref slot receives at most one loan for its whole lifetime
+    # (mirrors the `borrowed` HashSet in lib.rs verify()).
+    let borrowed = []
     let bi = 0
     let insts_total = 0
     while bi < f.blocks.len() {
@@ -558,6 +580,54 @@ fn msf_function(prog, f, version, errors) {
                     return false
                 }
                 ui = ui + 1
+            }
+            # dst must be in bounds (Rust: if let Some(d) = i.dst() { ty(d)? })
+            let dsti = msf_dst(inst)
+            if dsti >= 0 and (dsti < 0 or dsti >= f.slots.len()) {
+                push(errors, "MIR001: slot out of bounds")
+                return false
+            }
+            if op == "move" and inst.dst == inst.src {
+                push(errors, msf_at("MIR001", "move requires distinct destination and source slots", f, bi, ii))
+                return false
+            }
+            # MZ-Safe Phase 2: explicit reference-handle diagnostics, emitted
+            # before the generic signature check so misuse of a Ref slot never
+            # degrades to MIR001 boilerplate (mirror of the pre-pass in lib.rs).
+            if op == "copy" {
+                if msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "copy of a reference is not allowed", f, bi, ii))
+                    return false
+                }
+            } else if op == "move" {
+                if msf_is_ref(f.slots[inst.dst]) or msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "move of a reference is not allowed", f, bi, ii))
+                    return false
+                }
+            } else if op == "drop" {
+                if msf_is_ref(f.slots[inst.slot]) {
+                    push(errors, msf_at("MZS003", "drop of a reference is not allowed; use end_borrow", f, bi, ii))
+                    return false
+                }
+            } else if op == "print" or op == "truthy" or op == "not" or op == "neg" {
+                if msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, ii))
+                    return false
+                }
+            } else if mc_is_bin(op) {
+                if msf_is_ref(f.slots[inst.lhs]) or msf_is_ref(f.slots[inst.rhs]) {
+                    push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, ii))
+                    return false
+                }
+            } else if op == "call" {
+                let ai = 0
+                while ai < inst.args.len() {
+                    if msf_is_ref(f.slots[inst.args[ai]]) {
+                        push(errors, msf_at("MZS004", "reference escapes into a call argument", f, bi, ii))
+                        return false
+                    }
+                    ai = ai + 1
+                }
             }
             if op == "move" {
                 if inst.dst == inst.src {
@@ -588,6 +658,56 @@ fn msf_function(prog, f, version, errors) {
                 }
                 let want = "Owned:" + inst.type
                 if !msf_scalar_ok(inst.type) or f.slots[inst.dst] != want {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "borrow_shared" or op == "borrow_mut" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if !rg_region_ok(inst.region) {
+                    push(errors, "MIR001: region id out of range")
+                    return false
+                }
+                if mc_has(borrowed, inst.dst) {
+                    push(errors, msf_at("MZS003", "a reference slot holds at most one borrow (use a fresh slot)", f, bi, ii))
+                    return false
+                }
+                push(borrowed, inst.dst)
+                # the inner scalar comes from the owner's Owned tag (the
+                # borrow opcode itself carries no type — mirror of the
+                # (Type::Ref(inner, kind), Type::Owned(owner)) match)
+                let src_ok = msf_is_owned(f.slots[inst.src])
+                let inner = ""
+                if src_ok {
+                    inner = slice(f.slots[inst.src], 6, f.slots[inst.src].len())
+                }
+                let want_kind = "Shared"
+                if op == "borrow_mut" {
+                    want_kind = "Mut"
+                }
+                let want = rg_ref_name(want_kind, inner)
+                if !src_ok or f.slots[inst.dst] != want {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "read_ref" {
+                if inst.dst >= f.slots.len() or inst["ref"] >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                let inner = rg_ref_inner(f.slots[inst["ref"]])
+                if inner == "" or f.slots[inst.dst] != inner {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "end_borrow" {
+                if inst["ref"] >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if !msf_is_ref(f.slots[inst["ref"]]) {
                     push(errors, "MIR001: instruction type/signature mismatch")
                     return false
                 }
@@ -709,12 +829,20 @@ fn msf_function(prog, f, version, errors) {
         }
         let term = b.term
         if term.op == "return" {
+            if msf_is_ref(f.slots[term.slot]) {
+                push(errors, msf_at("MZS004", "reference escapes the function via return", f, bi, b.instructions.len()))
+                return false
+            }
             if f.slots[term.slot] != "Number" {
                 push(errors, "MIR001: return must be Number")
                 return false
             }
         }
         if term.op == "branch" {
+            if msf_is_ref(f.slots[term.cond]) {
+                push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, b.instructions.len()))
+                return false
+            }
             if f.slots[term.cond] != "Bool" {
                 push(errors, "MIR001: branch must be Bool")
                 return false
@@ -927,7 +1055,10 @@ fn msf_verify(prog) {
     if !msf_typecheck(prog, version, errors) {
         return {"ok": false, "error": errors[0]}
     }
-    # ownership pass over every function (fast path: no Owned slots)
+    # per function: Phase 1 ownership pass, then Phase 2 loan pass. The
+    # loan pass reuses the ownership fact sets, so the two can never
+    # disagree about the state of an Owned slot; the first violation of
+    # the whole pipeline wins (Rust Result semantics).
     let fi = 0
     let fns = prog.functions
     while fi < fns.len() {
@@ -940,16 +1071,38 @@ fn msf_verify(prog) {
             }
             si = si + 1
         }
+        let facts = msf_empty_facts(f)
         if tracked.len() > 0 {
-            let facts = msf_solve(f, tracked)
+            facts = msf_solve(f, tracked)
             let err = msf_walk(f, tracked, facts)
             if err != "" {
                 return {"ok": false, "error": err}
             }
         }
+        let lerr = bc_check(f, tracked, facts)
+        if lerr != "" {
+            return {"ok": false, "error": lerr}
+        }
         fi = fi + 1
     }
     return {"ok": true, "error": ""}
+}
+
+# Empty per-block ownership fact sets (used when a function has no Owned
+# slots: the loan walk still needs fact-shaped input, and every slot is
+# trivially not-initialized in tracked-index space).
+fn msf_empty_facts(f) {
+    let i1 = []
+    let i2 = []
+    let i4 = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        push(i1, [])
+        push(i2, [])
+        push(i4, [])
+        bi = bi + 1
+    }
+    return {"i1": i1, "i2": i2, "i4": i4}
 }
 
 # Conservative drop elaboration (ownership.rs elaborate_drops): inserts

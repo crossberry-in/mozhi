@@ -14,6 +14,25 @@
   "s12_nested_owned",
   "s13_v1_owned",
   "s14_elaborate_leak",
-  "s15_return_owned"
+  "s15_return_owned",
+  "s16_borrow_shared_ok",
+  "s17_multi_shared_ok",
+  "s18_borrow_mut_ok",
+  "s19_sequential_mut_ok",
+  "s20_nested_regions_ok",
+  "s21_call_borrow_ok",
+  "s22_join_ok",
+  "s23_nll_last_use_ok",
+  "s24_read_during_mut",
+  "s25_write_during_shared",
+  "s26_two_mut_conflict",
+  "s27_use_after_end",
+  "s28_lifetime_escape",
+  "s29_return_ref",
+  "s30_region_out_of_range",
+  "s31_ownership_transfer",
+  "s32_join_conflict",
+  "s33_double_end",
+  "s34_drop_after_loan_ok"
  ]
 }

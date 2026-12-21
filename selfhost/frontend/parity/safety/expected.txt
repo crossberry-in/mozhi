@@ -13,3 +13,22 @@ s12_nested_owned.mir.json: reject: MIR002: interchange: unknown type 'Owned:Owne
 s13_v1_owned.mir.json: reject: MIR002: interchange: unknown type 'Owned:Number'
 s14_elaborate_leak.mir.json: accept
 s15_return_owned.mir.json: reject: MIR001: return must be Number
+s16_borrow_shared_ok.mir.json: accept
+s17_multi_shared_ok.mir.json: accept
+s18_borrow_mut_ok.mir.json: accept
+s19_sequential_mut_ok.mir.json: accept
+s20_nested_regions_ok.mir.json: accept
+s21_call_borrow_ok.mir.json: accept
+s22_join_ok.mir.json: accept
+s23_nll_last_use_ok.mir.json: accept
+s24_read_during_mut.mir.json: reject: MZS003: conflicting mutable/shared borrow (function '__entry', block 0, instruction 3)
+s25_write_during_shared.mir.json: reject: MZS004: reference outlives owner (function '__entry', block 0, instruction 2)
+s26_two_mut_conflict.mir.json: reject: MZS003: conflicting mutable/shared borrow (function '__entry', block 0, instruction 3)
+s27_use_after_end.mir.json: reject: MZS005: use of expired borrow (function '__entry', block 0, instruction 3)
+s28_lifetime_escape.mir.json: reject: MZS004: reference outlives owner (function '__entry', block 0, instruction 2)
+s29_return_ref.mir.json: reject: MZS004: reference escapes the function via return (function '__entry', block 0, instruction 3)
+s30_region_out_of_range.mir.json: reject: MIR001: region id out of range
+s31_ownership_transfer.mir.json: reject: MZS003: copy of a reference is not allowed (function '__entry', block 0, instruction 2)
+s32_join_conflict.mir.json: reject: MZS003: conflicting mutable/shared borrow (function '__entry', block 3, instruction 0)
+s33_double_end.mir.json: reject: MZS005: double end of borrow (function '__entry', block 0, instruction 3)
+s34_drop_after_loan_ok.mir.json: accept

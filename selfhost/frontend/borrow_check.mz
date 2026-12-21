@@ -1,0 +1,189 @@
+# SHF stage 6 — MZ-Safe Phase 2 borrow checker, ported to Mozhi.
+#
+# Faithful port of the walk-with-checks half of
+# compiler/mir/src/safety/loans.rs. Runs strictly AFTER the Phase 1
+# ownership pass (the first violation of the whole pipeline wins, so all
+# diagnostics stay deterministic) and reuses the ownership fact sets for
+# owner-initialization checks, so the two passes can never disagree about
+# the state of an Owned slot.
+#
+# What it checks (docs/SHF_STAGE6_AUDIT.md section 5 is the contract):
+#   - borrow_shared / borrow_mut: owner initialization (MZS005/MZS001/MZS002
+#     borrow forms) and conflicts with loans that are conflict-relevant at
+#     this exact point (MZS003)
+#   - read_ref: the loan must still be valid (MZS005 "use of expired borrow")
+#   - end_borrow: the loan must still be valid (MZS005 "double end of
+#     borrow"); a valid end kills the loan
+#   - move / drop / alloc_owned on an owner with a relevant loan on it:
+#     MZS004 "reference outlives owner" (the reference would dangle)
+#
+# Error strings mirror the Rust ones byte-for-byte so the differential
+# against the Rust oracle is textual. Ownership fact maintenance mirrors
+# the Phase 1 walk exactly (move/drop/alloc_owned), so later borrows in
+# the same block see the same owner state the ownership pass saw.
+#
+# Prefix: `bc_`.
+
+import loan
+import region
+
+# MZS diagnostic with location (same shape as msf_at; local to avoid a
+# circular import with mir_safety.mz).
+fn bc_at(code, msg, f, bi, ii) {
+    return code + ": " + msg + " (function '" + f["name"] + "', block " + string(bi) + ", instruction " + string(ii) + ")"
+}
+
+# tracked-index facts -> slot-id facts, once per function, so the walk can
+# consult owner state by slot id.
+fn bc_slot_facts(facts_i, tracked, ns) {
+    let per_block = []
+    let bi = 0
+    while bi < facts_i.len() {
+        let slots = []
+        let s = 0
+        while s < ns {
+            push(slots, false)
+            s = s + 1
+        }
+        let ti = 0
+        while ti < tracked.len() {
+            slots[tracked[ti]] = facts_i[bi][ti]
+            ti = ti + 1
+        }
+        push(per_block, slots)
+        bi = bi + 1
+    }
+    return per_block
+}
+
+# True when any loan conflict-relevant at this point borrows owner slot s.
+fn bc_live_loan_on(relevant, reg, owner) {
+    let t = 0
+    while t < reg.len() {
+        if relevant[t] {
+            let l = reg[t]
+            if l != "" {
+                if l.owner == owner {
+                    return true
+                }
+            }
+        }
+        t = t + 1
+    }
+    return false
+}
+
+# The Phase 2 loan walk. Returns "" when the function verifies, otherwise
+# the first violation's full text (Rust Result semantics).
+#   f        the function map (interchange-shaped)
+#   tracked  tracked (Owned) slot ids, from the Phase 1 pass
+#   facts    {"i1","i2","i4"} per-block fact arrays in tracked-index space
+fn bc_check(f, tracked, facts) {
+    let ns = f.slots.len()
+    let refs = ln_is_refs(f)
+    if !ln_has_loan_ops(f) {
+        let ri = 0
+        let any_ref = false
+        while ri < refs.len() {
+            if refs[ri] {
+                any_ref = true
+            }
+            ri = ri + 1
+        }
+        if !any_ref {
+            return ""
+        }
+    }
+    let reg = ln_registry(f)
+    let v = ln_validity_solve(f)
+    let rel = ln_relevance_solve(f)
+    let snaps = ln_relevance_snaps(f, rel.outs)
+    let slot1 = bc_slot_facts(facts.i1, tracked, ns)
+    let slot2 = bc_slot_facts(facts.i2, tracked, ns)
+    let slot4 = bc_slot_facts(facts.i4, tracked, ns)
+    let bi = 0
+    while bi < f.blocks.len() {
+        let b = f.blocks[bi]
+        let insts = b.instructions
+        let vblk = ln_copy(v.ins[bi])
+        let f1 = ln_copy(slot1[bi])
+        let f2 = ln_copy(slot2[bi])
+        let f4 = ln_copy(slot4[bi])
+        let ii = 0
+        while ii < insts.len() {
+            let inst = insts[ii]
+            let op = inst.op
+            if op == "borrow_shared" or op == "borrow_mut" {
+                let d = inst.dst
+                let s = inst.src
+                let mutable = op == "borrow_mut"
+                # owner initialization (Phase 1 fact sets)
+                if f4[s] {
+                    return bc_at("MZS005", "borrow of dropped value", f, bi, ii)
+                }
+                if !f1[s] {
+                    if f2[s] {
+                        return bc_at("MZS001", "borrow of moved value", f, bi, ii)
+                    }
+                    return bc_at("MZS002", "borrow of uninitialized value", f, bi, ii)
+                }
+                # conflicts with loans relevant at this exact point
+                let relevant = snaps[bi][ii]
+                let t = 0
+                while t < ns {
+                    if relevant[t] {
+                        let l = reg[t]
+                        if l != "" and l.owner == s and t != d {
+                            if mutable or l.mutable {
+                                return bc_at("MZS003", "conflicting mutable/shared borrow", f, bi, ii)
+                            }
+                        }
+                    }
+                    t = t + 1
+                }
+                vblk[d] = true
+            } else if op == "read_ref" {
+                let bref = inst["ref"]
+                if !vblk[bref] {
+                    return bc_at("MZS005", "use of expired borrow", f, bi, ii)
+                }
+            } else if op == "end_borrow" {
+                let bref = inst["ref"]
+                if !vblk[bref] {
+                    return bc_at("MZS005", "double end of borrow", f, bi, ii)
+                }
+                vblk[bref] = false
+            } else if op == "move" {
+                let s = inst.src
+                if bc_live_loan_on(snaps[bi][ii], reg, s) {
+                    return bc_at("MZS004", "reference outlives owner", f, bi, ii)
+                }
+                # ownership fact maintenance (mirrors the Phase 1 walk)
+                let d = inst.dst
+                f1[d] = true
+                f2[d] = true
+                f4[d] = false
+                f1[s] = false
+                f4[s] = false
+            } else if op == "drop" {
+                let s = inst.slot
+                if bc_live_loan_on(snaps[bi][ii], reg, s) {
+                    return bc_at("MZS004", "reference outlives owner", f, bi, ii)
+                }
+                f1[s] = false
+                f4[s] = true
+            } else if op == "alloc_owned" {
+                let d = inst.dst
+                if bc_live_loan_on(snaps[bi][ii], reg, d) {
+                    return bc_at("MZS004", "reference outlives owner", f, bi, ii)
+                }
+                f1[d] = true
+                f2[d] = true
+                f4[d] = false
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    return ""
+}
