@@ -105,7 +105,11 @@ fn mzc_run(argv) {
         if !r.ok {
             return {"code": 1, "out": drv_render_like(r, path)}
         }
-        return {"code": 0, "out": ["verified: interchange v1"]}
+        let ver = "v1"
+        if r.stats.has("interchange_version") {
+            ver = "v" + string(r.stats["interchange_version"])
+        }
+        return {"code": 0, "out": ["verified: interchange " + ver]}
     }
 
     let level = "O0"

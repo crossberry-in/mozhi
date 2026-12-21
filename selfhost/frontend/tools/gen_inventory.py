@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 
-ROOT = "/home/z/my-project/worktrees/shf-s6"
+ROOT = "/home/z/my-project/mozhi-stage7"
 DUMP = "/tmp/prod_dump"
 OUT = os.path.join(ROOT, "selfhost/frontend/native_inventory.mz")
 

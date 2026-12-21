@@ -71,10 +71,25 @@
 #
 # Public API:
 #   ml_lower(prog, sem) -> {"ok": bool, "errors": [...], "module": module}
-#   ml_to_interchange(module) -> interchange v1 JSON text (deterministic)
+#   ml_to_interchange(module) -> interchange JSON text (deterministic):
+#       version 1 for scalar modules (byte-identical to the production
+#       writer, frozen contract), version 2 for memory-bearing modules
+#       (Owned:/Ref: slot tags or any of the seven memory opcodes),
+#       matching the Rust writer's field order exactly
+#       (compiler/mir/src/interchange.rs, stage 7 v2 completion).
+#       An unknown instruction opcode is refused explicitly: the writer
+#       returns "" (never a silently-invented encoding).
+#   ml_from_interchange(text) -> {"ok", "errors", "module"} — the Mozhi
+#       interchange reader (v1 + v2). Validates the document explicitly:
+#       unknown versions, unknown opcodes, unknown slot tags and missing
+#       fields are rejected (no silent opcode omission). Field-order
+#       strictness stays normative in the Rust reader; this reader checks
+#       presence, types and bounds.
 #   ml_f64_bits(v) -> 16 lowercase hex digits of the IEEE-754 bit pattern
 
 import mir_check
+import json
+import json_native from "mozhi-json"
 
 # --- budgets (mirror compiler/mir/src/lib.rs MAX_*) --------------------------
 
@@ -1334,8 +1349,34 @@ fn ml_write_inst(inst) {
         }
         return out + "]}"
     }
+    # --- MZ-Safe memory opcodes (interchange v2 only; field order matches
+    # --- compiler/mir/src/interchange.rs exactly) ----------------------------
+    if op == "move" {
+        return "{\"op\":\"move\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + "}"
+    }
+    if op == "drop" {
+        return "{\"op\":\"drop\",\"slot\":" + string(inst["slot"]) + "}"
+    }
+    if op == "alloc_owned" {
+        return "{\"op\":\"alloc_owned\",\"dst\":" + string(inst["dst"]) + ",\"type\":\"" + inst["type"] + "\"}"
+    }
+    if op == "borrow_shared" or op == "borrow_mut" {
+        return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + ",\"region\":" + string(inst["region"]) + "}"
+    }
+    if op == "read_ref" {
+        return "{\"op\":\"read_ref\",\"dst\":" + string(inst["dst"]) + ",\"ref\":" + string(inst["ref"]) + "}"
+    }
+    if op == "end_borrow" {
+        return "{\"op\":\"end_borrow\",\"ref\":" + string(inst["ref"]) + "}"
+    }
     # binary ops travel under their own names
-    return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"lhs\":" + string(inst["lhs"]) + ",\"rhs\":" + string(inst["rhs"]) + "}"
+    if ml_is_bin(op) {
+        return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"lhs\":" + string(inst["lhs"]) + ",\"rhs\":" + string(inst["rhs"]) + "}"
+    }
+    # unknown opcodes are REFUSED, never silently serialized (stage 7
+    # contract: no silent opcode omission); ml_to_interchange propagates
+    # the refusal by returning an empty string
+    return ""
 }
 
 fn ml_write_term(t) {
@@ -1348,9 +1389,69 @@ fn ml_write_term(t) {
     return "{\"op\":\"branch\",\"cond\":" + string(t["cond"]) + ",\"yes\":" + string(t["yes"]) + ",\"no\":" + string(t["no"]) + "}"
 }
 
-# ml_to_interchange(module) -> interchange v1 JSON text
+# Arithmetic/comparison binary ops (same set as the Rust Bin enum).
+fn ml_is_bin(op) {
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" { return true }
+    if op == "eq" or op == "ne" or op == "lt" or op == "le" { return true }
+    if op == "gt" or op == "ge" { return true }
+    return false
+}
+
+# The seven MZ-Safe memory opcodes (interchange v2; compiler/mir/src/lib.rs).
+fn ml_is_memory_op(op) {
+    if op == "move" or op == "drop" or op == "alloc_owned" { return true }
+    if op == "borrow_shared" or op == "borrow_mut" { return true }
+    if op == "read_ref" or op == "end_borrow" { return true }
+    return false
+}
+
+# A module is memory-bearing iff any slot carries an Owned:/Ref: tag or any
+# instruction is a memory opcode — the same predicate as the Rust
+# Module::is_memory_bearing(); scalar modules keep writing version 1.
+fn ml_is_memory_module(module) {
+    let fns = module["functions"]
+    let fi = 0
+    while fi < len(fns) {
+        let f = fns[fi]
+        let si = 0
+        let slots = f["slots"]
+        while si < len(slots) {
+            let tag = slots[si]
+            if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+                return true
+            }
+            if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+                return true
+            }
+            si = si + 1
+        }
+        let bi = 0
+        let blocks = f["blocks"]
+        while bi < len(blocks) {
+            let insts = blocks[bi]["instructions"]
+            let ii = 0
+            while ii < len(insts) {
+                if ml_is_memory_op(insts[ii]["op"]) {
+                    return true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return false
+}
+
+# ml_to_interchange(module) -> interchange JSON text
+# Scalar modules: version 1, byte-identical to the frozen production writer.
+# Memory-bearing modules: version 2 (MZ_SAFE.md §8 contract).
 fn ml_to_interchange(module) {
-    let out = "{\"format\":\"mozhi-mir-interchange\",\"version\":1,\"entry\":" + string(module["entry"]) + ",\"strings\":["
+    let version = 1
+    if ml_is_memory_module(module) {
+        version = 2
+    }
+    let out = "{\"format\":\"mozhi-mir-interchange\",\"version\":" + string(version) + ",\"entry\":" + string(module["entry"]) + ",\"strings\":["
     let strings = module["strings"]
     let i = 0
     while i < len(strings) {
@@ -1393,7 +1494,11 @@ fn ml_to_interchange(module) {
                 if ii > 0 {
                     out = out + ","
                 }
-                out = out + ml_write_inst(insts[ii])
+                let ser = ml_write_inst(insts[ii])
+                if ser == "" {
+                    return ""
+                }
+                out = out + ser
                 ii = ii + 1
             }
             out = out + "],\"term\":" + ml_write_term(b["term"]) + "}"
@@ -1403,4 +1508,431 @@ fn ml_to_interchange(module) {
         fi = fi + 1
     }
     return out + "]}"
+}
+
+# --- interchange reader (v1 + v2), stage 7 ------------------------------------
+#
+# The Mozhi counterpart of compiler/mir/src/interchange.rs from_interchange:
+# validates the document explicitly and rebuilds the in-memory module map the
+# writer, mc_module and msf_verify consume. Explicitly rejects (never skips):
+#   - not an object / wrong format tag
+#   - any version except 1 and 2
+#   - unknown slot type tags (v1: the three scalars; v2: + Owned:<scalar>,
+#     Ref:<Shared|Mut>:<scalar>)
+#   - unknown instruction opcodes (per version), unknown terminators
+#   - missing or out-of-range fields (slot ids, function ids, block ids,
+#     string indices, region ids, const tags)
+# Documented divergence from the normative Rust reader: field ORDER is not
+# enforced here (the Rust cursor is the strict gate); presence, types and
+# bounds are enforced identically.
+
+fn ml_scalar_ok(t) {
+    return t == "Number" or t == "Bool" or t == "String"
+}
+
+# JSON integers decode as "int", floats as "number" — interchange index
+# fields accept both (the runtime's typeof distinction).
+fn ml_num_ok(v) {
+    return typeof(v) == "number" or typeof(v) == "int"
+}
+
+# Slot tag validation for a given interchange version. Mirrors the Rust
+# ty_of_name: v1 knows the three scalars, v2 adds Owned:<scalar> and
+# Ref:<Shared|Mut>:<scalar> (inner scalar must be valid; nested tags are
+# rejected).
+fn ml_slot_tag_ok(tag, version) {
+    if ml_scalar_ok(tag) {
+        return true
+    }
+    if version < 2 {
+        return false
+    }
+    if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+        return ml_scalar_ok(slice(tag, 6, len(tag)))
+    }
+    if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+        let rest = slice(tag, 4, len(tag))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            return ml_scalar_ok(slice(rest, 7, len(rest)))
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            return ml_scalar_ok(slice(rest, 4, len(rest)))
+        }
+        return false
+    }
+    return false
+}
+
+fn ml_er(errs, msg) {
+    push(errs, msg)
+}
+
+# Field presence + integer type; returns -1 and records an error otherwise.
+# Interchange indices are non-negative integers; the JSON decoder produces
+# f64 numbers, so a fractional or negative value is rejected.
+fn ml_int_field(inst, key, errs) {
+    if !inst.has(key) {
+        ml_er(errs, "missing field '" + key + "'")
+        return -1
+    }
+    let v = inst[key]
+    if !ml_num_ok(v) or v < 0 or v != (v - (v % 1)) {
+        ml_er(errs, "field '" + key + "' must be a non-negative integer")
+        return -1
+    }
+    return v
+}
+
+fn ml_str_field(obj, key, errs) {
+    if !obj.has(key) {
+        ml_er(errs, "missing field '" + key + "'")
+        return ""
+    }
+    let v = obj[key]
+    if typeof(v) != "string" {
+        ml_er(errs, "field '" + key + "' must be a string")
+        return ""
+    }
+    return v
+}
+
+# Constant value validation + normalization to the writer's map shape.
+fn ml_read_const_value(value, nstrings, errs) {
+    if value.has("int") {
+        if !ml_num_ok(value["int"]) {
+            ml_er(errs, "const 'int' must be a number")
+            return null
+        }
+        return {"int": value["int"]}
+    }
+    if value.has("int_str") {
+        if typeof(value["int_str"]) != "string" {
+            ml_er(errs, "const 'int_str' must be a string")
+            return null
+        }
+        return {"int_str": value["int_str"]}
+    }
+    if value.has("float_bits") {
+        if typeof(value["float_bits"]) != "string" {
+            ml_er(errs, "const 'float_bits' must be a string")
+            return null
+        }
+        return {"float_bits": value["float_bits"]}
+    }
+    if value.has("bool") {
+        if typeof(value["bool"]) != "boolean" {
+            ml_er(errs, "const 'bool' must be a boolean")
+            return null
+        }
+        return {"bool": value["bool"]}
+    }
+    if value.has("string") {
+        if !ml_num_ok(value["string"]) {
+            ml_er(errs, "const 'string' must be an index")
+            return null
+        }
+        if value["string"] >= nstrings {
+            ml_er(errs, "bad string index")
+            return null
+        }
+        return {"string": value["string"]}
+    }
+    ml_er(errs, "bad constant tag")
+    return null
+}
+
+# One instruction; returns the normalized inst map or null (error recorded).
+fn ml_read_inst(inst, slots, nstrings, nblocks, nfn, version, errs) {
+    if typeof(inst) != "map" {
+        ml_er(errs, "instruction must be an object")
+        return null
+    }
+    let op = ml_str_field(inst, "op", errs)
+    if op == "" and !inst.has("op") {
+        return null
+    }
+    if op == "const" {
+        let dst = ml_int_field(inst, "dst", errs)
+        if dst < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if !inst.has("value") {
+            ml_er(errs, "missing field 'value'")
+            return null
+        }
+        let value = ml_read_const_value(inst["value"], nstrings, errs)
+        if value == null { return null }
+        return {"op": "const", "dst": dst, "value": value}
+    }
+    if op == "copy" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "copy", "dst": dst, "src": src}
+    }
+    if op == "truthy" or op == "not" or op == "neg" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": op, "dst": dst, "src": src}
+    }
+    if op == "print" {
+        let src = ml_int_field(inst, "src", errs)
+        if src < 0 { return null }
+        if src >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "print", "src": src}
+    }
+    if op == "call" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let fid = ml_int_field(inst, "function", errs)
+        if dst < 0 or fid < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if fid >= nfn { ml_er(errs, "bad function ID"); return null }
+        if !inst.has("args") or typeof(inst["args"]) != "array" {
+            ml_er(errs, "missing field 'args'")
+            return null
+        }
+        let args = []
+        let ai = 0
+        while ai < len(inst["args"]) {
+            let a = inst["args"][ai]
+            if !ml_num_ok(a) or a < 0 {
+                ml_er(errs, "call arg must be a slot index")
+                return null
+            }
+            if a >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+            push(args, a)
+            ai = ai + 1
+        }
+        return {"op": "call", "dst": dst, "function": fid, "args": args}
+    }
+    # binary ops travel under their own names ("add", "lt", ...)
+    if ml_is_bin(op) {
+        let dst = ml_int_field(inst, "dst", errs)
+        let lhs = ml_int_field(inst, "lhs", errs)
+        let rhs = ml_int_field(inst, "rhs", errs)
+        if dst < 0 or lhs < 0 or rhs < 0 { return null }
+        if dst >= len(slots) or lhs >= len(slots) or rhs >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": op, "dst": dst, "lhs": lhs, "rhs": rhs}
+    }
+    if version >= 2 and op == "move" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "move", "dst": dst, "src": src}
+    }
+    if version >= 2 and op == "drop" {
+        let slot = ml_int_field(inst, "slot", errs)
+        if slot < 0 { return null }
+        if slot >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "drop", "slot": slot}
+    }
+    if version >= 2 and op == "alloc_owned" {
+        let dst = ml_int_field(inst, "dst", errs)
+        if dst < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        let ty = ml_str_field(inst, "type", errs)
+        if ty == "" and !inst.has("type") { return null }
+        if !ml_scalar_ok(ty) {
+            ml_er(errs, "unknown scalar type '" + ty + "'")
+            return null
+        }
+        return {"op": "alloc_owned", "dst": dst, "type": ty}
+    }
+    if version >= 2 and (op == "borrow_shared" or op == "borrow_mut") {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        let region = ml_int_field(inst, "region", errs)
+        if dst < 0 or src < 0 or region < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        if region >= mc_max_regions() {
+            ml_er(errs, "region id out of range")
+            return null
+        }
+        return {"op": op, "dst": dst, "src": src, "region": region}
+    }
+    if version >= 2 and op == "read_ref" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let refi = ml_int_field(inst, "ref", errs)
+        if dst < 0 or refi < 0 { return null }
+        if dst >= len(slots) or refi >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "read_ref", "dst": dst, "ref": refi}
+    }
+    if version >= 2 and op == "end_borrow" {
+        let refi = ml_int_field(inst, "ref", errs)
+        if refi < 0 { return null }
+        if refi >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "end_borrow", "ref": refi}
+    }
+    ml_er(errs, "unknown instruction op '" + op + "'")
+    return null
+}
+
+fn ml_read_term(term, slots, nblocks, errs) {
+    if typeof(term) != "map" {
+        ml_er(errs, "terminator must be an object")
+        return null
+    }
+    let op = ml_str_field(term, "op", errs)
+    if op == "return" {
+        let slot = ml_int_field(term, "slot", errs)
+        if slot < 0 { return null }
+        if slot >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "return", "slot": slot}
+    }
+    if op == "jump" {
+        let b = ml_int_field(term, "block", errs)
+        if b < 0 { return null }
+        if b >= nblocks { ml_er(errs, "branch outside function"); return null }
+        return {"op": "jump", "block": b}
+    }
+    if op == "branch" {
+        let cond = ml_int_field(term, "cond", errs)
+        let yes = ml_int_field(term, "yes", errs)
+        let no = ml_int_field(term, "no", errs)
+        if cond < 0 or yes < 0 or no < 0 { return null }
+        if cond >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if yes >= nblocks or no >= nblocks {
+            ml_er(errs, "branch outside function"); return null
+        }
+        return {"op": "branch", "cond": cond, "yes": yes, "no": no}
+    }
+    ml_er(errs, "unknown terminator '" + op + "'")
+    return null
+}
+
+# ml_from_interchange(text) -> {"ok": bool, "errors": [msg], "module": map|null}
+fn ml_from_interchange(text) {
+    let errs = []
+    let chk = json_native.validate(text)
+    if !chk.valid {
+        ml_er(errs, "interchange text is not valid JSON: " + chk.error)
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let doc = json.parse(text)
+    if typeof(doc) != "map" {
+        ml_er(errs, "not a mozhi-mir-interchange document")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("format") or doc["format"] != "mozhi-mir-interchange" {
+        ml_er(errs, "not a mozhi-mir-interchange document")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let version = 0
+    if !doc.has("version") {
+        ml_er(errs, "missing field 'version'")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    version = doc["version"]
+    if version != 1 and version != 2 {
+        ml_er(errs, "unsupported interchange version " + string(version) + " (this decoder speaks 1 and 2)")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("strings") or typeof(doc["strings"]) != "array" {
+        ml_er(errs, "missing field 'strings'")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let strings = doc["strings"]
+    let si = 0
+    while si < len(strings) {
+        if typeof(strings[si]) != "string" {
+            ml_er(errs, "string table entry must be a string")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        si = si + 1
+    }
+    if !doc.has("functions") or typeof(doc["functions"]) != "array" or len(doc["functions"]) == 0 {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("entry") or !ml_num_ok(doc["entry"]) or doc["entry"] < 0 {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if doc["entry"] >= len(doc["functions"]) {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let fns = []
+    let fi = 0
+    let fns_raw = doc["functions"]
+    while fi < len(fns_raw) {
+        let fraw = fns_raw[fi]
+        if typeof(fraw) != "map" {
+            ml_er(errs, "function must be an object")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let name = ml_str_field(fraw, "name", errs)
+        let params = ml_int_field(fraw, "params", errs)
+        if params < 0 { return {"ok": false, "errors": errs, "module": null} }
+        if !fraw.has("slots") or typeof(fraw["slots"]) != "array" {
+            ml_er(errs, "missing field 'slots'")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let slots = []
+        let ki = 0
+        while ki < len(fraw["slots"]) {
+            let tag = fraw["slots"][ki]
+            if typeof(tag) != "string" or !ml_slot_tag_ok(tag, version) {
+                ml_er(errs, "unknown slot type '" + string(tag) + "'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            push(slots, tag)
+            ki = ki + 1
+        }
+        if !fraw.has("blocks") or typeof(fraw["blocks"]) != "array" or len(fraw["blocks"]) == 0 {
+            ml_er(errs, "invalid slots/parameters/blocks (" + name + ")")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let blocks = []
+        let bi = 0
+        while bi < len(fraw["blocks"]) {
+            let braw = fraw["blocks"][bi]
+            if typeof(braw) != "map" {
+                ml_er(errs, "block must be an object")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            if !braw.has("instructions") or typeof(braw["instructions"]) != "array" {
+                ml_er(errs, "missing field 'instructions'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            if !braw.has("term") {
+                ml_er(errs, "missing field 'term'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            let insts = []
+            let ii = 0
+            while ii < len(braw["instructions"]) {
+                let inst = ml_read_inst(braw["instructions"][ii], slots, len(strings), len(fraw["blocks"]), len(fns_raw), version, errs)
+                if inst == null {
+                    return {"ok": false, "errors": errs, "module": null}
+                }
+                push(insts, inst)
+                ii = ii + 1
+            }
+            let term = ml_read_term(braw["term"], slots, len(fraw["blocks"]), errs)
+            if term == null {
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            push(blocks, {"instructions": insts, "term": term})
+            bi = bi + 1
+        }
+        push(fns, {"name": name, "params": params, "slots": slots, "blocks": blocks})
+        fi = fi + 1
+    }
+    return {"ok": len(errs) == 0, "errors": errs, "module": {"entry": doc["entry"], "strings": strings, "functions": fns}}
 }

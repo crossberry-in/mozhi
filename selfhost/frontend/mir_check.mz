@@ -27,6 +27,9 @@ fn mc_max_strings() { return 1024 }
 fn mc_max_string() { return 65536 }
 fn mc_max_string_bytes() { return 1048576 }
 
+# MZ-Safe region budget (mirrors compiler/mir/src/lib.rs MAX_REGIONS).
+fn mc_max_regions() { return 1024 }
+
 fn mc_has(arr, v) {
     let i = 0
     while i < len(arr) {
@@ -111,6 +114,9 @@ fn mc_dst(inst) {
     if op == "print" or op == "drop" or op == "end_borrow" {
         return -1
     }
+    if !inst.has("dst") {
+        return -1
+    }
     return inst["dst"]
 }
 
@@ -125,6 +131,22 @@ fn mc_uses(inst) {
     }
     if op == "call" {
         return inst["args"]
+    }
+    # --- MZ-Safe memory opcodes (v2) -------------------------------------------
+    if op == "move" {
+        return [inst["src"]]
+    }
+    if op == "drop" {
+        return [inst["slot"]]
+    }
+    if op == "borrow_shared" or op == "borrow_mut" {
+        return [inst["src"]]
+    }
+    if op == "read_ref" {
+        return [inst["ref"]]
+    }
+    if op == "end_borrow" {
+        return [inst["ref"]]
     }
     return []
 }
@@ -147,6 +169,121 @@ fn mc_term_edges(term) {
         return [term["yes"], term["no"]]
     }
     return []
+}
+
+# --- interchange version / slot tags -----------------------------------------
+
+# The module's interchange version. An explicit "version" field wins; the
+# in-memory lowering map has no version field, so memory-bearing content
+# implies 2 (mirrors the writer's auto-detection) and everything else is 1.
+fn mc_version_of(prog) {
+    if prog.has("version") {
+        return prog["version"]
+    }
+    if mc_is_memory_module(prog) {
+        return 2
+    }
+    return 1
+}
+
+fn mc_is_memory_module(prog) {
+    let fns = prog["functions"]
+    let fi = 0
+    while fi < len(fns) {
+        let f = fns[fi]
+        let si = 0
+        while si < len(f["slots"]) {
+            let tag = f["slots"][si]
+            if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+                return true
+            }
+            if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+                return true
+            }
+            si = si + 1
+        }
+        let bi = 0
+        while bi < len(f["blocks"]) {
+            let insts = f["blocks"][bi]["instructions"]
+            let ii = 0
+            while ii < len(insts) {
+                let op = insts[ii]["op"]
+                if op == "move" or op == "drop" or op == "alloc_owned" {
+                    return true
+                }
+                if op == "borrow_shared" or op == "borrow_mut" {
+                    return true
+                }
+                if op == "read_ref" or op == "end_borrow" {
+                    return true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return false
+}
+
+fn mc_scalar_ok(t) {
+    return t == "Number" or t == "Bool" or t == "String"
+}
+
+# Slot tag validation per interchange version (mirrors the Rust ty_of_name).
+# v1: the three scalars. v2: + Owned:<scalar>, Ref:<Shared|Mut>:<scalar>.
+fn mc_slot_tag_ok(tag, version) {
+    if mc_scalar_ok(tag) {
+        return true
+    }
+    if version < 2 {
+        return false
+    }
+    if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+        return mc_scalar_ok(slice(tag, 6, len(tag)))
+    }
+    if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+        let rest = slice(tag, 4, len(tag))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            return mc_scalar_ok(slice(rest, 7, len(rest)))
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            return mc_scalar_ok(slice(rest, 4, len(rest)))
+        }
+        return false
+    }
+    return false
+}
+
+# Inner scalar of an Owned:/Ref: tag, or "" when the tag is not a memory tag
+# of the given shape.
+fn mc_owned_inner(tag) {
+    if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+        let inner = slice(tag, 6, len(tag))
+        if mc_scalar_ok(inner) {
+            return inner
+        }
+    }
+    return ""
+}
+
+fn mc_ref_parts(tag) {
+    if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+        let rest = slice(tag, 4, len(tag))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            let inner = slice(rest, 7, len(rest))
+            if mc_scalar_ok(inner) {
+                return ["Shared", inner]
+            }
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            let inner = slice(rest, 4, len(rest))
+            if mc_scalar_ok(inner) {
+                return ["Mut", inner]
+            }
+        }
+    }
+    return null
 }
 
 # constant value maps (interchange shape): tag + resulting MIR type
@@ -206,6 +343,11 @@ fn mc_module(prog) {
             push(errors, "entry must take no parameters")
         }
     }
+    let version = mc_version_of(prog)
+    if version != 1 and version != 2 {
+        push(errors, "unsupported interchange version " + string(version))
+        return {"ok": false, "errors": errors}
+    }
     let blocks_total = 0
     let insts_total = 0
     let names = []
@@ -245,7 +387,7 @@ fn mc_module(prog) {
         if blocks_total > mc_max_blocks() {
             push(errors, "block budget exceeded")
         }
-        mc_function(prog, f, errors)
+        mc_function(prog, f, errors, version)
         fi = fi + 1
     }
     let total_insts = 0
@@ -266,8 +408,18 @@ fn mc_module(prog) {
 }
 
 # per-function checks: slot typing, edges, reachability, must-init
-fn mc_function(prog, f, errors) {
+fn mc_function(prog, f, errors, version) {
     let fname = f["name"]
+    # slot tags: explicit per-version validation (v1 rejects memory tags,
+    # v2 accepts the full MZ-Safe tag set)
+    let si = 0
+    while si < len(f["slots"]) {
+        if !mc_slot_tag_ok(f["slots"][si], version) {
+            push(errors, "unknown slot type '" + string(f["slots"][si]) + "' (" + fname + ")")
+            return
+        }
+        si = si + 1
+    }
     let bi = 0
     while bi < len(f["blocks"]) {
         let b = f["blocks"][bi]
@@ -400,6 +552,104 @@ fn mc_inst(prog, f, bi, inst, errors) {
                 push(errors, "instruction type/signature mismatch")
             }
             ai = ai + 1
+        }
+        return
+    }
+    # --- MZ-Safe memory opcodes (v2): structural typing mirrors the Rust
+    # --- verifier's typing table (compiler/mir/src/lib.rs) -------------------
+    if op == "move" {
+        if !inst.has("dst") or !inst.has("src") {
+            push(errors, "missing move field")
+            return
+        }
+        if inst["dst"] >= len(f["slots"]) or inst["src"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        let di = mc_owned_inner(f["slots"][inst["dst"]])
+        let srci = mc_owned_inner(f["slots"][inst["src"]])
+        if di == "" or di != srci {
+            push(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "drop" {
+        if !inst.has("slot") {
+            push(errors, "missing drop field")
+            return
+        }
+        if inst["slot"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        if mc_owned_inner(f["slots"][inst["slot"]]) == "" {
+            push(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "alloc_owned" {
+        if !inst.has("dst") or !inst.has("type") {
+            push(errors, "missing alloc_owned field")
+            return
+        }
+        if inst["dst"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        if f["slots"][inst["dst"]] != "Owned:" + inst["type"] {
+            push(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "borrow_shared" or op == "borrow_mut" {
+        if !inst.has("dst") or !inst.has("src") or !inst.has("region") {
+            push(errors, "missing borrow field")
+            return
+        }
+        if inst["dst"] >= len(f["slots"]) or inst["src"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        if inst["region"] >= mc_max_regions() {
+            push(errors, "region id out of range")
+            return
+        }
+        let parts = mc_ref_parts(f["slots"][inst["dst"]])
+        let want_kind = "Shared"
+        if op == "borrow_mut" {
+            want_kind = "Mut"
+        }
+        if parts == null or parts[0] != want_kind or parts[1] != mc_owned_inner(f["slots"][inst["src"]]) {
+            push(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "read_ref" {
+        if !inst.has("dst") or !inst.has("ref") {
+            push(errors, "missing read_ref field")
+            return
+        }
+        if inst["dst"] >= len(f["slots"]) or inst["ref"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        let parts = mc_ref_parts(f["slots"][inst["ref"]])
+        if parts == null or f["slots"][inst["dst"]] != parts[1] {
+            push(errors, "instruction type/signature mismatch")
+        }
+        return
+    }
+    if op == "end_borrow" {
+        if !inst.has("ref") {
+            push(errors, "missing end_borrow field")
+            return
+        }
+        if inst["ref"] >= len(f["slots"]) {
+            push(errors, "slot out of bounds")
+            return
+        }
+        if mc_ref_parts(f["slots"][inst["ref"]]) == null {
+            push(errors, "instruction type/signature mismatch")
         }
         return
     }

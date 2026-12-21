@@ -367,7 +367,18 @@ let gated = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
     "blocks": [blk([alloc(0), bs(1, 0, 0), rr(2, 1), eb(1), consti(2, 0)], ret(2))]}]}
 import mir_check
 echo("T6");
+# Stage 7 contract change (documented in docs/SHF_STAGE7_AUDIT.md §3.2 and
+# docs/MZ_SAFE.md): the structural verifier grew full v2 support — it now
+# TYPES the memory opcodes instead of rejecting them as unknown, so loan
+# documents are verified structurally AND through the safety layer. The
+# fail-closed feature gates that remain closed are the ones for components
+# that cannot EXECUTE memory-bearing modules: the engine, MZX and the native
+# backend (MZS010 / unknown-opcode rejection, unchanged). The structural
+# verdict flips from reject to accept; the frozen differential corpus
+# (s01-s34 through msf_verify) is unchanged.
 let gres = mc_module(gated)
-assert_eq(gres.ok, false, "gate: the structural verifier rejects loan opcodes")
+assert_eq(gres.ok, true, "gate: the structural verifier types loan opcodes (stage 7)")
+let gsafe = msf_verify(gated)
+assert_eq(gsafe.ok, true, "gate: the safety verifier still accepts the same document")
 
 echo("borrow_test: all assertions passed")

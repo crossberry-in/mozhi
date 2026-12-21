@@ -42,6 +42,7 @@ import semantic
 import mir
 import mir_check
 import opt
+import mir_safety
 
 # --- stats --------------------------------------------------------------------
 
@@ -154,6 +155,11 @@ fn drv_build_file(path, opts) {
         module = rep.prog
     }
     let text = ml_to_interchange(module)
+    if text == "" {
+        # the writer refuses unknown opcodes explicitly (no silent omission)
+        return {"ok": false, "stage": "emit", "errors": [["SHM010", "interchange writer refused an unsupported instruction", 0, 0]],
+                "warnings": r.warnings, "module": null, "stats": r.stats, "artifact": null, "bytes": 0}
+    }
     let artifact = path + ".mir.json"
     if opts.has("out") { artifact = opts.out }
     write_file(artifact, text)
@@ -179,8 +185,16 @@ fn drv_verify_text(text) {
         return {"ok": false, "errors": [["DRV003", "not a mozhi-mir-interchange document", 0, 0]], "warnings": [], "stats": {}}
     }
     let version = doc["version"]
-    if version != 1 {
-        return {"ok": false, "errors": [["DRV002", "unsupported interchange version " + string(version) + " for scalar verification", 0, 0]], "warnings": [], "stats": {}}
+    if version != 1 and version != 2 {
+        return {"ok": false, "errors": [["DRV002", "unsupported interchange version " + string(version) + " (this verifier speaks 1 and 2)", 0, 0]], "warnings": [], "stats": {}}
+    }
+    let stats = {"interchange_version": version}
+    let shape = drv_module_stats(doc, 0, 0)
+    let si = shape.keys()
+    let ki = 0
+    while ki < len(si) {
+        stats[si[ki]] = shape[si[ki]]
+        ki = ki + 1
     }
     let v = mc_module(doc)
     let errors = []
@@ -189,7 +203,27 @@ fn drv_verify_text(text) {
         push(errors, ["SHM010", v.errors[i], 0, 0])
         i = i + 1
     }
-    return {"ok": v.ok, "errors": errors, "warnings": [], "stats": drv_module_stats(doc, 0, 0)}
+    if version == 2 {
+        # memory-bearing documents additionally run the full MZ-Safe
+        # verifier (Phase 1 ownership + Phase 2 loans); the first safety
+        # error is reported as its own MZS-code record
+        let s = msf_verify(doc)
+        if !s.ok {
+            let code = "MZS"
+            let msg = s.error
+            let ci = 0
+            while ci < s.error.len() {
+                if slice(s.error, ci, ci + 1) == ":" {
+                    code = slice(s.error, 0, ci)
+                    msg = slice(s.error, ci + 2, s.error.len())
+                    ci = s.error.len()
+                }
+                ci = ci + 1
+            }
+            push(errors, [code, msg, 0, 0])
+        }
+    }
+    return {"ok": len(errors) == 0, "errors": errors, "warnings": [], "stats": stats}
 }
 
 # --- diagnostic rendering ------------------------------------------------------
