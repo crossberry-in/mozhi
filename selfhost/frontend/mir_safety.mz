@@ -1047,10 +1047,11 @@ fn msf_must_init(f, errors) {
 # "error" is the first violation's full text (Rust Result<(), String>
 # semantics) or "" when the module verifies.
 fn msf_verify(prog) {
-    let version = 1
-    if prog.has("version") {
-        version = prog.version
-    }
+    # stage 7: the in-memory lowering map carries no version field —
+    # memory-bearing content implies v2 (the same auto-detection the
+    # structural verifier and the writer use; mc_version_of honors an
+    # explicit "version" field when one is present)
+    let version = mc_version_of(prog)
     let errors = []
     if !msf_typecheck(prog, version, errors) {
         return {"ok": false, "error": errors[0]}

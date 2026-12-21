@@ -122,7 +122,13 @@ fn se_builtins() {
                  "write_file", "file_exists", "list_dir", "run", "shell",
                  "run_mz", "run_c", "run_cpp", "run_py", "run_sh", "time",
                  "time_ms", "clock_ms", "env", "fail", "exit", "assert",
-                 "assert_eq", "assert_ne", "assert_null"]
+                 "assert_eq", "assert_ne", "assert_null",
+                 # MZ-Safe source intrinsics (stage 7): resolved so call sites
+                 # are not flagged unknown; they are compiler constructs, not
+                 # runtime builtins — a program that calls them runs only
+                 # through the compiled pipeline (mir_interp / future backend)
+                 "alloc_owned", "move_from", "drop_owned",
+                 "borrow_shared", "borrow_mut", "read_ref", "end_borrow"]
     let m = {}
     let m = {}
     let i = 0

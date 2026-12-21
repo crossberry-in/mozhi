@@ -54,6 +54,9 @@
 #          profile")
 #   SHM009 unreachable statement | break/continue outside loop
 #   SHM010 MIR verification failed: <message>   (mc_module, see mir_check.mz)
+#   SHM011 MZ-Safe intrinsic misuse: <detail>   (stage 7 borrow-source forms:
+#          wrong arity, non-owned borrow receiver, non-ref read/end receiver,
+#          unknown owned type name)
 #
 # In-memory MIR shape (identical to the interchange v1 JSON objects, so
 # ml_to_interchange serializes it directly and mir_check.mz verifies it):
@@ -118,7 +121,7 @@ fn ml_new_state(funcs, fnorder, strings, errs) {
 fn ml_new_fn(st, name, nparams) {
     return {"fst": st, "name": name, "nparams": nparams, "isentry": 0,
             "slots": {}, "sn": 0, "blocks": {}, "bn": 0, "cur": -1,
-            "scopes": {}, "scn": 0, "loops": []}
+            "scopes": {}, "scn": 0, "loops": [], "rgn": 0}
 }
 
 fn ml_error(fst, code, msg) {
@@ -595,7 +598,137 @@ fn ml_assign(f, node, compound) {
     return d
 }
 
-# calls: echo/print -> print + const 0; user functions -> call
+# --- MZ-Safe source intrinsics (stage 7, workstream A) -----------------------------
+#
+# The borrow/owned forms the lowering recognizes, parsed as ordinary calls:
+#   alloc_owned("Number"|"Bool"|"String")  -> alloc_owned {dst, type}   (zero-init)
+#   move_from(x)                            -> move {dst, src}
+#   drop_owned(x)                           -> drop {slot}
+#   borrow_shared(x) | borrow_mut(x)        -> borrow_shared|borrow_mut {dst, src, region}
+#   read_ref(r)                             -> read_ref {dst, ref}
+#   end_borrow(r)                           -> end_borrow {ref}
+# Region ids are allocated per function in borrow order. The normative
+# semantics is the MIR verifier's (MZ_SAFE.md §9/§10): owned slots are
+# zero-initialized, there is no in-place write through a &mut in this
+# profile (documented limitation), references cannot cross function
+# boundaries, and re-borrowing into the same variable is a type change
+# (fresh slots are the Phase 2 form).
+
+fn ml_mzs_is_intrinsic(name) {
+    if name == "borrow_shared" or name == "borrow_mut" { return true }
+    if name == "read_ref" or name == "end_borrow" { return true }
+    if name == "alloc_owned" or name == "move_from" or name == "drop_owned" { return true }
+    return false
+}
+
+fn ml_owned_inner_of(ty) {
+    if len(ty) >= 6 and slice(ty, 0, 6) == "Owned:" {
+        return slice(ty, 6, len(ty))
+    }
+    return ""
+}
+
+fn ml_ref_inner_of(ty) {
+    if len(ty) >= 4 and slice(ty, 0, 4) == "Ref:" {
+        let rest = slice(ty, 4, len(ty))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            return slice(rest, 7, len(rest))
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            return slice(rest, 4, len(rest))
+        }
+    }
+    return ""
+}
+
+# Lowers one MZ-Safe intrinsic call; returns the result slot or -1.
+fn ml_mzs_intrinsic(f, name, args) {
+    if name == "alloc_owned" {
+        if len(args) != 1 or args[0] == null or args[0]["type"] != "string" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: alloc_owned requires one string type-name argument")
+            return -1
+        }
+        let inner = args[0]["value"]
+        if inner != "Number" and inner != "Bool" and inner != "String" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: unknown owned type '" + inner + "'")
+            return -1
+        }
+        let dst = ml_slot(f, "Owned:" + inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "alloc_owned", "dst": dst, "type": inner})
+        return dst
+    }
+    if len(args) != 1 or args[0] == null or args[0]["type"] != "identifier" {
+        ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires one variable argument")
+        return -1
+    }
+    let src = ml_expr(f, args[0])
+    if src < 0 {
+        return -1
+    }
+    let sty = ml_slot_type(f, src)
+    if name == "move_from" {
+        let inner = ml_owned_inner_of(sty)
+        if inner == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: move_from requires an owned variable")
+            return -1
+        }
+        let dst = ml_slot(f, "Owned:" + inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "move", "dst": dst, "src": src})
+        return dst
+    }
+    if name == "drop_owned" {
+        if ml_owned_inner_of(sty) == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: drop_owned requires an owned variable")
+            return -1
+        }
+        ml_emit(f, {"op": "drop", "slot": src})
+        return ml_const_inst(f, {"int": 0}, "Number")
+    }
+    if name == "borrow_shared" or name == "borrow_mut" {
+        let inner = ml_owned_inner_of(sty)
+        if inner == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires an owned variable")
+            return -1
+        }
+        let kind = "Shared"
+        if name == "borrow_mut" {
+            kind = "Mut"
+        }
+        let dst = ml_slot(f, "Ref:" + kind + ":" + inner)
+        if dst < 0 {
+            return -1
+        }
+        let region = f["rgn"]
+        f["rgn"] = region + 1
+        ml_emit(f, {"op": name, "dst": dst, "src": src, "region": region})
+        return dst
+    }
+    # read_ref / end_borrow
+    let inner = ml_ref_inner_of(sty)
+    if inner == "" {
+        ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires a reference variable")
+        return -1
+    }
+    if name == "read_ref" {
+        let dst = ml_slot(f, inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "read_ref", "dst": dst, "ref": src})
+        return dst
+    }
+    ml_emit(f, {"op": "end_borrow", "ref": src})
+    return ml_const_inst(f, {"int": 0}, "Number")
+}
+
+# calls: echo/print -> print + const 0; user functions -> call;
+# MZ-Safe intrinsics -> the memory opcodes
 fn ml_call(f, node) {
     let callee = node["function"]
     if callee == null or callee["type"] != "identifier" {
@@ -615,6 +748,9 @@ fn ml_call(f, node) {
         }
         ml_emit(f, {"op": "print", "src": a})
         return ml_const_inst(f, {"int": 0}, "Number")
+    }
+    if ml_mzs_is_intrinsic(name) {
+        return ml_mzs_intrinsic(f, name, args)
     }
     let funcs = f["fst"]["funcs"]
     if funcs.has(name) == false {
@@ -751,16 +887,35 @@ fn ml_stmt_let(f, node, is_const) {
         ml_error(f["fst"], "SHM006", "duplicate variable")
         return false
     }
-    let d = ml_slot(f, ml_slot_type(f, v))
-    if d < 0 {
-        return false
+    # Non-copyable values (allocations, moves, borrows) bind the produced
+    # slot directly: copying an Owned/Ref slot is a verifier rejection, and
+    # the intrinsic already materialized the value in a fresh slot. Scalar
+    # lets keep the exact production copy shape.
+    let bind_copy = true
+    if node["value"] != null and node["value"]["type"] == "call" and node["value"]["function"] != null and node["value"]["function"]["type"] == "identifier" {
+        let cname = node["value"]["function"]["name"]
+        if cname == "alloc_owned" or cname == "move_from" or cname == "borrow_shared" or cname == "borrow_mut" {
+            bind_copy = false
+        }
     }
-    let cv = 0
+    if bind_copy {
+        let d = ml_slot(f, ml_slot_type(f, v))
+        if d < 0 {
+            return false
+        }
+        let cv = 0
+        if is_const {
+            cv = 1
+        }
+        ml_bind(f, name, d, cv)
+        ml_emit(f, {"op": "copy", "dst": d, "src": v})
+        return true
+    }
+    let cv2 = 0
     if is_const {
-        cv = 1
+        cv2 = 1
     }
-    ml_bind(f, name, d, cv)
-    ml_emit(f, {"op": "copy", "dst": d, "src": v})
+    ml_bind(f, name, v, cv2)
     return true
 }
 

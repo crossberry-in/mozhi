@@ -14,6 +14,15 @@
 # A verified module never branches on a non-Bool slot and never prints
 # through anything but print, so the evaluator rejects those defensively.
 #
+# Stage 7 extension: the MZ-Safe memory profile executes here too —
+#   alloc_owned (zero-init), move, drop, borrow_shared, borrow_mut,
+#   read_ref, end_borrow — with runtime ownership validation: use of a
+#   moved value, double drop, use after drop, copy of an Owned/Ref value,
+#   expired borrows and double end are trapped with the MZS-coded
+#   diagnostics (fail-closed; accepted programs cannot reach them, the
+#   traps defend the evaluator itself). This is the reference evaluator's
+#   Phase 3 runtime validation layer.
+#
 # Known, documented limits (not silent gaps):
 #   - int_str constants above 2^53 are accumulated digit-by-digit in f64,
 #     which can differ from correctly-rounded decimal parsing by ulps.
@@ -99,6 +108,52 @@ fn msi_const_value(prog, value) {
     return null
 }
 
+# --- MZ-Safe runtime values ----------------------------------------------------
+
+fn msi_zero_of(t) {
+    if t == "Bool" {
+        return false
+    }
+    if t == "String" {
+        return ""
+    }
+    return 0
+}
+
+# All traps use the verifier's located-error shape so interp diagnostics read
+# like msf diagnostics.
+fn msi_mzs_trap(errors, code, msg, fname, b, i) {
+    push(errors, code + ": " + msg + " (function '" + fname + "', block " + string(b) + ", instruction " + string(i) + ")")
+}
+
+# Reads a slot for value use (copy/binary/print/branch). Returns the scalar
+# value, or null after recording a trap.
+fn msi_read_scalar(frame, slot, fname, b, i, errors) {
+    let v = frame.slots[slot]
+    if typeof(v) != "map" {
+        return v
+    }
+    let tag = v["__mzs"]
+    if tag == "owned" {
+        msi_mzs_trap(errors, "MZS008", "copy of non-Copy (Owned) value; ownership transfers with Move", fname, b, i)
+        return null
+    }
+    if tag == "ref" {
+        msi_mzs_trap(errors, "MZS003", "reference used as a scalar operand", fname, b, i)
+        return null
+    }
+    if tag == "moved" {
+        msi_mzs_trap(errors, "MZS001", "use of moved value", fname, b, i)
+        return null
+    }
+    if tag == "dropped" {
+        msi_mzs_trap(errors, "MZS005", "use after drop", fname, b, i)
+        return null
+    }
+    msi_mzs_trap(errors, "MZS002", "use of uninitialized value", fname, b, i)
+    return null
+}
+
 # --- frames -------------------------------------------------------------------
 
 fn msi_frame(prog, fnidx, args) {
@@ -106,7 +161,14 @@ fn msi_frame(prog, fnidx, args) {
     let slots = []
     let si = 0
     while si < f.slots.len() {
-        push(slots, 0)
+        let tag = f.slots[si]
+        if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+            push(slots, {"__mzs": "uninit"})
+        } else if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+            push(slots, {"__mzs": "uninit"})
+        } else {
+            push(slots, 0)
+        }
         si = si + 1
     }
     let ai = 0
@@ -190,10 +252,16 @@ fn msi_run(prog, opts) {
                 }
                 action = "set"
             } else if op == "copy" {
-                value = frame.slots[inst.src]
+                value = msi_read_scalar(frame, inst.src, f.name, frame.b, frame.i, errors)
+                if value == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
                 action = "set"
             } else if op == "truthy" {
-                let src = frame.slots[inst.src]
+                let src = msi_read_scalar(frame, inst.src, f.name, frame.b, frame.i, errors)
+                if src == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
                 if typeof(src) != "boolean" {
                     push(errors, "msi: truthy of non-Bool in '" + f.name + "' block " + string(frame.b) + " inst " + string(frame.i))
                     return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
@@ -201,19 +269,39 @@ fn msi_run(prog, opts) {
                 value = src
                 action = "set"
             } else if op == "not" {
-                value = !frame.slots[inst.src]
+                let ns = msi_read_scalar(frame, inst.src, f.name, frame.b, frame.i, errors)
+                if ns == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                value = !ns
                 action = "set"
             } else if op == "neg" {
-                value = -frame.slots[inst.src]
+                let gs = msi_read_scalar(frame, inst.src, f.name, frame.b, frame.i, errors)
+                if gs == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                value = -gs
                 action = "set"
             } else if mop_is_bin(op) {
-                value = msi_binary(op, frame.slots[inst.lhs], frame.slots[inst.rhs], errors)
+                let lh = msi_read_scalar(frame, inst.lhs, f.name, frame.b, frame.i, errors)
+                if lh == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                let rh = msi_read_scalar(frame, inst.rhs, f.name, frame.b, frame.i, errors)
+                if rh == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                value = msi_binary(op, lh, rh, errors)
                 if value == null and errors.len() > 0 {
                     return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
                 }
                 action = "set"
             } else if op == "print" {
-                push(output, string(frame.slots[inst.src]))
+                let ps = msi_read_scalar(frame, inst.src, f.name, frame.b, frame.i, errors)
+                if ps == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                push(output, string(ps))
                 if output.len() >= max_output {
                     truncated = true
                     done = true
@@ -228,7 +316,11 @@ fn msi_run(prog, opts) {
                 let args = []
                 let ai = 0
                 while ai < callee.params {
-                    args.push(frame.slots[inst.args[ai]])
+                    let av = msi_read_scalar(frame, inst.args[ai], f.name, frame.b, frame.i, errors)
+                    if av == null {
+                        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                    }
+                    args.push(av)
                     ai = ai + 1
                 }
                 frame.ret_dst = inst.dst
@@ -241,6 +333,101 @@ fn msi_run(prog, opts) {
                 stack[t] = frame
                 push(stack, msi_frame(prog, inst.function, args))
                 action = "jumped"
+            } else if op == "alloc_owned" {
+                let inner = inst.type
+                value = {"__mzs": "owned", "t": inner, "v": msi_zero_of(inner)}
+                action = "set"
+            } else if op == "move" {
+                let mv = frame.slots[inst.src]
+                if typeof(mv) == "map" and mv["__mzs"] == "owned" {
+                    value = mv
+                    frame.slots[inst.src] = {"__mzs": "moved"}
+                } else if typeof(mv) == "map" and mv["__mzs"] == "moved" {
+                    msi_mzs_trap(errors, "MZS001", "use of moved value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else if typeof(mv) == "map" and mv["__mzs"] == "dropped" {
+                    msi_mzs_trap(errors, "MZS005", "use after drop", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else {
+                    msi_mzs_trap(errors, "MZS001", "move of a non-owned value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "set"
+            } else if op == "drop" {
+                let dv = frame.slots[inst.slot]
+                if typeof(dv) == "map" and dv["__mzs"] == "owned" {
+                    frame.slots[inst.slot] = {"__mzs": "dropped"}
+                } else if typeof(dv) == "map" and dv["__mzs"] == "dropped" {
+                    msi_mzs_trap(errors, "MZS005", "double drop", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else if typeof(dv) == "map" and dv["__mzs"] == "moved" {
+                    msi_mzs_trap(errors, "MZS005", "drop of moved value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else {
+                    msi_mzs_trap(errors, "MZS005", "drop of a non-owned value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "none"
+            } else if op == "borrow_shared" or op == "borrow_mut" {
+                let bv = frame.slots[inst.src]
+                if typeof(bv) == "map" and bv["__mzs"] == "owned" {
+                    let kind = "Shared"
+                    if op == "borrow_mut" {
+                        kind = "Mut"
+                    }
+                    value = {"__mzs": "ref", "owner": inst.src, "kind": kind, "ended": false}
+                } else if typeof(bv) == "map" and bv["__mzs"] == "moved" {
+                    msi_mzs_trap(errors, "MZS001", "borrow of moved value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else if typeof(bv) == "map" and bv["__mzs"] == "dropped" {
+                    msi_mzs_trap(errors, "MZS005", "borrow of dropped value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else {
+                    msi_mzs_trap(errors, "MZS002", "borrow of uninitialized value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "set"
+            } else if op == "read_ref" {
+                let rv = frame.slots[inst.ref]
+                if typeof(rv) == "map" and rv["__mzs"] == "ref" {
+                    if rv.ended {
+                        msi_mzs_trap(errors, "MZS005", "use of expired borrow", f.name, frame.b, frame.i)
+                        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                    }
+                    let ov = frame.slots[rv.owner]
+                    if typeof(ov) == "map" and ov["__mzs"] == "owned" {
+                        value = ov.v
+                    } else if typeof(ov) == "map" and ov["__mzs"] == "moved" {
+                        msi_mzs_trap(errors, "MZS001", "use of moved value", f.name, frame.b, frame.i)
+                        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                    } else {
+                        msi_mzs_trap(errors, "MZS005", "use after drop", f.name, frame.b, frame.i)
+                        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                    }
+                } else if typeof(rv) == "map" and rv["__mzs"] == "uninit" {
+                    msi_mzs_trap(errors, "MZS002", "use of uninitialized value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                } else {
+                    msi_mzs_trap(errors, "MZS003", "read_ref of a non-reference value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "set"
+            } else if op == "end_borrow" {
+                let ev = frame.slots[inst.ref]
+                if typeof(ev) == "map" and ev["__mzs"] == "ref" {
+                    if ev.ended {
+                        msi_mzs_trap(errors, "MZS005", "double end of borrow", f.name, frame.b, frame.i)
+                        return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                    }
+                    # array-element map reads are copies: write the mutated
+                    # handle back into the slot
+                    ev["ended"] = true
+                    frame.slots[inst.ref] = ev
+                } else {
+                    msi_mzs_trap(errors, "MZS003", "end_borrow of a non-reference value", f.name, frame.b, frame.i)
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
+                action = "none"
             } else {
                 push(errors, "msi: unknown opcode '" + op + "'")
                 return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
@@ -256,7 +443,10 @@ fn msi_run(prog, opts) {
         } else {
             let term = block.term
             if term.op == "return" {
-                ret = frame.slots[term.slot]
+                ret = msi_read_scalar(frame, term.slot, f.name, frame.b, frame.i, errors)
+                if ret == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
                 pop(stack)
                 if stack.len() > 0 {
                     let ct = stack.len() - 1
@@ -273,7 +463,10 @@ fn msi_run(prog, opts) {
                 frame.i = 0
                 stack[t] = frame
             } else if term.op == "branch" {
-                let cond = frame.slots[term.cond]
+                let cond = msi_read_scalar(frame, term.cond, f.name, frame.b, frame.i, errors)
+                if cond == null {
+                    return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}
+                }
                 if typeof(cond) != "boolean" {
                     push(errors, "msi: branch on non-Bool in '" + f.name + "' block " + string(frame.b) + " inst " + string(frame.i) + " cond slot " + string(term.cond))
                     return {"ok": false, "errors": errors, "output": output, "ret": null, "steps": steps, "truncated": truncated}

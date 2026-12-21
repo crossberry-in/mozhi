@@ -61,7 +61,7 @@ fn part_wants(p, file) {
         return f == "semantic_test.mz" or f == "mir_test.mz" or f == "corpus_semantic_test.mz" or f == "corpus_lower_test.mz" or f == "parity_test.mz"
     }
     # s5: the stage 5 modules and their test files
-    return f == "mir_model.mz" or f == "util.mz" or f == "opt_copy_prop.mz" or f == "opt.mz" or f == "mir_interp.mz" or f == "mir_safety.mz" or f == "region.mz" or f == "loan.mz" or f == "borrow_check.mz" or f == "driver.mz" or f == "mzc.mz" or f == "safety_corpus_run.mz" or f == "opt_adapters_test.mz" or f == "opt_test.mz" or f == "opt_equiv_test.mz" or f == "driver_test.mz" or f == "safe_test.mz" or f == "borrow_test.mz" or f == "v2_test.mz" or f == "selfhost_pipeline_test.mz" or f == "selfhost_dogfood_test.mz"
+    return f == "mir_model.mz" or f == "util.mz" or f == "opt_copy_prop.mz" or f == "opt.mz" or f == "mir_interp.mz" or f == "mir_safety.mz" or f == "region.mz" or f == "loan.mz" or f == "borrow_check.mz" or f == "driver.mz" or f == "mzc.mz" or f == "safety_corpus_run.mz" or f == "opt_adapters_test.mz" or f == "opt_test.mz" or f == "opt_equiv_test.mz" or f == "driver_test.mz" or f == "safe_test.mz" or f == "borrow_test.mz" or f == "v2_test.mz" or f == "borrow_src_test.mz" or f == "selfhost_pipeline_test.mz" or f == "selfhost_dogfood_test.mz"
 }
 
 fn pi_count_defaults(defaults) {

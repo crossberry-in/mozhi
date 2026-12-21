@@ -1,0 +1,254 @@
+# SHF stage 7 tests — borrow source syntax, end to end (workstream A).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi borrow_src_test.mz
+#
+# Coverage:
+#   1. Source lowering: every MZ-Safe intrinsic lowers to the right opcode
+#      shape (alloc/move/drop/borrow/read/end, fresh region ids per borrow).
+#   2. Safety: lowered valid programs pass msf_verify; lowered invalid
+#      programs are REJECTED by the verifier through the same pipeline
+#      (conflicting borrows, owner moved while borrowed, double end,
+#      use after expiration) — no bypassed validation anywhere.
+#   3. Execution: mir_interp runs the memory profile; valid programs
+#      produce the expected values (zero-init reads through refs, move
+#      transfers, drop).
+#   4. Runtime ownership traps: hand-built modules reach every trap
+#      (use of moved value, double drop, expired borrow, double end,
+#      copy of a reference, copy of an owned value).
+#   5. Lowering diagnostics (SHM011): wrong intrinsic arity, non-owned
+#      borrow receiver, non-ref read receiver, unknown owned type.
+
+import mir
+import mir_check
+import mir_safety
+import mir_interp
+import driver
+
+# arrays are compared element-wise (the == operator is not deep equality)
+fn out_eq(a, b) {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# --- 1. lowering shapes ---------------------------------------------------------
+
+let src1 = "let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nlet v = read_ref(r)\nend_borrow(r)\necho(v)\n"
+let c1 = drv_compile_source(src1, "shared.mz")
+assert_eq(c1.ok, true, "lower: shared borrow program compiles")
+if !c1.ok {
+    echo("  diag: " + string(c1.errors))
+}
+let m1 = c1.module
+let f1 = m1["functions"][0]
+assert_eq(f1["slots"][0] == "Owned:Number", true, "lower: alloc slot is Owned:Number")
+assert_eq(f1["slots"][1] == "Ref:Shared:Number", true, "lower: borrow slot is Ref:Shared:Number")
+let i1 = f1["blocks"][0]["instructions"]
+assert_eq(i1[0]["op"] == "alloc_owned" and i1[0]["type"] == "Number", true, "lower: alloc_owned opcode")
+assert_eq(i1[1]["op"] == "borrow_shared" and i1[1]["region"] == 0, true, "lower: borrow_shared with region 0")
+assert_eq(i1[2]["op"] == "read_ref", true, "lower: read_ref opcode")
+# end_borrow follows (a scalar copy of the read result sits between, like
+# every scalar let)
+assert_eq(i1[4]["op"] == "end_borrow", true, "lower: end_borrow opcode")
+
+# region ids increase per borrow
+let src2 = "let x = alloc_owned(\"Number\")\nlet a = borrow_shared(x)\nlet b = borrow_mut(x)\nend_borrow(a)\nend_borrow(b)\nlet z = read_ref(a)\necho(z)\n"
+let c2 = drv_compile_source(src2, "regions.mz")
+assert_eq(c2.ok, true, "lower: two borrows compile")
+let i2 = c2.module["functions"][0]["blocks"][0]["instructions"]
+assert_eq(i2[1]["region"] == 0 and i2[2]["region"] == 1, true, "lower: region ids allocated in order")
+assert_eq(i2[2]["op"] == "borrow_mut", true, "lower: borrow_mut opcode")
+
+# --- 2. safety through the pipeline ----------------------------------------------
+
+assert_eq(msf_verify(m1).ok, true, "safe: valid shared borrow accepted")
+
+# conflicting mutable borrow while a shared loan is still live (used after
+# the conflicting borrow — an unused loan would die immediately, which is
+# the frozen NLL semantics of s23)
+let bad1 = "let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nlet m = borrow_mut(x)\nlet v = read_ref(r)\necho(v)\n"
+let b1 = drv_compile_source(bad1, "conflict.mz")
+assert_eq(b1.ok, true, "lower: conflicting-borrow program still lowers (shape ok)")
+if b1.ok {
+    let sv = msf_verify(b1.module)
+    assert_eq(sv.ok, false, "safe: conflicting borrow rejected")
+    assert_eq(slice(sv.error, 0, 6) == "MZS003", true, "safe: MZS003 code")
+}
+
+# owner moved while borrowed
+let bad2 = "let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nlet y = move_from(x)\nlet v = read_ref(r)\necho(v)\n"
+let b2 = drv_compile_source(bad2, "movewhile.mz")
+if b2.ok {
+    let sv2 = msf_verify(b2.module)
+    assert_eq(sv2.ok, false, "safe: move while borrowed rejected")
+    assert_eq(slice(sv2.error, 0, 6) == "MZS004", true, "safe: MZS004 code")
+} else {
+    assert_eq(true, false, "safe: move-while-borrowed program expected to lower")
+}
+
+# double end
+let bad3 = "let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nend_borrow(r)\nend_borrow(r)\necho(1)\n"
+let b3 = drv_compile_source(bad3, "dblend.mz")
+if b3.ok {
+    let sv3 = msf_verify(b3.module)
+    assert_eq(sv3.ok, false, "safe: double end rejected")
+    assert_eq(slice(sv3.error, 0, 6) == "MZS005", true, "safe: MZS005 double-end code")
+} else {
+    assert_eq(true, false, "safe: double-end program expected to lower")
+}
+
+# structural layer accepts the same valid program (stage 7 v2 typing)
+assert_eq(mc_module(m1).ok, true, "safe: structural layer accepts the valid program")
+
+# --- 3. execution -----------------------------------------------------------------
+
+let r1 = msi_run(m1, {})
+assert_eq(r1.ok, true, "run: shared borrow program executes")
+assert_eq(r1.errors.len(), 0, "run: no runtime errors")
+assert_eq(out_eq(r1.output, ["0"]), true, "run: read through a fresh borrow sees the zero-init owner")
+
+# move semantics: the value transfers, the source becomes unusable
+let src3 = "let x = alloc_owned(\"Number\")\nlet y = move_from(x)\nlet z = move_from(y)\necho(1)\n"
+let c3 = drv_compile_source(src3, "moves.mz")
+assert_eq(c3.ok, true, "lower: move chain compiles")
+assert_eq(msf_verify(c3.module).ok, true, "safe: sequential moves accepted")
+let r3 = msi_run(c3.module, {})
+assert_eq(r3.ok, true, "run: sequential moves execute")
+
+# drop after loan end (the frozen s34 shape, through source)
+let src4 = "let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nlet v = read_ref(r)\nend_borrow(r)\ndrop_owned(x)\necho(v)\n"
+let c4 = drv_compile_source(src4, "dropafter.mz")
+assert_eq(c4.ok, true, "lower: drop-after-loan-end compiles")
+assert_eq(msf_verify(c4.module).ok, true, "safe: drop after loan end accepted")
+let r4 = msi_run(c4.module, {})
+assert_eq(r4.ok, true, "run: drop-after-loan-end executes")
+
+# --- 4. runtime traps (hand-built modules the verifier would reject) --------------
+
+fn owned_slot_doc(body_insts) {
+    return {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+        "strings": [], "functions": [{"name": "__entry", "params": 0,
+        "slots": ["Owned:Number", "Owned:Number", "Number"],
+        "blocks": [{"instructions": body_insts,
+                    "term": {"op": "return", "slot": 2}}]}]}
+}
+
+# use of a moved value: move x -> y, then read x
+let t1 = msi_run(ml_from_interchange(read_file("parity/safety/s01_ok_flow.mir.json")).module, {})
+assert_eq(t1.ok, true, "traps: the frozen accept document executes")
+
+let moved_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Owned:Number", "Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "move", "dst": 1, "src": 0},
+        {"op": "const", "dst": 2, "value": {"int": 0}},
+        {"op": "print", "src": 0}],
+      "term": {"op": "return", "slot": 2}}]}]}
+let t2 = msi_run(moved_doc, {})
+assert_eq(t2.ok, false, "traps: printing a moved value fails")
+assert_eq(slice(t2.errors[0], 0, 6) == "MZS001", true, "traps: MZS001 use of moved value")
+
+let dbl_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "drop", "slot": 0},
+        {"op": "drop", "slot": 0},
+        {"op": "const", "dst": 1, "value": {"int": 0}}],
+      "term": {"op": "return", "slot": 1}}]}]}
+let t3 = msi_run(dbl_doc, {})
+assert_eq(t3.ok, false, "traps: double drop fails")
+assert_eq(slice(t3.errors[0], 0, 6) == "MZS005", true, "traps: MZS005 double drop")
+
+# expired borrow: end_borrow then read_ref (verifier-rejecting shape, run
+# defensively)
+let exp_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Ref:Shared:Number", "Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "borrow_shared", "dst": 1, "src": 0, "region": 0},
+        {"op": "end_borrow", "ref": 1},
+        {"op": "read_ref", "dst": 2, "ref": 1},
+        {"op": "const", "dst": 2, "value": {"int": 0}}],
+      "term": {"op": "return", "slot": 2}}]}]}
+let t4 = msi_run(exp_doc, {})
+assert_eq(t4.ok, false, "traps: read after end fails")
+assert_eq(slice(t4.errors[0], 0, 6) == "MZS005", true, "traps: MZS005 expired borrow")
+
+# double end at runtime
+let de_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Ref:Shared:Number", "Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "borrow_shared", "dst": 1, "src": 0, "region": 0},
+        {"op": "end_borrow", "ref": 1},
+        {"op": "end_borrow", "ref": 1},
+        {"op": "const", "dst": 2, "value": {"int": 0}}],
+      "term": {"op": "return", "slot": 2}}]}]}
+let t5 = msi_run(de_doc, {})
+assert_eq(t5.ok, false, "traps: double end fails at runtime")
+assert_eq(slice(t5.errors[0], 0, 6) == "MZS005", true, "traps: MZS005 double end")
+
+# copy of a reference (ref in a scalar position)
+let cpy_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Ref:Shared:Number", "Ref:Shared:Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "borrow_shared", "dst": 1, "src": 0, "region": 0},
+        {"op": "copy", "dst": 2, "src": 1},
+        {"op": "const", "dst": 2, "value": {"int": 0}}],
+      "term": {"op": "return", "slot": 2}}]}]}
+let t6 = msi_run(cpy_doc, {})
+assert_eq(t6.ok, false, "traps: copy of a reference fails")
+assert_eq(slice(t6.errors[0], 0, 6) == "MZS003", true, "traps: MZS003 copy of a reference")
+
+# copy of an owned value
+let cpo_doc = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0,
+    "strings": [], "functions": [{"name": "__entry", "params": 0,
+    "slots": ["Owned:Number", "Owned:Number", "Number"],
+    "blocks": [{"instructions": [
+        {"op": "alloc_owned", "dst": 0, "type": "Number"},
+        {"op": "copy", "dst": 1, "src": 0},
+        {"op": "const", "dst": 2, "value": {"int": 0}}],
+      "term": {"op": "return", "slot": 2}}]}]}
+let t7 = msi_run(cpo_doc, {})
+assert_eq(t7.ok, false, "traps: copy of an owned value fails")
+assert_eq(slice(t7.errors[0], 0, 6) == "MZS008", true, "traps: MZS008 copy of owned")
+
+# --- 5. lowering diagnostics (SHM011) ----------------------------------------------
+
+let d1 = drv_compile_source("borrow_shared(1)\necho(1)\n", "d1.mz")
+assert_eq(d1.ok, false, "diag: borrow of a literal rejected")
+assert_eq(d1.errors[0][0], "SHM011", "diag: SHM011 code")
+
+let d2 = drv_compile_source("let x = 5\nlet r = borrow_shared(x)\necho(1)\n", "d2.mz")
+assert_eq(d2.ok, false, "diag: borrow of a scalar rejected")
+assert_eq(slice(d2.errors[0][1], 0, 23) == "MZ-Safe intrinsic misus", true, "diag: intrinsic wording")
+
+let d3 = drv_compile_source("let x = alloc_owned(\"Vector\")\necho(1)\n", "d3.mz")
+assert_eq(d3.ok, false, "diag: unknown owned type rejected")
+
+let d4 = drv_compile_source("let x = alloc_owned(\"Number\")\nlet r = borrow_shared(x)\nlet v = read_ref(x)\necho(v)\n", "d4.mz")
+assert_eq(d4.ok, false, "diag: read_ref of a non-reference rejected")
+
+let d5 = drv_compile_source("let x = alloc_owned(\"Number\")\nend_borrow(x)\necho(1)\n", "d5.mz")
+assert_eq(d5.ok, false, "diag: end_borrow of a non-reference rejected")
+
+let d6 = drv_compile_source("let x = alloc_owned(\"Number\")\nlet y = move_from(x, x)\necho(1)\n", "d6.mz")
+assert_eq(d6.ok, false, "diag: wrong intrinsic arity rejected")
+
+echo("borrow_src_test: all assertions passed")
