@@ -1,0 +1,122 @@
+# SHF stage 5 — frontend MIR optimization dispatcher (stage 5 mission
+# Phase B: integrate the optimizer into the Mozhi-implemented pipeline).
+#
+# Mirrors the backend dispatcher (native/opt_passes.mz) level semantics:
+#   O0 — no optional optimization.
+#   O1 — safe local simplifications (constant fold, strength reduce,
+#        copy propagation, DCE).
+#   O2 — O1 + CFG simplification (constant branches, unreachable blocks).
+#   O3 — O2 iterated to a bounded fixpoint.
+#
+# Differences from the backend dispatcher, both deliberate:
+#   1. The pass functions are REUSED from native/opt_*.mz through the
+#      adapter shims (mir_model.mz / util.mz, audit §4) — this module
+#      reimplements no optimization algorithm. Copy propagation is new
+#      (opt_copy_prop.mz) and slots into the O1 chain.
+#   2. Verification uses the frontend verifier (mir_check.mc_module) after
+#      every chain, and the input is verified before the first chain — the
+#      dispatcher is fail-closed exactly like the backend: a failing pass
+#      result is rolled back to the last verified module and nothing is ever
+#      emitted from an invalid state.
+#
+# Prefix: `oft_`.
+
+import mir_check
+import opt_copy_prop
+import ocf from "../../native/opt_constant_fold.mz"
+import osr from "../../native/opt_strength_reduce.mz"
+import odc from "../../native/opt_dead_code.mz"
+import olp from "../../native/opt_loop.mz"
+
+# Level name → rank (mirrors native/config.mz mcfg_opt_rank).
+fn oft_rank(level) {
+    if level == "O0" { return 0 }
+    if level == "O1" { return 1 }
+    if level == "O2" { return 2 }
+    if level == "O3" { return 3 }
+    return -1
+}
+
+# One optimization chain: fold → strength → copy-prop → DCE (+ CFG at O2+).
+# Returns { prog, folds, strength, copies, dead, cfg }.
+fn oft_chain(prog, rank) {
+    let r1 = ocf.ocf_module(prog)
+    let r2 = osr.osr_module(r1.prog)
+    let r3 = ocp_module(r2.prog)
+    let r4 = odc.odc_module(r3.prog)
+    let r5 = { prog: r4.prog, changed: 0 }
+    if rank >= 2 {
+        r5 = olp.olp_module(r4.prog)
+    }
+    return {
+        prog: r5.prog,
+        folds: r1.folded,
+        strength: r2.rewritten,
+        copies: r3.copied,
+        dead: r4.removed,
+        cfg: r5.changed
+    }
+}
+
+# Run the optimizer on a verified module at the given level.
+# `report` fields: ok, prog, errors, folds, strength, copies, dead, cfg,
+# iters, rollback. An invalid input module is refused before any pass runs.
+fn oft_run(prog, level, report) {
+    let rank = oft_rank(level)
+    report.folds = 0
+    report.strength = 0
+    report.copies = 0
+    report.dead = 0
+    report.cfg = 0
+    report.iters = 0
+    report.rollback = false
+    report.ok = true
+    report.errors = []
+
+    let v0 = mc_module(prog)
+    if !v0.ok {
+        report.ok = false
+        report.errors = v0.errors
+        report.prog = prog
+        return report
+    }
+    if rank <= 0 {
+        report.prog = prog
+        return report
+    }
+
+    let current = prog
+    let max_iters = 1
+    if rank >= 3 { max_iters = 8 }
+
+    let iter = 0
+    while iter < max_iters {
+        report.iters = report.iters + 1
+
+        let chain = oft_chain(current, rank)
+        let total = chain.folds + chain.strength + chain.copies + chain.dead + chain.cfg
+
+        # Re-verify the transformed module; refuse on any violation.
+        let v = mc_module(chain.prog)
+        if !v.ok {
+            report.rollback = true
+            report.prog = current
+            return report
+        }
+
+        report.folds = report.folds + chain.folds
+        report.strength = report.strength + chain.strength
+        report.copies = report.copies + chain.copies
+        report.dead = report.dead + chain.dead
+        report.cfg = report.cfg + chain.cfg
+        current = chain.prog
+
+        if total == 0 or rank < 3 {
+            break
+        }
+        iter = iter + 1
+    }
+
+    report.prog = current
+    return report
+}
