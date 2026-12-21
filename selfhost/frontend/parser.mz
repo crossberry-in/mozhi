@@ -904,6 +904,10 @@ fn pa_parse_block(p) {
 
 fn pa_parse_const(p) {
     let node = pa_node(p, "const")
+    # stage 4 additive: `let` and `const` are synonyms in the production
+    # grammar (both parse to NODE_CONST); the keyword is recorded so the
+    # semantic layer can enforce the const contract.
+    node["decl_kw"] = pa_tv(pa_cur(p))
     pa_skip_seps_after(p) # past let/const
     if pa_tt(pa_cur(p)) != "ident" {
         pa_expected(p, "constant name")

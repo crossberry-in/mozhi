@@ -1,21 +1,20 @@
-# SHF stage 3 — self-hosting/dogfooding parse test (std/* + selfhost/*).
+# SHF stage 3/4 — std-library parse test (std/*) + dogfood spot checks.
 #
 # Run: interpreter/build/mozhi selfhost/frontend/selfhost_parse_test.mz
 # (from the selfhost/frontend directory)
 #
-# The Mozhi frontend parses the pure-Mozhi standard library and its OWN
-# sources — lexer.mz, parser.mz, both test files and this file — and the
-# resulting top-level inventory is compared against native_inventory.mz (the
-# frozen production-parser snapshot). A parse of parser.mz by parser.mz with
-# zero errors is the self-hosting milestone check for the frontend.
+# The Mozhi frontend parses the pure-Mozhi standard library and the resulting
+# top-level inventory is compared against native_inventory.mz (the frozen
+# production-parser snapshot). A parse of parser.mz by parser.mz with zero
+# errors is the self-hosting milestone check for the frontend.
 #
 # std/regex/regex.mz declares `fn match(...)`; `match` is a keyword, so the
 # production parser itself fails on that file ("Expected function name") and
 # SHF reproduces the same failure class.
 #
-# This file is separate from native_parse_test.mz so each interpreter
-# process stays inside its memory budget (the interpreter does not free
-# per-file ASTs until exit).
+# Since stage 4 the SELFHOST sources are covered by selfhost_dogfood_test.mz
+# (the package has grown past one process's memory budget — the interpreter
+# does not free per-file ASTs until exit).
 
 import lexer
 import parser
@@ -107,7 +106,7 @@ fn pi_check_file(inv) {
 let k = 0
 while k < len(native_inventory) {
     let f = native_inventory[k]["file"]
-    if slice(f, 0, 7) != "native/" {
+    if slice(f, 0, 4) == "std/" {
         pi_check_file(native_inventory[k])
     }
     k = k + 1
