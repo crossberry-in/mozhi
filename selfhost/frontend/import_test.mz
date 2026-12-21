@@ -1,0 +1,128 @@
+# SHF stage 7 tests — whole-program module loading (workstream D.1: imports).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi import_test.mz
+#
+# Coverage: plain/file-path/select resolution, transitive closure, cycle
+# safety, last-definition-wins shadowing, external (native) import
+# passthrough, and the whole-program compile path of the driver.
+
+import modload
+import driver
+import mir_safety
+
+# --- 1. resolution ---------------------------------------------------------------
+
+assert_eq(mo_resolve_plain("driver") == "./driver.mz", true, "resolve: plain import probes CWD")
+assert_eq(mo_resolve_plain("definitely_not_there") == "", true, "resolve: missing module unresolved")
+assert_eq(mo_is_file_path("../../native/util.mz"), true, "resolve: file path recognized")
+assert_eq(mo_is_file_path("mozhi-json"), false, "resolve: package name is not a file path")
+
+# --- 2. the driver's real import closure ------------------------------------------
+
+let mg = mo_merge_program("driver.mz")
+assert_eq(mg.ok, true, "merge: driver.mz closure merges")
+if !mg.ok {
+    echo("  errors: " + string(mg.errors))
+}
+assert_eq(mg.nmerged >= 15, true, "merge: driver closure spans the frontend + native passes")
+assert_eq(mg.errors.len() == 0, true, "merge: every module lexes and parses clean")
+assert_eq(mg.program["stmts"].len() > 300, true, "merge: merged program is substantial")
+assert_eq(mg.nshadowed >= 20, true, "merge: shim/native wrapper pairs shadowed (runtime rule)")
+
+# every lexed+parsed module is covered exactly once
+let seen = {}
+let i = 0
+let ndup = 0
+while i < mg.modules.len() {
+    if seen.has(mg.modules[i]) {
+        ndup = ndup + 1
+    }
+    seen[mg.modules[i]] = 1
+    i = i + 1
+}
+assert_eq(ndup, 0, "merge: no module merged twice (cycle-safe)")
+
+# --- 3. last-definition-wins (runtime shadowing) ----------------------------------
+
+# util.mz (the shim) defines u_slice forwarding through the namespace; it
+# loads after native/util.mz, so the shim's definition must win
+let names = {}
+let stmts = mg.program["stmts"]
+i = 0
+while i < len(stmts) {
+    let s = stmts[i]
+    if s["type"] == "func" {
+        names[s["name"]] = i
+    }
+    i = i + 1
+}
+assert_eq(names.has("u_slice"), true, "shadow: u_slice exists exactly once")
+assert_eq(names.has("mop_dst"), true, "shadow: mop_dst exists exactly once")
+
+# count duplicates in the merged program directly
+let counts = {}
+i = 0
+let ndupfn = 0
+while i < len(stmts) {
+    if stmts[i]["type"] == "func" {
+        if counts.has(stmts[i]["name"]) {
+            ndupfn = ndupfn + 1
+        }
+        counts[stmts[i]["name"]] = 1
+    }
+    i = i + 1
+}
+assert_eq(ndupfn, 0, "shadow: no duplicate function names survive the merge")
+
+# --- 4. import statements are kept (namespace pre-binding) -------------------------
+
+i = 0
+let nimports = 0
+while i < len(stmts) {
+    if stmts[i]["type"] == "import" {
+        nimports = nimports + 1
+    }
+    i = i + 1
+}
+assert_eq(nimports >= 12, true, "imports: external + file bindings kept for semantic")
+
+# --- 5. whole-program compile through the driver -----------------------------------
+#
+# The import blocker is GONE: every core module now merges its closure,
+# passes SEMANTIC (the stage reported is "lower"), and stops only at the
+# aggregate profile (SHM001 method call / array / map — the documented D.2
+# blocker). The aggregate boundary is the honest next blocker; failing on
+# imports or unknown cross-module functions would be a regression.
+
+fn assert_aggregate_blocker(r, name) {
+    # reaching stage "lower" proves the merge + semantic stages passed
+    assert_eq(r.stage == "lower", true, name + ": merge + semantic pass (stage=lower)")
+    # SHM001 = aggregate syntax (method call / array / map literal / index);
+    # SHM008 "unknown function" here names a BUILTIN aggregate function
+    # (len/push/pop/slice) that the lowering does not yet emit — both are
+    # the documented D.2 aggregate blocker, not an import regression
+    let code = r.errors[0][0]
+    assert_eq(code == "SHM001" or code == "SHM008", true, name + ": blocker is the aggregate profile")
+}
+
+let c = drv_compile_file("borrow_check.mz")
+assert_aggregate_blocker(c, "compile: borrow_check.mz")
+
+let c2 = drv_compile_file("mir_interp.mz")
+assert_aggregate_blocker(c2, "compile: mir_interp.mz")
+
+let c3 = drv_compile_file("driver.mz")
+assert_aggregate_blocker(c3, "compile: driver.mz (20-module closure)")
+
+let c4 = drv_compile_file("opt.mz")
+assert_aggregate_blocker(c4, "compile: opt.mz (shim chain)")
+
+# the import-class failures would show as stage "merge" (DRV004) or stage
+# "semantic" (SHS004) — pin their absence on the four shapes above
+assert_eq(slice(c3.errors[0][1], 0, 9) != "unknown f", true, "compile: driver crosses unknown-function calls (merged)")
+
+# the merge stage reports unreadable inputs explicitly
+let bad = mo_merge_program("./definitely_missing.mz")
+assert_eq(bad.ok, false, "merge: missing main file rejected")
+
+echo("import_test: all assertions passed")

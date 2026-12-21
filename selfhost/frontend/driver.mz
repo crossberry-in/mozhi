@@ -43,6 +43,7 @@ import mir
 import mir_check
 import opt
 import mir_safety
+import modload
 
 # --- stats --------------------------------------------------------------------
 
@@ -126,13 +127,43 @@ fn drv_compile_source(src, name) {
 
 # --- build (compile + optional optimize + emit interchange) --------------------
 
+# Whole-program compile: merges the import closure (modload.mz) and runs
+# the full pipeline over the merged AST. Diagnostics carry the merged
+# program's coordinates; stats name the merged module count.
+fn drv_compile_file(path) {
+    let mg = mo_merge_program(path)
+    if !mg.ok {
+        return {"ok": false, "stage": "merge", "errors": [["DRV004", mg.errors[0], 0, 0]],
+                "warnings": [], "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    let prog = mg.program
+    let sem = se_check(prog)
+    if !sem.ok {
+        return {"ok": false, "stage": "semantic", "errors": sem.errors, "warnings": sem.warnings,
+                "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    let low = ml_lower(prog, sem)
+    if !low.ok {
+        let norm = []
+        let i = 0
+        while i < low.errors.len() {
+            push(norm, drv_normalize(low.errors[i]))
+            i = i + 1
+        }
+        return {"ok": false, "stage": "lower", "errors": norm, "warnings": sem.warnings,
+                "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    return {"ok": true, "stage": "done", "errors": [], "warnings": sem.warnings,
+            "module": low.module, "stats": drv_module_stats(low.module, 0, 0),
+            "modules": mg.nmerged}
+}
+
 fn drv_build_file(path, opts) {
     if !file_exists(path) {
         return {"ok": false, "stage": "io", "errors": [["CLI001", "cannot read '" + path + "': no such file", 0, 0]],
                 "warnings": [], "module": null, "stats": {}, "artifact": null, "bytes": 0}
     }
-    let src = read_file(path)
-    let r = drv_compile_source(src, path)
+    let r = drv_compile_file(path)
     if !r.ok {
         return {"ok": false, "stage": r.stage, "errors": r.errors, "warnings": r.warnings,
                 "module": null, "stats": r.stats, "artifact": null, "bytes": 0}

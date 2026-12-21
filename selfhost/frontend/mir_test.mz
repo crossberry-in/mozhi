@@ -356,7 +356,11 @@ l = build("fn f(a, ...rest) {\n  return a\n}\necho(f(1, 2))")[0]
 assert_eq(errcodes(l)[0], "SHM001", "neg: rest parameter SHM001")
 
 l = build("import math\necho(1)")[0]
-assert_eq(errcodes(l)[0], "SHM001", "neg: import SHM001")
+# stage 7: import statements carry no MIR — file-resolvable imports are
+# whole-program-merged by modload.mz (drv_compile_file) and the statements
+# that survive the merge are external bindings; a lone import lowers to an
+# empty entry function (see docs/SHF_STAGE7_AUDIT.md §3.4)
+assert_eq(l.ok, true, "neg: import statement is a lowering no-op (stage 7)")
 
 l = build("fn outer() {\n  fn inner() {\n    return 1\n  }\n  return 2\n}\necho(outer())")[0]
 assert_eq(errcodes(l)[0], "SHM001", "neg: nested fn SHM001")

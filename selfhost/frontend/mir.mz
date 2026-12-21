@@ -853,7 +853,13 @@ fn ml_stmt(f, node) {
         return false
     }
     if t == "import" {
-        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'import'")
+        # stage 7: import statements carry no MIR. File-resolvable imports
+        # are whole-program-merged by modload.mz before lowering (drv_compile_file);
+        # the statements that survive the merge are external bindings (native
+        # stdlib / packages), which contribute no instructions here. Calls
+        # into them still fail as unknown functions (SHM008) — nothing is
+        # lowered that was not merged and checked.
+        return true
         return false
     }
     if t == "func" {
