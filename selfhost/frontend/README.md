@@ -178,13 +178,44 @@ zero errors are the self-hosting milestone checks.
   were unaffected (which is why the frozen interchange parity passed).
 - The frozen inventory (`native_inventory.mz`) was regenerated with the
   production-parse oracle so the stage 5 files are covered by the same
-  production-parse differential as stages 1-4 (70 files, 639 functions).
+  production-parse differential as stages 1-4 (70 files, 639 functions;
+  stage 6 regenerated it again: 76 files, 683 functions, now covering
+  `region.mz`/`loan.mz`/`borrow_check.mz`).
+
+## Stage 6 components (MZ-Safe Phase 2)
+
+- **`region.mz`** (`rg_`): region tags, the `MAX_REGIONS=1024` budget and
+  `Ref:<Shared|Mut>:<scalar>` tag parsing (region identification and
+  containment). Region tags name borrows; lifetimes are derived.
+- **`loan.mz`** (`ln_`): the two loan dataflows — forward-must **validity**
+  (entry empty, intersecting joins: a loan is usable from birth to
+  `end_borrow`) and backward-may **conflict relevance** (NLL intervals from
+  birth to last use or explicit end; union joins) — plus the static
+  per-slot loan registry and per-instruction relevance snapshots.
+- **`borrow_check.mz`** (`bc_`): the walk-with-checks — conflicts
+  (MZS003), owner destruction while borrowed (MZS004), expiration
+  (MZS005), owner-initialization borrow forms reusing the Phase 1 fact
+  sets (MZS001/002/005).
+- **`mir_safety.mz`** extensions: `Ref` type tags, the four loan opcodes in
+  the typing table, ref-handle misuse diagnostics, one-borrow-per-ref-slot,
+  region budget, term-level escape checks, and the orchestration
+  (ownership pass first, loan pass second, first violation wins).
+- **`borrow_test.mz`**: NLL matrix, boundary escapes, malformed MIR,
+  200-loan stress, 300-block CFG loan liveness, fail-closed gates.
+- The frozen differential is 34 documents (`parity/safety/`,
+  s16-s34 are the loan corpus); `expected.txt` is captured from the Rust
+  oracle and the Mozhi port reproduces every verdict byte-for-byte
+  (11 accepts, 23 rejections). The live differential
+  (`tools/run_safety_differential.py`) executes both verifiers.
 
 ## Next stages (in order)
 
-1. MZ-Safe Phase 2 (loans/regions, NLL) — the Phase 1 rules are now
-   available on both sides of the Rust/Mozhi differential.
-2. Bootstrap: compile the frontend with itself (the evaluator is the
-   seed execution engine for owned MIR).
-3. Extend the interchange beyond the scalar profile (arrays/maps opcodes)
+1. Bootstrap: compile the frontend with itself — the blockers are now
+   exactly documented (`docs/SHF_STAGE6_REPORT.md` bootstrap matrix:
+   lowering requires method calls/maps/imports in the interchange).
+2. Source syntax for borrows (parser/semantic/lowering) so `.mz` programs
+   can declare and use loans instead of hand-written interchange v2.
+3. Owned runtime (Phase 3) — checked allocator, drop glue, generation
+   handles; then GC (Phase 4).
+4. Extend the interchange beyond the scalar profile (arrays/maps opcodes)
    as a backend project.
