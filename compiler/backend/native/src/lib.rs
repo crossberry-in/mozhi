@@ -265,6 +265,10 @@ mod x64 {
                     Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
                         return Err(mzs010_gate());
                     }
+                    Inst::BorrowShared(..)
+                    | Inst::BorrowMut(..)
+                    | Inst::ReadRef(..)
+                    | Inst::EndBorrow(_) => return Err(mzs010_gate()),
                 }
             }
             match block.term {
@@ -531,6 +535,10 @@ mod arm64 {
                     Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
                         return Err(mzs010_gate());
                     }
+                    Inst::BorrowShared(..)
+                    | Inst::BorrowMut(..)
+                    | Inst::ReadRef(..)
+                    | Inst::EndBorrow(_) => return Err(mzs010_gate()),
                 }
             }
             match block.term {

@@ -58,7 +58,7 @@ impl Net {
     }
 }
 
-fn tracked_slots(f: &Function) -> Vec<bool> {
+pub(crate) fn tracked_slots(f: &Function) -> Vec<bool> {
     f.slots.iter().map(Type::is_owned).collect()
 }
 
@@ -122,7 +122,7 @@ pub fn check_function(f: &Function) -> Result<(), String> {
 }
 
 /// Greatest-fixed-point solve. Returns per-block input facts for F1/F2/F4.
-fn solve(f: &Function, tracked: &[bool]) -> (Vec<Facts>, Vec<Facts>, Vec<Facts>) {
+pub(crate) fn solve(f: &Function, tracked: &[bool]) -> (Vec<Facts>, Vec<Facts>, Vec<Facts>) {
     let n = f.blocks.len();
     let nets: Vec<Net> = f
         .blocks
@@ -187,7 +187,7 @@ fn solve(f: &Function, tracked: &[bool]) -> (Vec<Facts>, Vec<Facts>, Vec<Facts>)
     (ins1, ins2, ins4)
 }
 
-fn walk_with_checks(
+pub(crate) fn walk_with_checks(
     f: &Function,
     tracked: &[bool],
     ins1: &[Facts],
