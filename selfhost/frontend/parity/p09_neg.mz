@@ -1,0 +1,7 @@
+let a = -5
+let b = -2.5
+let c = -(3 + 4)
+echo(a)
+echo(b)
+echo(c)
+echo(- -5)

@@ -1,0 +1,9 @@
+fn f(x) { return x }
+let a = true and false
+let b = true or false
+echo(a)
+echo(b)
+echo(not true)
+echo(!false)
+echo(false and f(1))
+echo(true or f(2))

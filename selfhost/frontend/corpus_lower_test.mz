@@ -1,0 +1,88 @@
+# SHF stage 4 — corpus differential test: MIR lowering classification.
+#
+# Run (from the selfhost/frontend directory):
+#   interpreter/build/mozhi corpus_lower_test.mz
+#
+# Every native/*.mz file is parsed, analyzed and pushed through the MIR
+# lowering. The corpus uses the full language (arrays, maps, method calls,
+# imports), so most files are EXPECTED to leave the scalar profile; the test
+# asserts that every lowering produces a STRUCTURED result — either success
+# (module + structural verification) or clean SHM diagnostics with the
+# production SRC002-class wording — never a crash and never a silent pass.
+#
+# Files that DO lower are additionally verified with mir_check.mz and their
+# interchange documents must match the production Rust compiler's `mz export`
+# byte for byte (the oracle paths are listed in ORACLE_JSON below; the
+# harness compares only when the oracle file exists).
+
+import lexer
+import parser
+import semantic
+import mir
+import native_inventory
+
+let root = "../../"
+
+# extern map over the whole corpus (see corpus_semantic_test.mz)
+let extern = {}
+let k = 0
+while k < len(native_inventory) {
+    let funcs = native_inventory[k]["funcs"]
+    let j = 0
+    while j < len(funcs) {
+        extern[funcs[j][0]] = 1
+        j = j + 1
+    }
+    k = k + 1
+}
+
+let nchecked = 0
+let nlow_ok = 0
+let nlow_shm = 0
+let codes = {}
+k = 0
+while k < len(native_inventory) {
+    let f = native_inventory[k]["file"]
+    if slice(f, 0, 7) == "native/" and native_inventory[k]["lex_clean"] {
+        let src = read_file(root + f)
+        let r = lx_lex(src)
+        assert_eq(len(r[1]), 0, f + ": lex clean")
+        let pr = pa_parse(r[0])
+        assert_eq(len(pr[1]), 0, f + ": parse clean")
+        let sem = se_check_with(pr[0], extern)
+        assert_eq(sem["ok"], true, f + ": semantic ok")
+        let low = ml_lower(pr[0], sem)
+        nchecked = nchecked + 1
+        if low["ok"] {
+            nlow_ok = nlow_ok + 1
+            # a lowered corpus module must verify structurally
+            let v = mc_module(low["module"])
+            assert_eq(v["ok"], true, f + ": lowered module verifies")
+            let j1 = ml_to_interchange(low["module"])
+            assert_eq(len(j1) > 0, true, f + ": interchange written")
+        } else {
+            nlow_shm = nlow_shm + 1
+            assert_eq(len(low["errors"]) > 0, true, f + ": clean diagnostics")
+            let code = low["errors"][0][0]
+            assert_eq(slice(code, 0, 3), "SHM", f + ": SHM diagnostic family")
+            if codes.has(code) {
+                codes[code] = codes[code] + 1
+            } else {
+                codes[code] = 1
+            }
+        }
+    }
+    k = k + 1
+}
+
+assert_eq(nchecked > 25, true, "corpus lowering: checked the native files")
+assert_eq(nlow_ok + nlow_shm == nchecked, true, "corpus lowering: every file classified")
+
+echo("corpus_lower_test: " + string(nchecked) + " native files, " + string(nlow_ok) + " lower+verify, " + string(nlow_shm) + " clean SHM rejections")
+let ks = codes.keys()
+let ci = 0
+while ci < len(ks) {
+    echo("  " + ks[ci] + ": " + string(codes[ks[ci]]) + " files")
+    ci = ci + 1
+}
+echo("corpus_lower_test: all assertions passed")

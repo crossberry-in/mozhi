@@ -1,0 +1,5 @@
+let s = "hello"
+let t = "world"
+echo(s + t)
+echo("unicode: héllo wörld 日本語")
+echo("tab\tnewline\nquote\"backslash\\")

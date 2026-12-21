@@ -124,10 +124,19 @@ fn se_builtins() {
                  "time_ms", "clock_ms", "env", "fail", "exit", "assert",
                  "assert_eq", "assert_ne", "assert_null"]
     let m = {}
+    let m = {}
     let i = 0
     while i < len(names) {
         m[names[i]] = {"kind": "builtin", "type": se_t_unknown()}
         i = i + 1
+    }
+    # built-in module namespaces (math, json, fs, ...): bare identifiers
+    # resolve like any builtin; member access is dynamic
+    let mods = ["math", "json", "web", "http", "fs", "db", "template"]
+    let k2 = 0
+    while k2 < len(mods) {
+        m[mods[k2]] = {"kind": "builtin", "type": se_t_unknown()}
+        k2 = k2 + 1
     }
     return m
 }
@@ -142,7 +151,7 @@ fn se_builtins() {
 fn se_new(prog) {
     return {"prog": prog, "scopes": {}, "sn": 0, "funcs": {}, "fnstack": [],
             "loopdepth": 0, "errs": [], "warns": [], "builtins": se_builtins(),
-            "nsym": 0, "fnorder": [], "fnodes": [], "curfn": null}
+            "extern": {}, "nsym": 0, "fnorder": [], "fnodes": [], "curfn": null}
 }
 
 fn se_error(st, code, msg, line, col) {
@@ -194,6 +203,10 @@ fn se_lookup(st, name) {
     let b = st["builtins"]
     if b.has(name) {
         return b[name]
+    }
+    let ext = st["extern"]
+    if ext.has(name) {
+        return {"kind": "ext", "type": se_t_unknown()}
     }
     return null
 }
@@ -435,8 +448,15 @@ fn se_infix(st, node) {
     let col = node["col"]
     if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" {
         se_arith_check(st, op, lt, rt, line, col)
-        if op == "+" and se_t_known(lt) and lt == se_t_string() and se_t_known(rt) and rt == se_t_string() {
-            return se_t_string()
+        if op == "+" {
+            if se_t_known(lt) and lt == se_t_string() and se_t_known(rt) and rt == se_t_string() {
+                return se_t_string()
+            }
+            if se_t_known(lt) and lt == se_t_number() and se_t_known(rt) and rt == se_t_number() {
+                return se_t_number()
+            }
+            # either side Unknown: the runtime resolves concat vs arithmetic
+            return se_t_unknown()
         }
         return se_t_number()
     }
@@ -480,11 +500,12 @@ fn se_assign(st, node) {
     if se_t_known(old) and se_t_known(vt) and old != vt {
         se_warn(st, "SHS011", "variable '" + name + "' changes type (" + old + " -> " + vt + ")", node["line"], node["col"])
     }
-    if se_t_known(vt) {
-        let sc = st["scopes"][string(st["sn"] - 1)]
-        if sc.has(name) {
-            sc[name]["type"] = vt
-        }
+    # always track the newest value type: a known type refines the symbol,
+    # an Unknown value WIDENS it (e.g. `let x = null` then `x = <dynamic>`
+    # must not keep the Null type for later conflict checks)
+    let sc = st["scopes"][string(st["sn"] - 1)]
+    if sc.has(name) {
+        sc[name]["type"] = vt
     }
     return vt
 }
@@ -508,8 +529,10 @@ fn se_compound(st, node) {
         se_warn(st, "SHS003", "assignment to constant '" + name + "'", line, col)
     }
     let tt = sym["type"]
-    se_arith_check(st, node["op"], tt, vt, line, col)
-    if node["op"] == "+=" and se_t_known(tt) and tt == se_t_string() and se_t_known(vt) and vt == se_t_string() {
+    # compound ops desugar to their base operator for type checks
+    let base = slice(node["op"], 0, 1)
+    se_arith_check(st, base, tt, vt, line, col)
+    if base == "+" and se_t_known(tt) and tt == se_t_string() and se_t_known(vt) and vt == se_t_string() {
         return se_t_string()
     }
     return se_t_number()
@@ -899,7 +922,15 @@ fn se_one_or_zero(b) {
 # se_check(prog) -> {"ok", "errors", "warnings", "funcs", "fnorder", "fnodes",
 #                    "stats"}
 fn se_check(prog) {
+    return se_check_with(prog, {})
+}
+
+# se_check_with(prog, extern): extern maps names (typically the top-level
+# functions of imported corpus modules) to anything; they resolve as external
+# functions with unknown signatures.
+fn se_check_with(prog, extern) {
     let st = se_new(prog)
+    st["extern"] = extern
     se_push_scope(st) # global scope
     se_collect(st)
     let stmts = prog["stmts"]

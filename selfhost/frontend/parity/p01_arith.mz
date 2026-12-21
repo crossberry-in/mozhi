@@ -1,0 +1,3 @@
+fn add(a, b) { return a + b * 2 - a / 4 }
+let r = add(10, 5)
+echo(r % 7)

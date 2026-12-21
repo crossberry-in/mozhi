@@ -18,7 +18,8 @@
 #   semir:    semantic.mz + mir.mz + mir_check.mz (+ each parses itself)
 #   t1:       lexer_test.mz, parser_test.mz, native_parse_test.mz,
 #             selfhost_parse_test.mz (+ this file parses itself)
-#   t2:       semantic_test.mz + mir_test.mz
+#   t2:       semantic_test.mz, mir_test.mz, corpus_semantic_test.mz,
+#             corpus_lower_test.mz, parity_test.mz
 # (test-file imports are only token streams here — the test files are
 # parsed, not executed, in this harness)
 # std/* is covered by selfhost_parse_test.mz.
@@ -51,7 +52,7 @@ fn part_wants(p, file) {
     }
     # t2: the stage 4 test files (the generated native_inventory.mz is
     # exercised by the import above)
-    return f == "semantic_test.mz" or f == "mir_test.mz"
+    return f == "semantic_test.mz" or f == "mir_test.mz" or f == "corpus_semantic_test.mz" or f == "corpus_lower_test.mz" or f == "parity_test.mz"
 }
 
 fn pi_count_defaults(defaults) {
