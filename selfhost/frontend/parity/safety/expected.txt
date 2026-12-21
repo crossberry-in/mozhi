@@ -1,0 +1,15 @@
+s01_ok_flow.mir.json: accept
+s02_double_drop.mir.json: reject: MZS005: double drop (function '__entry', block 0, instruction 2)
+s03_drop_of_moved.mir.json: reject: MZS005: drop of moved value (function '__entry', block 0, instruction 2)
+s04_drop_uninit.mir.json: reject: MZS002: drop of uninitialized value (function '__entry', block 0, instruction 0)
+s05_copy_owned.mir.json: reject: MZS008: copy of non-Copy (Owned) value; ownership transfers with Move (function '__entry', block 0, instruction 1)
+s06_print_owned.mir.json: reject: MZS008: Owned value used without an explicit move (implicit borrows arrive in a later phase) (function '__entry', block 0, instruction 1)
+s07_truthy_owned.mir.json: reject: MZS008: Owned value used without an explicit move (implicit borrows arrive in a later phase) (function '__entry', block 0, instruction 1)
+s08_self_move.mir.json: reject: MIR001: move requires distinct destination and source slots (function '__entry', block 0, instruction 1)
+s09_move_uninit.mir.json: reject: MIR001: read before initialization
+s10_move_not_owned.mir.json: reject: MIR001: instruction type/signature mismatch
+s11_join_move_drop.mir.json: reject: MZS005: drop of moved value (function '__entry', block 3, instruction 0)
+s12_nested_owned.mir.json: reject: MIR002: interchange: unknown type 'Owned:Owned:Number'
+s13_v1_owned.mir.json: reject: MIR002: interchange: unknown type 'Owned:Number'
+s14_elaborate_leak.mir.json: accept
+s15_return_owned.mir.json: reject: MIR001: return must be Number

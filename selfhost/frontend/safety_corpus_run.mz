@@ -1,0 +1,37 @@
+# SHF stage 5 — Mozhi-side corpus runner for the MZ-Safe differential.
+#
+# Reads every *.mir.json document in a corpus directory (sorted), verifies
+# it with the Phase 1 ownership port (mir_safety.mz) and prints exactly the
+# oracle's line format so tools/run_safety_differential.py can diff the two
+# verifiers:
+#
+#   <name>: accept
+#   <name>: reject: <first error text>
+#
+# Usage (cwd = selfhost/frontend):
+#   ../../interpreter/build/mozhi safety_corpus_run.mz parity/safety
+
+import json
+import mir_safety
+
+let dir = "parity/safety"
+let argv = args()
+if argv.len() > 0 {
+    dir = argv[0]
+}
+
+# the corpus document names are frozen in documents.json (no list_dir needed)
+let manifest = json.parse(read_file(dir + "/documents.json"))
+let names = manifest.documents
+let i = 0
+while i < names.len() {
+    let name = names[i]
+    let doc = json.parse(read_file(dir + "/" + name + ".mir.json"))
+    let r = msf_verify(doc)
+    if r.ok {
+        echo(name + ".mir.json: accept")
+    } else {
+        echo(name + ".mir.json: reject: " + r.error)
+    }
+    i = i + 1
+}

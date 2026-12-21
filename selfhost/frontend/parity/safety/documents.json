@@ -1,0 +1,19 @@
+{
+ "documents": [
+  "s01_ok_flow",
+  "s02_double_drop",
+  "s03_drop_of_moved",
+  "s04_drop_uninit",
+  "s05_copy_owned",
+  "s06_print_owned",
+  "s07_truthy_owned",
+  "s08_self_move",
+  "s09_move_uninit",
+  "s10_move_not_owned",
+  "s11_join_move_drop",
+  "s12_nested_owned",
+  "s13_v1_owned",
+  "s14_elaborate_leak",
+  "s15_return_owned"
+ ]
+}

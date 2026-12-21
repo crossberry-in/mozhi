@@ -1,0 +1,1 @@
+{"format":"mozhi-mir-interchange","version":2,"entry":0,"strings":[],"functions":[{"name":"__entry","params":0,"slots":["Owned:Number","Owned:Number","Number"],"blocks":[{"instructions":[{"op":"alloc_owned","dst":0,"type":"Number"},{"op":"copy","dst":1,"src":0},{"op":"const","dst":2,"value":{"int":0}}],"term":{"op":"return","slot":2}}]}]}
