@@ -2,7 +2,7 @@ name: Build & Release mozhi-fast Binaries
 
 # ============================================================
 # Builds mozhi-fast (Rust bytecode VM) for multiple platforms
-# and pushes the binaries to the PUBLIC mozhi-doc repo release.
+# and pushes the binaries to the PUBLIC mz-docs repo release.
 # Triggered on tag push (v*) or manually.
 # ============================================================
 
@@ -18,7 +18,7 @@ on:
         default: 'v2.7.0'
 
 env:
-  DOC_REPO: crossberry-in/mozhi-doc
+  DOC_REPO: crossberry-in/mz-docs
   PKGS_MZ_REPO: crosslink369/pkgs-mz
   PKGS_MZ_TOKEN: ${{ secrets.PKGS_MZ_TOKEN }}
 
@@ -103,7 +103,7 @@ jobs:
         if: always()
 
   # ============================================================
-  # Push all binaries to PUBLIC mozhi-doc repo release
+  # Push all binaries to PUBLIC mz-docs repo release
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
@@ -192,7 +192,7 @@ jobs:
 
             ```bash
             # Via install script
-            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install-fast.sh | bash
+            curl -fsSL https://github.com/crossberry-in/mz-docs/raw/main/install-fast.sh | bash
 
             # Via mzpkg CLI
             mzpkg install -g interpreter-fast

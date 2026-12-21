@@ -3,7 +3,7 @@ name: Build & Push Binaries to Doc Repo
 # ============================================================
 # CLOSED SOURCE — No tags or releases on this repo.
 # Builds pre-built binaries and pushes them to the PUBLIC
-# mozhi-doc repo so install.sh can download them.
+# mz-docs repo so install.sh can download them.
 # ============================================================
 
 on:
@@ -36,7 +36,7 @@ on:
         options: [all, fs, text, math]
 
 env:
-  DOC_REPO: crossberry-in/mozhi-doc
+  DOC_REPO: crossberry-in/mz-docs
 
 jobs:
   native-installer:
@@ -240,7 +240,7 @@ jobs:
           path: cmd/mozhi-tui/mozhi-tui-*
 
   # ============================================================
-  # Job 3: Push all binaries to PUBLIC mozhi-doc repo
+  # Job 3: Push all binaries to PUBLIC mz-docs repo
   # The default GITHUB_TOKEN is scoped to THIS private repo and
   # cannot create releases on another repository, so this job
   # runs in the 'release' environment and uses MOZHI_DOCS_TOKEN
@@ -297,7 +297,7 @@ jobs:
             ## Install (auto-detect)
 
             ```bash
-            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | bash
+            curl -fsSL https://github.com/crossberry-in/mz-docs/raw/main/install.sh | bash
             ```
 
             The installer detects OS, libc and CPU architecture, verifies the

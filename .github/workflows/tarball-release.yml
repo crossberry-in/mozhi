@@ -3,7 +3,7 @@ name: Tarball release (all platforms)
 # CLOSED SOURCE - this repository publishes no tags and no releases of its own.
 # This workflow builds reproducible tar.gz packages for every platform the
 # project ships and publishes them as a tagged GitHub Release on the PUBLIC
-# mozhi-doc repository, which is the official distribution point used by
+# mz-docs repository, which is the official distribution point used by
 # install.sh and by the documentation site.
 #
 # Every native package is built from a binary that was executed on its own
@@ -33,7 +33,7 @@ on:
         default: false
 
 env:
-  DOC_REPO: crossberry-in/mozhi-doc
+  DOC_REPO: crossberry-in/mz-docs
   RUNTIME_VERSION: '3.12.0'
 
 permissions:
@@ -400,7 +400,7 @@ jobs:
 
             ## Install
 
-            curl -fsSL https://github.com/crossberry-in/mozhi-doc/raw/main/install.sh | sh
+            curl -fsSL https://github.com/crossberry-in/mz-docs/raw/main/install.sh | sh
 
             Verify any downloaded archive against the published SHA256SUMS.
           files: |
