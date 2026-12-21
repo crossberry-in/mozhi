@@ -1,25 +1,58 @@
-# SHF stage 4 — dogfooding parse test (selfhost/frontend/*).
+# SHF stage 3/4 — dogfooding parse test (selfhost/frontend/*), in three parts.
 #
-# Run: interpreter/build/mozhi selfhost/frontend/selfhost_dogfood_test.mz
-# (from the selfhost/frontend directory)
+# Run (from the selfhost/frontend directory):
+#   interpreter/build/mozhi selfhost_dogfood_test.mz lexparse
+#   interpreter/build/mozhi selfhost_dogfood_test.mz semir
+#   interpreter/build/mozhi selfhost_dogfood_test.mz t1
+#   interpreter/build/mozhi selfhost_dogfood_test.mz t2
 #
-# The Mozhi frontend parses its OWN sources — lexer.mz, parser.mz,
-# semantic.mz, the test files and this file (native_inventory.mz, the
-# generated data file, is covered by the import) — and the resulting top-level
+# The Mozhi frontend parses its OWN sources and the resulting top-level
 # inventory is compared against native_inventory.mz (the frozen
 # production-parser snapshot). A parse of parser.mz by parser.mz with zero
 # errors is the self-hosting milestone check for the frontend; since stage 4
-# the semantic analyzer parses itself the same way.
+# the semantic analyzer and the MIR lowering parse themselves the same way.
 #
-# This file is separate from selfhost_parse_test.mz (std/*) so each
-# interpreter process stays inside its memory budget (the interpreter does
-# not free per-file ASTs until exit).
+# The three parts exist because the interpreter does not free per-file ASTs
+# until exit and the package has outgrown one process's memory budget:
+#   lexparse: lexer.mz + parser.mz (+ parser.mz parses itself)
+#   semir:    semantic.mz + mir.mz + mir_check.mz (+ each parses itself)
+#   t1:       lexer_test.mz, parser_test.mz, native_parse_test.mz,
+#             selfhost_parse_test.mz (+ this file parses itself)
+#   t2:       semantic_test.mz + mir_test.mz
+# (test-file imports are only token streams here — the test files are
+# parsed, not executed, in this harness)
+# std/* is covered by selfhost_parse_test.mz.
 
 import lexer
 import parser
 import native_inventory
 
 let root = "../../"
+let part = ""
+let argv = args()
+if len(argv) > 0 {
+    part = argv[0]
+}
+if part != "lexparse" and part != "semir" and part != "t1" and part != "t2" {
+    echo("usage: mozhi selfhost_dogfood_test.mz <lexparse|semir|t1|t2>")
+    exit(1)
+}
+
+fn part_wants(p, file) {
+    let f = slice(file, len("selfhost/frontend/"), len(file))
+    if p == "lexparse" {
+        return f == "lexer.mz" or f == "parser.mz"
+    }
+    if p == "semir" {
+        return f == "semantic.mz" or f == "mir.mz" or f == "mir_check.mz"
+    }
+    if p == "t1" {
+        return f == "lexer_test.mz" or f == "parser_test.mz" or f == "native_parse_test.mz" or f == "selfhost_parse_test.mz"
+    }
+    # t2: the stage 4 test files (the generated native_inventory.mz is
+    # exercised by the import above)
+    return f == "semantic_test.mz" or f == "mir_test.mz"
+}
 
 fn pi_count_defaults(defaults) {
     let n = 0
@@ -95,35 +128,45 @@ fn pi_check_file(inv) {
     }
 }
 
-# native_inventory.mz is excluded from the loop: it is a generated data
-# file (~5k lines of frozen inventory), and the harness already parses it
-# successfully via the import above — its parse-clean status is exercised
-# by this test running at all.
 let k = 0
+let checked = 0
 while k < len(native_inventory) {
     let f = native_inventory[k]["file"]
-    if slice(f, 0, 9) == "selfhost/" and f != "selfhost/frontend/native_inventory.mz" {
+    if slice(f, 0, 9) == "selfhost/" and part_wants(part, f) {
         pi_check_file(native_inventory[k])
+        checked = checked + 1
     }
     k = k + 1
 }
+assert_eq(checked > 0, true, "dogfood: part " + part + " checked some files")
 
 # --- explicit self-hosting spot checks --------------------------------------------
 
-let self_src = read_file("parser.mz")
-let self_pr = pa_parse(lx_lex(self_src)[0])
-assert_eq(len(self_pr[1]), 0, "dogfood: parser.mz parses clean under itself")
+if part == "lexparse" {
+    let self_src = read_file("parser.mz")
+    let self_pr = pa_parse(lx_lex(self_src)[0])
+    assert_eq(len(self_pr[1]), 0, "dogfood: parser.mz parses clean under itself")
 
-let sem_src = read_file("semantic.mz")
-let sem_pr = pa_parse(lx_lex(sem_src)[0])
-assert_eq(len(sem_pr[1]), 0, "dogfood: semantic.mz parses clean under itself")
+    let lexer_pr = pa_parse(lx_lex(read_file("lexer.mz"))[0])
+    assert_eq(len(lexer_pr[1]), 0, "dogfood: lexer.mz parses clean")
+}
 
-let lexer_pr = pa_parse(lx_lex(read_file("lexer.mz"))[0])
-assert_eq(len(lexer_pr[1]), 0, "dogfood: lexer.mz parses clean")
+if part == "semir" {
+    let sem_pr = pa_parse(lx_lex(read_file("semantic.mz"))[0])
+    assert_eq(len(sem_pr[1]), 0, "dogfood: semantic.mz parses clean under itself")
 
-let test_src = read_file("selfhost_dogfood_test.mz")
-let test_pr = pa_parse(lx_lex(test_src)[0])
-assert_eq(len(test_pr[1]), 0, "dogfood: this test file parses clean")
-assert_eq(test_pr[0]["stmts"][0]["type"], "import", "dogfood: import is first statement")
+    let mir_pr = pa_parse(lx_lex(read_file("mir.mz"))[0])
+    assert_eq(len(mir_pr[1]), 0, "dogfood: mir.mz parses clean under itself")
 
-echo("selfhost_dogfood_test: all assertions passed")
+    let mchk_pr = pa_parse(lx_lex(read_file("mir_check.mz"))[0])
+    assert_eq(len(mchk_pr[1]), 0, "dogfood: mir_check.mz parses clean under itself")
+}
+
+if part == "t1" {
+    let test_src = read_file("selfhost_dogfood_test.mz")
+    let test_pr = pa_parse(lx_lex(test_src)[0])
+    assert_eq(len(test_pr[1]), 0, "dogfood: this test file parses clean")
+    assert_eq(test_pr[0]["stmts"][0]["type"], "import", "dogfood: import is first statement")
+}
+
+echo("selfhost_dogfood_test (" + part + "): all assertions passed")
