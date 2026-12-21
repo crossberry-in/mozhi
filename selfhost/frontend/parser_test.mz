@@ -607,4 +607,63 @@ assert_eq(perrs(pr), 0, "prog: main sample parses")
 assert_eq(pr[0]["stmts"][0]["module"], "util", "prog: import first")
 assert_eq(len(pr[0]["stmts"][1]["body"]["stmts"]), 4, "prog: four body statements")
 
+# --- 25. stage 4 additive AST fields (annotation + lexeme capture) ------------------
+#
+# Production drops `: type` / `-> type` annotations and integer lexemes; the
+# SHF parser now records them as additive fields so the stage 4 semantic layer
+# can honor declared types without changing consumption or diagnostics.
+
+pr = pt("let x: int = 1\nconst s: string = \"a\"")
+assert_eq(perrs(pr), 0, "ann: annotated declarations parse clean")
+assert_eq(pr[0]["stmts"][0]["type_ann"], "int", "ann: let type captured")
+assert_eq(pr[0]["stmts"][1]["type_ann"], "string", "ann: const type captured")
+
+pr = pt("let y = 2")
+assert_eq(perrs(pr), 0, "ann: plain let parses clean")
+assert_eq(pr[0]["stmts"][0]["type_ann"], null, "ann: missing annotation is null")
+
+pr = pt("let p: std.io.File = q")
+assert_eq(perrs(pr), 0, "ann: dotted annotation parses")
+assert_eq(pr[0]["stmts"][0]["type_ann"], "std.io.File", "ann: dotted name captured")
+
+pr = pt("fn f(a, b: int = 2) -> float { return 0.5 }")
+assert_eq(perrs(pr), 0, "ann: param + return annotations parse")
+assert_eq(pfirst(pr)["param_types"][0], null, "ann: unannotated param is null")
+assert_eq(pfirst(pr)["param_types"][1], "int", "ann: annotated param captured")
+assert_eq(pfirst(pr)["ret_ann"], "float", "ann: return annotation captured")
+
+pr = pt("fn g() { return 1 }")
+assert_eq(perrs(pr), 0, "ann: fn without annotations parses")
+assert_eq(len(pfirst(pr)["param_types"]), 0, "ann: param_types empty for zero params")
+assert_eq(pfirst(pr)["ret_ann"], null, "ann: ret_ann null when absent")
+
+pr = pt("let h = fn(x: bool) { return x }")
+assert_eq(perrs(pr), 0, "ann: fn literal annotation parses")
+assert_eq(pr[0]["stmts"][0]["value"]["param_types"][0], "bool", "ann: literal param type")
+
+pr = pt("let big = 9007199254740993")
+assert_eq(perrs(pr), 0, "raw: big integer parses")
+assert_eq(pr[0]["stmts"][0]["value"]["raw"], "9007199254740993", "raw: exact lexeme kept")
+assert_eq(pr[0]["stmts"][0]["value"]["value"], 9007199254740993, "raw: int64-exact value")
+
+pr = pt("let n = 42")
+assert_eq(pr[0]["stmts"][0]["value"]["raw"], "42", "raw: ordinary lexeme kept")
+
+pr = pt("let wide = 5000000000")
+assert_eq(perrs(pr), 0, "int: above-32-bit lexeme parses")
+assert_eq(pr[0]["stmts"][0]["value"]["value"], 5000000000, "int: value not truncated to 32 bits")
+
+pr = pt("let max = 9223372036854775807")
+assert_eq(perrs(pr), 0, "int: int64 max parses")
+assert_eq(pr[0]["stmts"][0]["value"]["value"], 9223372036854775807, "int: int64 max value")
+
+pr = pt("let over = 9223372036854775808")
+assert_eq(perrs(pr), 1, "int: int64 max + 1 is a parse error")
+assert_eq(pr[1][0][0], "SHP009", "int: out-of-range code")
+assert_eq(pr[1][0][1], "integer literal '9223372036854775808' is out of the 64-bit signed range", "int: out-of-range message mirrors production")
+
+pr = pt("let huge = 99999999999999999999")
+assert_eq(perrs(pr), 1, "int: 20-digit lexeme is a parse error")
+assert_eq(pr[1][0][0], "SHP009", "int: 20-digit code")
+
 echo("parser_test: all assertions passed")

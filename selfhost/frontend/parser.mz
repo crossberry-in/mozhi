@@ -32,6 +32,13 @@
 # structs (param_names -> params, rest_param_name -> rest, default_case ->
 # default, ...). Lists are Mozhi arrays.
 #
+# Stage 4 additive fields (documented divergence, production drops the same
+# information; consumption/diagnostics are unchanged):
+#   integer nodes carry "raw" (the exact lexeme; int() saturates above 2^63).
+#   const nodes carry "type_ann" (dotted `: type` annotation or null).
+#   func/function nodes carry "param_types" (per-parameter annotation array,
+#   null entries when unannotated) and "ret_ann" (dotted `-> type` or null).
+#
 # Token convention (mirrors production parser.cpp): every construct ends with
 # the parser positioned ON its final token; statement loops advance once past
 # it. The SHF lexer emits significant "newline" tokens (the production lexer
@@ -55,6 +62,8 @@
 #   SHP006 only one rest parameter is allowed
 #   SHP007 required parameter cannot follow a parameter with a default value
 #   SHP008 missing '=>' in match arm
+#   SHP009 integer literal out of the 64-bit signed range (stage 4; mirrors
+#          the production strtoll/ERANGE message)
 #
 # Public API:
 #   pa_parse(toks) -> [program_node, errors]
@@ -564,7 +573,28 @@ fn pa_parse_ident(p) {
 
 fn pa_parse_int(p) {
     let node = pa_node(p, "integer")
-    node["value"] = int(pa_tv(pa_cur(p)))
+    let raw = pa_tv(pa_cur(p))
+    node["raw"] = raw
+    # stage 4 fix: the interpreter's int() builtin truncates via a 32-bit atoi
+    # (int("5000000000") -> 705032704), so integer values are accumulated in
+    # int64 arithmetic instead, matching the production parser's strtoll.
+    # Lexemes beyond the signed 64-bit range reproduce production's parse
+    # error ("integer literal '...' is out of the 64-bit signed range",
+    # SHP009). The pre-check by length + lexicographic compare against the
+    # int64 max keeps the accumulation itself overflow-free.
+    let n = len(raw)
+    let limit = "9223372036854775807"
+    if n > 19 or (n == 19 and raw > limit) {
+        pa_error(p, "SHP009", "integer literal '" + raw + "' is out of the 64-bit signed range")
+        return null
+    }
+    let v = 0
+    let i = 0
+    while i < n {
+        v = v * 10 + int(slice(raw, i, i + 1))
+        i = i + 1
+    }
+    node["value"] = v
     return node
 }
 
@@ -695,55 +725,67 @@ fn pa_parse_fn_literal(p) {
     node["params"] = params[0]
     node["defaults"] = params[1]
     node["rest"] = params[2]
+    node["param_types"] = params[3] # stage 4 additive
     if pa_seek_op(p, ")") == false {
         pa_expected_closer(p, ")")
         return null
     }
-    pa_skip_ret_type(p)
+    node["ret_ann"] = pa_skip_ret_type(p) # stage 4 additive
     node["body"] = pa_parse_block(p)
     if node["body"] == null { return null }
     return node
 }
 
-# optional `-> type` (dotted names skipped, not represented — production
-# skips them too)
+# optional `-> type` (dotted names). Production skips the annotation without
+# recording it; stage 4 (additive) captures the dotted name and returns it so
+# the semantic layer can honor declared return types. Consumption behavior —
+# token positions, diagnostics — is unchanged from stage 3. Returns null when
+# there is no annotation.
 fn pa_skip_ret_type(p) {
     let sig = pa_next_sig(p)
     if pa_is_op(sig[0], "->") {
         pa_advance_steps(p, sig[1]) # cur = ->
-        pa_skip_seps_after(p)       # cur = type name
-        while true {
-            if pa_tt(pa_cur(p)) != "ident" {
-                break
-            }
-            let ds = pa_next_sig(p)
-            if pa_is_op(ds[0], ".") == false {
-                break
-            }
-            pa_advance_steps(p, ds[1]) # cur = .
-            pa_skip_seps_after(p)      # cur = next dotted part
-        }
+        return pa_read_dotted_type(p)
     }
+    return null
 }
 
-# skip `: type` annotations (ident + dotted parts)
+# read a dotted type name starting at the current token (an identifier);
+# leaves cur on the last part. Used by ret types and `: type` annotations.
+# Consumption matches the stage 3 skip loops exactly (breaks on the same
+# tokens); returns null when the annotation does not start with an identifier.
+fn pa_read_dotted_type(p) {
+    pa_skip_seps_after(p) # cur = type name
+    if pa_tt(pa_cur(p)) != "ident" {
+        return null
+    }
+    let name = pa_tv(pa_cur(p))
+    while true {
+        if pa_tt(pa_cur(p)) != "ident" {
+            break
+        }
+        let ds = pa_next_sig(p)
+        if pa_is_op(ds[0], ".") == false {
+            break
+        }
+        pa_advance_steps(p, ds[1]) # cur = .
+        pa_skip_seps_after(p)      # cur = next dotted part
+        if pa_tt(pa_cur(p)) == "ident" {
+            name = name + "." + pa_tv(pa_cur(p))
+        }
+    }
+    return name
+}
+
+# skip `: type` annotations (ident + dotted parts); stage 4 (additive) returns
+# the captured dotted name (null when absent). Consumption behavior unchanged.
 fn pa_skip_type(p) {
     let sig = pa_next_sig(p)
     if pa_is_op(sig[0], ":") {
         pa_advance_steps(p, sig[1]) # cur = :
-        pa_skip_seps_after(p)       # cur = type name
-        while true {
-            if pa_tt(pa_cur(p)) != "ident" {
-                break
-            }
-            let ds = pa_next_sig(p)
-            if pa_is_op(ds[0], ".") == false {
-                break
-            }
-            pa_advance_steps(p, ds[1]) # cur = .
-            pa_skip_seps_after(p)      # cur = next dotted part
-        }
+        return pa_read_dotted_type(p)
     }
+    return null
 }
 
 # --- parameter list (shared by fn declarations and fn literals) ------------------
@@ -760,11 +802,12 @@ fn pa_parse_params(p) {
     let names = []
     let defaults = []
     let rest = null
+    let types = [] # stage 4 additive: per-parameter annotation (or null)
     let seen_default = false
 
     let sig = pa_next_sig(p)
     if pa_is_op(sig[0], ")") {
-        return [names, defaults, rest]
+        return [names, defaults, rest, types]
     }
     while true {
         pa_skip_seps_after(p) # cur = first token of this parameter
@@ -791,7 +834,7 @@ fn pa_parse_params(p) {
             }
             push(names, pa_tv(pa_cur(p)))
             push(defaults, null)
-            pa_skip_type(p)
+            push(types, pa_skip_type(p)) # stage 4 additive capture
             let ds = pa_next_sig(p)
             if pa_is_op(ds[0], "=") {
                 pa_advance_steps(p, ds[1]) # cur = =
@@ -815,7 +858,7 @@ fn pa_parse_params(p) {
         }
         break
     }
-    return [names, defaults, rest]
+    return [names, defaults, rest, types]
 }
 
 # --- blocks -----------------------------------------------------------------------
@@ -867,7 +910,7 @@ fn pa_parse_const(p) {
         return null
     }
     node["name"] = pa_tv(pa_cur(p))
-    pa_skip_type(p)
+    node["type_ann"] = pa_skip_type(p) # stage 4 additive: declared type or null
     let es = pa_next_sig(p)
     if pa_is_op(es[0], "=") == false {
         pa_expected(p, "'='")
@@ -899,11 +942,12 @@ fn pa_parse_func_decl(p) {
     node["params"] = params[0]
     node["defaults"] = params[1]
     node["rest"] = params[2]
+    node["param_types"] = params[3] # stage 4 additive
     if pa_seek_op(p, ")") == false {
         pa_expected_closer(p, ")")
         return null
     }
-    pa_skip_ret_type(p)
+    node["ret_ann"] = pa_skip_ret_type(p) # stage 4 additive
     node["body"] = pa_parse_block(p)
     if node["body"] == null { return null }
     return node
