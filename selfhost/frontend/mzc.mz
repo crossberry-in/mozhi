@@ -1,0 +1,146 @@
+# SHF stage 5 — self-hosted compiler CLI (mission Phase A: "compiler driver
+# in .mz behind the mz contract").
+#
+# Mirrors the production `mz` scalar-toolchain verbs (compiler/main):
+#   mozhi mzc.mz check  <file.mz>            compile + verify, no artifact
+#   mozhi mzc.mz build  <file.mz> [-o OUT] [-O0|-O1|-O2|-O3]
+#                                            compile [+ optimize] + emit
+#                                            the interchange v1 document
+#   mozhi mzc.mz export <file.mz> [-o OUT]   compile + emit (never optimized)
+#   mozhi mzc.mz verify <doc.mir.json>       re-load and verify an artifact
+#
+# Exit codes (production contract): 0 success, 1 diagnostic failure,
+# 2 CLI misuse (CLI003-class). CLI001 = unreadable input file.
+#
+# All logic lives in mzc_run(argv) -> {"code", "out"} so the test suite can
+# drive the exact CLI surface without spawning processes; main() only prints
+# and exits.
+#
+# Run (cwd = selfhost/frontend — the package's plain-import root):
+#   ../../interpreter/build/mozhi mzc.mz check parity/p01_arith.mz
+#
+# Prefix: `mcz_`.
+
+import driver
+
+fn mcz_usage() {
+    return [
+        "mzc — self-hosted Mozhi compiler driver (SHF stage 5)",
+        "usage: mzc.mz check|build|export|verify <path> [-o OUT] [-O0|-O1|-O2|-O3]"
+    ]
+}
+
+# Array tail (the builtin slice() is string-only).
+fn mzc_tail(arr) {
+    let out = []
+    let i = 1
+    while i < arr.len() {
+        push(out, arr[i])
+        i = i + 1
+    }
+    return out
+}
+
+# Parses [-o OUT] and [-O<n>] flags; returns [rest, opts, misuse_message].
+fn mzc_flags(args) {
+    let rest = []
+    let opts = {}
+    let i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-o" {
+            if i + 1 >= args.len() {
+                return [rest, opts, "CLI003: -o requires an output path"]
+            }
+            opts["out"] = args[i + 1]
+            i = i + 2
+        } else if a.len() >= 2 and a[0] == "-" and a[1] == "O" {
+            # "-O2" -> "O2"
+            let lvl = slice(a, 1, a.len())
+            if lvl != "O0" and lvl != "O1" and lvl != "O2" and lvl != "O3" {
+                return [rest, opts, "CLI003: unknown optimization level '" + lvl + "'"]
+            }
+            opts["level"] = lvl
+            i = i + 1
+        } else {
+            push(rest, a)
+            i = i + 1
+        }
+    }
+    return [rest, opts, ""]
+}
+
+# Usage lines plus a CLI003 tail (arrays have no + operator).
+fn mcz_usage_err(cmd) {
+    let lines = mcz_usage()
+    push(lines, "CLI003: unknown command '" + cmd + "'")
+    return lines
+}
+
+# The whole CLI. argv = args() (no script name).
+fn mzc_run(argv) {
+    if argv.len() == 0 {
+        return {"code": 2, "out": mcz_usage()}
+    }
+    let cmd = argv[0]
+    if cmd != "check" and cmd != "build" and cmd != "export" and cmd != "verify" {
+        return {"code": 2, "out": mcz_usage_err(cmd)}
+    }
+    let fr = mzc_flags(mzc_tail(argv))
+    if fr[2] != "" {
+        return {"code": 2, "out": [fr[2]]}
+    }
+    let rest = fr[0]
+    let opts = fr[1]
+    if rest.len() == 0 {
+        return {"code": 2, "out": ["CLI003: " + cmd + " requires a path"]}
+    }
+    let path = rest[0]
+    if !file_exists(path) {
+        return {"code": 1, "out": ["error[CLI001] " + path + ":0:0: cannot read '" + path + "': no such file"]}
+    }
+
+    if cmd == "verify" {
+        let r = drv_verify_text(read_file(path))
+        if !r.ok {
+            return {"code": 1, "out": drv_render_like(r, path)}
+        }
+        return {"code": 0, "out": ["verified: interchange v1"]}
+    }
+
+    let level = "O0"
+    if opts.has("level") { level = opts.level }
+    if cmd == "export" {
+        # production export is never optimized
+        opts["level"] = "O0"
+    } else {
+        opts["level"] = level
+    }
+    let r = drv_build_file(path, opts)
+    if !r.ok {
+        return {"code": 1, "out": drv_render_like(r, path)}
+    }
+    if cmd == "check" {
+        let lines = drv_render_like(r, path)
+        push(lines, "checked (self-hosted scalar profile)")
+        return {"code": 0, "out": lines}
+    }
+    if cmd == "build" {
+        return {"code": 0, "out": ["built " + r.artifact + " (interchange v1, " + string(r.bytes) + " bytes)"]}
+    }
+    return {"code": 0, "out": ["exported " + r.artifact + " (interchange v1)"]}
+}
+
+# Renders driver-result diagnostics with the CLI's file naming.
+fn drv_render_like(result, name) {
+    return drv_render(result, name)
+}
+
+let argv = args()
+let result = mzc_run(argv)
+let i = 0
+while i < result.out.len() {
+    echo(result.out[i])
+    i = i + 1
+}
+exit(result.code)
