@@ -159,16 +159,29 @@ Reproduced on this machine (not taken from the stage 6 report):
    the main file). Lowering then sees one self-contained program —
    no bypassed validation: every merged function is lexed, parsed,
    semantically checked and lowered like the main file's own code.
-5. **Aggregates (maps/arrays/method calls) are normative-MIR work, not a
-   local hack.** A bounded aggregate profile (`List`, `Map` slot tags +
-   `list_new/get/set/push/pop/len`, `map_new/get/set/has/del/len`,
-   `str_len/str_idx/str_cat/str_sub/str_split`) is defined in the Rust
-   verifier first (typing, budgets, interchange v3, engine/MZX/native
-   gates extended to reject what they cannot execute), then ported to
-   `.mz` (verifier + lowering + reference evaluator). Aggregate values
-   are GC-domain handles: outside the Phase 1/2 ownership domain by
-   construction (the Phase 4 GC will own their safety story), so the
-   existing ownership/loan passes ignore them exactly like scalars.
+5. **Aggregates (maps/arrays/method calls) were investigated to root
+   cause and scoped as the Phase 4+ backend project.** The audited
+   surface across the 16 core frontend modules is: builtin calls
+   `push` (390 sites), `len` (244), `string` (81), `slice` (67), `ord`
+   (39), `typeof` (37), `char` (9), `pop` (5), `int`/`float`/`keys`
+   (small); index reads/writes on arrays and maps (parser.mz alone has
+   147 sites); map/array literals; namespace-qualified adapter calls
+   (`uu.u_slice`, `mm.mop_const`); and string concatenation with `+`
+   plus string equality. The investigation shows a bounded typed-opcode
+   profile is NOT sufficient: containers hold mixed content (AST nodes
+   are maps/arrays/strings/numbers), so element reads produce values
+   usable in scalar positions (string equality, concatenation, call
+   arguments), which forces a dynamically-typed `Value` domain with
+   runtime-dispatched ops, string coercion rules and `Value`-tolerant
+   comparisons before any module can compile end to end. That is a
+   self-consistent design (drafted in the Stage 7 report §remaining),
+   but landing it honestly requires the normative Rust extension, the
+   interchange bump, the verifier/optimizer/evaluator ports AND the
+   lowering inference to move together — a Phase 4+ backend project per
+   MZ_SAFE.md, not a stage-7-sized patch. Per the mission's blocker
+   protocol the root cause is documented here and the work redirected
+   to the completable independent workstreams; no partial profile was
+   landed (a half-profile across six files would be worse than none).
 6. **Loop precision extends the existing two dataflows instead of
    replacing them.** The validity must-analysis gains location
    sensitivity: a loan's termination is recorded at the exact

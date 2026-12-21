@@ -208,14 +208,67 @@ zero errors are the self-hosting milestone checks.
   (11 accepts, 23 rejections). The live differential
   (`tools/run_safety_differential.py`) executes both verifiers.
 
+## Stage 7 components (SHF stage 7, branch `feat/selfhost-mz-stage7`)
+
+- **Interchange v2 writer + reader** (`mir.mz`): `ml_to_interchange`
+  writes version 2 for memory-bearing modules with the exact Rust field
+  order (scalar modules stay byte-identical v1); unknown opcodes are
+  refused explicitly, never silently serialized. `ml_from_interchange`
+  validates v1+v2 documents explicitly (versions, slot tags, opcodes,
+  field presence/types/bounds) and rebuilds the in-memory module map —
+  38 of the 41 frozen safety documents round-trip byte-identically (the
+  three parse-level rejects are pinned as reader rejections).
+- **Structural v2 verification** (`mir_check.mz`): per-version slot-tag
+  validation, memory-opcode typing mirroring the Rust table, the region
+  budget; the driver's verify path runs structural + full MZ-Safe
+  verification on v2 documents and reports MZS-coded diagnostics.
+- **Borrow source syntax** (`mir.mz` lowering + `semantic.mz`): the
+  MZ-Safe intrinsics `alloc_owned("T")`, `move_from`, `drop_owned`,
+  `borrow_shared`/`borrow_mut` (fresh per-function region ids),
+  `read_ref`, `end_borrow` parse as ordinary calls and lower to the
+  memory opcodes; SHM011 covers intrinsic misuse.
+- **Runtime ownership validation** (`mir_interp.mz`): the reference
+  evaluator executes the memory profile — owned/moved/dropped/ref/uninit
+  tagging; use-of-moved, double drop, use-after-drop, copy of an
+  Owned/Ref value, expired borrows and double end are trapped with the
+  verifier's MZS-coded located diagnostics.
+- **Whole-program imports** (`modload.mz` + `driver.mz`
+  `drv_compile_file`): resolution order mirrors the runtime; the merge
+  is depth-first in declaration order, cycle-safe, with
+  last-definition-wins shadowing. Every core module now merges its
+  closure and passes semantic (driver.mz: 20 modules, 385 statements,
+  23 shim/native shadowings) and stops only at the aggregate profile.
+- **Loop-precision corpus** (`parity/safety/` s35-s41): fresh-loan-per-
+  iteration, loop-carried, nested-loop and multi-exit shapes accepted;
+  back-edge ends, post-loop uses and join conflicts rejected — 41/41
+  byte-identical verdicts on both verifiers, live differential.
+
+## Running the stage 7 tests
+
+```sh
+../../interpreter/build/mozhi v2_test.mz           # v2 writer/reader + structural v2 + driver verify
+../../interpreter/build/mozhi borrow_src_test.mz   # borrow source syntax end to end + runtime traps
+../../interpreter/build/mozhi import_test.mz       # whole-program module loading
+../../interpreter/build/mozhi borrow_test.mz       # incl. the s35-s41 loop matrix + 50-loop convergence
+python3 tools/run_safety_differential.py           # 41/41 live differential (needs cargo)
+```
+
+The bootstrap Rust-independence proof (no staticlib): build with
+`MOZHI_NATIVE=0` (the Makefile's source-only configuration) and run the
+whole suite on that binary — all 19 suites and 5 dogfood parts pass; the
+native-build CLI degrades to an explicit compile-time refusal.
+`scripts/stage7_bootstrap_proof.sh` runs the proof end to end.
+
 ## Next stages (in order)
 
-1. Bootstrap: compile the frontend with itself — the blockers are now
-   exactly documented (`docs/SHF_STAGE6_REPORT.md` bootstrap matrix:
-   lowering requires method calls/maps/imports in the interchange).
-2. Source syntax for borrows (parser/semantic/lowering) so `.mz` programs
-   can declare and use loans instead of hand-written interchange v2.
-3. Owned runtime (Phase 3) — checked allocator, drop glue, generation
-   handles; then GC (Phase 4).
-4. Extend the interchange beyond the scalar profile (arrays/maps opcodes)
-   as a backend project.
+1. Aggregate MIR profile (the exact remaining blocker for compiling the
+   frontend with itself): mixed-content containers force a dynamically
+   typed `Value` domain with runtime-dispatched ops, string coercion and
+   Value-tolerant comparisons — a Phase 4+ backend project per
+   `docs/MZ_SAFE.md`; the audited per-module surface is in
+   `docs/SHF_STAGE7_AUDIT.md` §3.5.
+2. Owned runtime in the Rust engine (Phase 3): heap model for the JIT
+   (checked allocator, drop glue, generation handles); the reference
+   evaluator already validates runtime ownership.
+3. Declared region scopes and outlives constraints (Phase 3+).
+4. Cross-function loans behind reference-typed call signatures (Phase 3+).

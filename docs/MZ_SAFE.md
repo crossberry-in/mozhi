@@ -11,7 +11,20 @@ Phase 2 landed on `feat/selfhost-mz-stage6` (SHF stage 6): the normative Rust ve
 gained `Type::Ref`, the `borrow_shared`/`borrow_mut`/`read_ref`/`end_borrow` opcodes and
 `safety/loans.rs` (loan validity + conflict relevance), and the Mozhi side mirrors it in
 `selfhost/frontend/{region,loan,borrow_check}.mz` + `mir_safety.mz`. Both sides agree
-byte-for-byte on the frozen 34-document differential corpus (`docs/SHF_STAGE6_REPORT.md`).
+byte-for-byte on the frozen differential corpus, extended to 41 documents in SHF stage 7
+(s35-s41 pin the loop-precision shapes; see `docs/SHF_STAGE7_REPORT.md`).
+
+Stage 7 additions (branch `feat/selfhost-mz-stage7`, not merged):
+- the Mozhi interchange writer emits version 2 for memory-bearing modules with the exact
+  Rust field order, and the new `ml_from_interchange` reader validates v1+v2 explicitly;
+- the structural verifier (`mir_check.mz`) and the driver's verify path accept v2
+  documents (structural checks + the full safety verifier);
+- source-level borrow syntax (stage 7 intrinsics `alloc_owned`/`move_from`/`drop_owned`/
+  `borrow_shared`/`borrow_mut`/`read_ref`/`end_borrow`) lowers through the self-hosted
+  frontend, and `mir_interp.mz` executes the memory profile with runtime ownership
+  validation (use of moved value, double drop, expired borrows and copy-of-Ref traps);
+- the frozen loop corpus documents prove the two-dataflow design already handles every
+  provable loop shape; iteration-unsafe shapes stay rejected (fail-closed).
 
 Target: `crossberry-in/mozhi`, baseline `main` @ `f6cb946` (workspace version `3.12.0`).
 Working branch: `feat/mz-safe-hybrid-roadmap`.
@@ -88,7 +101,7 @@ double drop is rejected statically.
 | 0 | Baseline + invariants + this document | baseline green; compat contract written | **done** |
 | 1 | Ownership-only MIR: `Type::Owned`, `Move`, `Drop`, whole-local states, MZS diagnostics | ownership tests pass; no accepted double-drop or use-after-move; scalar behavior byte-identical | **done on this branch** |
 | 2 | Loans/regions (NLL), escape checks; port to the Mozhi verifier (`selfhost/frontend/mir_safety.mz` + `loan.mz`/`region.mz`/`borrow_check.mz`) | Rust and Mozhi verifiers agree on the full differential corpus | **done on `feat/selfhost-mz-stage6`** |
-| 3 | Owned runtime: checked allocator, drop glue, generation handles | leak/double-free/UAF suite; sanitizers where supported | planned |
+| 3 | Owned runtime: checked allocator, drop glue, generation handles | leak/double-free/UAF suite; sanitizers where supported | **reference-evaluator layer done (stage 7)**: `mir_interp.mz` traps use-of-moved, double drop, use-after-drop, copy-of-Ref, expired borrows with MZS-coded diagnostics; the Rust engine (JIT) keeps the MZS010 gate until its heap model exists — see `docs/SHF_STAGE7_REPORT.md` remaining work |
 | 4 | Non-moving precise mark-sweep GC, roots, safepoints, quotas | graph/cycle/stale-handle suites; forced collection at every safepoint | planned |
 | 5 | `unsafe` blocks + FFI ownership contracts | all FFI misuse rejected or trapped at the boundary | planned |
 | 6 | MZX safety sections, backend lowering, cross-backend rollout | old artifacts compat; differential backends; malformed-package fuzzing | planned |
@@ -179,3 +192,8 @@ and the opcodes `borrow_shared {dst,src,region}`, `borrow_mut {dst,src,region}`,
 - The engine, MZX and the native backend still reject memory-bearing modules (MZS010 /
   unknown-opcode gates); the scalar fast path is unchanged, and all Phase 1 verdicts are
   preserved byte-for-byte (s01-s15 of the frozen corpus).
+- Stage 7 note: the Mozhi-side STRUCTURAL verifier (`mir_check.mz`) grew full v2 typing
+  (it no longer rejects loan opcodes as unknown — it types them, mirroring the Rust
+  typing table). The structural layer never accepted or rejected on ownership grounds;
+  its verdict flip is documented in `docs/SHF_STAGE7_AUDIT.md` §3. The feature gates for
+  components that cannot EXECUTE memory-bearing modules are unchanged.
