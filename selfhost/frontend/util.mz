@@ -1,0 +1,14 @@
+# SHF stage 5 — adapter shim mirroring the backend string/number helpers.
+#
+# Same reason as `mir_model.mz` (frontend-context plain-import resolution):
+# backend passes import `util` as a plain import. This shim forwards to the
+# real implementation in `native/util.mz`; nothing is reimplemented here.
+# Prefix: `u_` (identical to the backend module's).
+
+import uu from "../../native/util.mz"
+
+fn u_slice(s, start, end_) { return uu.u_slice(s, start, end_) }
+fn u_parse_int(s) { return uu.u_parse_int(s) }
+fn u_hex(n) { return uu.u_hex(n) }
+fn u_hex8(n) { return uu.u_hex8(n) }
+fn u_sort_by_start(arr) { return uu.u_sort_by_start(arr) }
