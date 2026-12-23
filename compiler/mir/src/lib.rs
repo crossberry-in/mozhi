@@ -11,7 +11,25 @@ pub const MAX_INSTS: usize = 100_000;
 pub const MAX_STRINGS: usize = 1024;
 pub const MAX_STRING: usize = 65536;
 pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// MZ-Safe Phase 2: upper bound for explicit region tags on borrow
+/// instructions (`docs/SHF_STAGE6_AUDIT.md` section 5, rule 8).
+pub const MAX_REGIONS: usize = 1024;
 pub type Slot = u32;
+/// Mutability of a `Ref` slot (MZ-Safe Phase 2). `Shared` loans coexist;
+/// `Mutable` loans are exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Shared,
+    Mutable,
+}
+impl RefKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared",
+            Self::Mutable => "Mut",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Number,
@@ -20,6 +38,12 @@ pub enum Type {
     /// Owned value of a scalar inner type (MZ-Safe Phase 1, `docs/MZ_SAFE.md`).
     /// Non-Copy: it transfers with `Move`, never with `Copy`.
     Owned(Scalar),
+    /// Reference to an `Owned` slot of a scalar inner type (MZ-Safe Phase 2).
+    /// A function-local loan handle: it can only be created by `borrow_shared`
+    /// / `borrow_mut` from the owner, read via `read_ref`, and closed via
+    /// `end_borrow`. It never crosses a function boundary and never aliases
+    /// through `copy`/`move`.
+    Ref(Scalar, RefKind),
 }
 /// Scalar inner type of an `Owned` slot. A separate enum keeps `Type: Copy`
 /// and makes nested `Owned(Owned(..))` unrepresentable by construction.
@@ -32,6 +56,19 @@ pub enum Scalar {
 impl Type {
     pub fn is_owned(&self) -> bool {
         matches!(self, Self::Owned(_))
+    }
+    pub fn is_ref(&self) -> bool {
+        matches!(self, Self::Ref(..))
+    }
+    /// The scalar type behind a `Number`/`Bool`/`String` slot, if any.
+    /// `Owned`/`Ref` slots are not scalar positions.
+    pub fn scalar(self) -> Option<Scalar> {
+        match self {
+            Self::Number => Some(Scalar::Number),
+            Self::Bool => Some(Scalar::Bool),
+            Self::String => Some(Scalar::String),
+            _ => None,
+        }
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +125,18 @@ pub enum Inst {
     /// checked allocator arrives in Phase 3; engine/MZX/native backends reject
     /// this opcode with MZS010 until then (feature gate, never a silent accept).
     AllocOwned(Slot, Scalar),
+    /// MZ-Safe Phase 2: create a shared loan of the `Owned` owner `src` into
+    /// the `Ref` slot `dst`, tagged with an explicit region id. Shared loans
+    /// coexist; they conflict with any mutable loan on the same owner.
+    BorrowShared(Slot, Slot, u32),
+    /// MZ-Safe Phase 2: create an exclusive mutable loan. It conflicts with
+    /// any other live loan on the same owner.
+    BorrowMut(Slot, Slot, u32),
+    /// MZ-Safe Phase 2: read through a live loan into a fresh scalar copy.
+    /// This is the loan's use point (NLL last-use kills the loan here).
+    ReadRef(Slot, Slot),
+    /// MZ-Safe Phase 2: explicitly end the loan held by a `Ref` slot.
+    EndBorrow(Slot),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Term {
@@ -120,7 +169,13 @@ impl Inst {
     pub fn is_memory_inst(&self) -> bool {
         matches!(
             self,
-            Self::Move(..) | Self::Drop(_) | Self::AllocOwned(..)
+            Self::Move(..)
+                | Self::Drop(_)
+                | Self::AllocOwned(..)
+                | Self::BorrowShared(..)
+                | Self::BorrowMut(..)
+                | Self::ReadRef(..)
+                | Self::EndBorrow(_)
         )
     }
     pub fn reads(&self) -> Vec<Slot> {
@@ -135,10 +190,15 @@ impl Inst {
             Self::Call { args, .. } => args.clone(),
             // Move reads its source (must-init catches moves from never-
             // initialized slots). Drop consumes rather than reads, so the
-            // ownership pass owns its diagnostics (MZS002/MZS005).
+            // ownership pass owns its diagnostics (MZS002/MZS005). Borrow
+            // ops consume the owner the same way: the loan pass owns the
+            // owner-initialization diagnostics (MZS001/002/005 borrow forms).
             Self::Move(_, s) => vec![*s],
             Self::Drop(_) => vec![],
             Self::AllocOwned(..) => vec![],
+            Self::BorrowShared(..) | Self::BorrowMut(..) => vec![],
+            Self::ReadRef(_, b) => vec![*b],
+            Self::EndBorrow(b) => vec![*b],
         }
     }
     pub fn dst(&self) -> Option<Slot> {
@@ -152,7 +212,11 @@ impl Inst {
             | Self::Neg(d, _)
             | Self::Move(d, _)
             | Self::AllocOwned(d, _)
+            | Self::BorrowShared(d, ..)
+            | Self::BorrowMut(d, ..)
+            | Self::ReadRef(d, _)
             | Self::Call { dst: d, .. } => Some(*d),
+            Self::EndBorrow(_) => None,
         }
     }
 }
@@ -173,12 +237,14 @@ impl Term {
     }
 }
 impl Module {
-    /// True when any function declares an `Owned` slot or uses a memory
-    /// opcode. Feature gates (engine, MZX, native backends) reject such
-    /// modules with MZS010 instead of silently mishandling them.
+    /// True when any function declares an `Owned` or `Ref` slot or uses a
+    /// memory opcode. Feature gates (engine, MZX, native backends) reject
+    /// such modules with MZS010 instead of silently mishandling them.
     pub fn is_memory_bearing(&self) -> bool {
         self.functions.iter().any(|f| {
-            f.slots.iter().any(Type::is_owned)
+            f.slots
+                .iter()
+                .any(|t| t.is_owned() || t.is_ref())
                 || f.blocks
                     .iter()
                     .any(|b| b.instructions.iter().any(Inst::is_memory_inst))
@@ -243,6 +309,10 @@ impl Module {
                     .copied()
                     .ok_or_else(|| "MIR001: slot out of bounds".to_string())
             };
+            // Phase 2: a ref slot receives at most one loan for its whole
+            // lifetime (re-borrow into the same slot would make the loan
+            // registry path-dependent; a fresh slot is the Phase 2 form).
+            let mut borrowed: std::collections::HashSet<u32> = std::collections::HashSet::new();
             for (bi, b) in f.blocks.iter().enumerate() {
                 insts += b.instructions.len();
                 if insts > MAX_INSTS {
@@ -262,6 +332,77 @@ impl Module {
                                 f.name
                             ));
                         }
+                    }
+                    // MZ-Safe Phase 2: explicit reference-handle diagnostics,
+                    // emitted before the generic signature check so misuse of
+                    // a Ref slot never degrades to MIR001 boilerplate.
+                    match i {
+                        Inst::Copy(_, s) => {
+                            if ty(*s)?.is_ref() {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "copy of a reference is not allowed",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                        }
+                        Inst::Move(d, s) => {
+                            if ty(*d)?.is_ref() || ty(*s)?.is_ref() {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "move of a reference is not allowed",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                        }
+                        Inst::Drop(s) => {
+                            if ty(*s)?.is_ref() {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "drop of a reference is not allowed; use end_borrow",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                        }
+                        Inst::Print(s)
+                        | Inst::Truthy(_, s)
+                        | Inst::Not(_, s)
+                        | Inst::Neg(_, s) => {
+                            if ty(*s)?.is_ref() {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "reference used as a scalar operand",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                        }
+                        Inst::Binary(_, _, a, b2) => {
+                            if ty(*a)?.is_ref() || ty(*b2)?.is_ref() {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "reference used as a scalar operand",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                        }
+                        Inst::Call { args, .. } => {
+                            for a in args {
+                                if ty(*a)?.is_ref() {
+                                    return Err(Mzs::ReferenceOutlives.at(
+                                        "reference escapes into a call argument",
+                                        &f.name,
+                                        bi,
+                                        ii,
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                     let valid = match i {
                         Inst::Const(d, c) => {
@@ -286,6 +427,36 @@ impl Module {
                         Inst::Move(d, s) => ty(*d)? == ty(*s)? && ty(*s)?.is_owned(),
                         Inst::Drop(s) => ty(*s)?.is_owned(),
                         Inst::AllocOwned(d, inner) => ty(*d)? == Type::Owned(*inner),
+                        Inst::BorrowShared(d, s, r) | Inst::BorrowMut(d, s, r) => {
+                            if *r as usize >= MAX_REGIONS {
+                                return err("region id out of range");
+                            }
+                            if !borrowed.insert(*d) {
+                                return Err(Mzs::ConflictingBorrow.at(
+                                    "a reference slot holds at most one borrow (use a fresh slot)",
+                                    &f.name,
+                                    bi,
+                                    ii,
+                                ));
+                            }
+                            let want_kind = match i {
+                                Inst::BorrowShared(..) => RefKind::Shared,
+                                _ => RefKind::Mutable,
+                            };
+                            match (ty(*d)?, ty(*s)?) {
+                                (Type::Ref(inner, kind), Type::Owned(owner)) => {
+                                    kind == want_kind && inner == owner
+                                }
+                                _ => false,
+                            }
+                        }
+                        Inst::ReadRef(d, b) => match (ty(*d)?, ty(*b)?) {
+                            (Type::Number, Type::Ref(Scalar::Number, _))
+                            | (Type::Bool, Type::Ref(Scalar::Bool, _))
+                            | (Type::String, Type::Ref(Scalar::String, _)) => true,
+                            _ => false,
+                        },
+                        Inst::EndBorrow(b) => ty(*b)?.is_ref(),
                         Inst::Binary(d, op, a, b) => {
                             let comparison = matches!(
                                 op,
@@ -323,11 +494,31 @@ impl Module {
                     }
                 }
                 match b.term {
-                    Term::Return(s) if ty(s)? != Type::Number => {
-                        return err("return must be Number")
+                    Term::Return(s) => {
+                        if ty(s)?.is_ref() {
+                            return Err(Mzs::ReferenceOutlives.at(
+                                "reference escapes the function via return",
+                                &f.name,
+                                bi,
+                                b.instructions.len(),
+                            ));
+                        }
+                        if ty(s)? != Type::Number {
+                            return err("return must be Number");
+                        }
                     }
-                    Term::Branch { cond, .. } if ty(cond)? != Type::Bool => {
-                        return err("branch must be Bool")
+                    Term::Branch { cond, .. } => {
+                        if ty(cond)?.is_ref() {
+                            return Err(Mzs::ConflictingBorrow.at(
+                                "reference used as a scalar operand",
+                                &f.name,
+                                bi,
+                                b.instructions.len(),
+                            ));
+                        }
+                        if ty(cond)? != Type::Bool {
+                            return err("branch must be Bool");
+                        }
                     }
                     _ => {}
                 }
@@ -412,10 +603,11 @@ impl Module {
                     return err("uninitialized terminator value");
                 }
             }
-            // MZ-Safe Phase 1: ownership verification over Owned slots
-            // (whole-local move paths, explicit Drop). Scalar-only functions
-            // return Ok on a fast path, keeping pre-MZ-Safe behavior identical.
-            crate::safety::ownership::check_function(f)?;
+            // MZ-Safe: ownership verification (Phase 1, whole-local move
+            // paths) followed by loan verification (Phase 2, NLL-style
+            // conflicts, expiration, escapes). Scalar-only functions return
+            // Ok on a fast path, keeping pre-MZ-Safe behavior identical.
+            crate::safety::check_function(f)?;
         }
         Ok(())
     }

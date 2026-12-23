@@ -1,0 +1,242 @@
+# SHF stage 5 tests — copy propagation (opt_copy_prop.mz) and the frontend
+# optimization dispatcher (opt.mz).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi opt_test.mz
+# Convention follows tests/*.test.mz: assert_eq(actual, expected, msg).
+
+import mir_check
+import opt_copy_prop
+import opt
+
+# helper: run ocp_module and return the first function's instructions
+fn ocp_insts(prog) {
+    return ocp_module(prog).prog.functions[0].blocks[0].instructions
+}
+
+# helper: build a one-function module
+fn m1(slots, insts, term) {
+    return {"entry": 0, "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": slots,
+         "blocks": [{"instructions": insts, "term": term}]}]}
+}
+
+# helper: build a two-function module (entry calls functions[1])
+fn m2(insts, term, fn1) {
+    return {"entry": 0, "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": ["Number", "Number", "Number"],
+         "blocks": [{"instructions": insts, "term": term}]},
+        fn1]}
+}
+
+# --- 1. rule 1: block-local rewrite with chase to the root -------------------
+
+let p = m1(["Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 7}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "add", "dst": 2, "lhs": 1, "rhs": 0}],
+    {"op": "return", "slot": 2})
+let r = ocp_module(p)
+assert_eq(r.copied, 1, "cp1: one use site rewritten")
+assert_eq(ocp_insts(p)[2].lhs, 0, "cp1: add lhs reads the root source")
+assert_eq(mc_module(r.prog).ok, true, "cp1: result verifies")
+
+# --- 2. rule 1: chained copies resolve transitively --------------------------
+
+p = m1(["Number", "Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 2}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "copy", "dst": 2, "src": 1},
+    {"op": "copy", "dst": 3, "src": 2}],
+    {"op": "return", "slot": 3})
+r = ocp_module(p)
+assert_eq(r.copied, 3, "cp2: two chained copy sources + terminator chased")
+assert_eq(r.prog.functions[0].blocks[0].term.slot, 0, "cp2: return reads the const root")
+assert_eq(mc_module(r.prog).ok, true, "cp2: result verifies")
+
+# --- 3. rule 1: dst redefinition invalidates the binding ---------------------
+# (rule 2 is blocked on purpose: s1 and s2 each get a second definition, so
+# any rewrite of the print must come from the block-local rule alone)
+
+p = m1(["Number", "Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 5}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "copy", "dst": 2, "src": 1},
+    {"op": "add", "dst": 1, "lhs": 0, "rhs": 0},
+    {"op": "print", "src": 2},
+    {"op": "add", "dst": 2, "lhs": 0, "rhs": 0}],
+    {"op": "return", "slot": 1})
+r = ocp_module(p)
+assert_eq(r.copied, 1, "cp3: redefinition of the source kills downstream bindings")
+assert_eq(ocp_insts(p)[4].src, 2, "cp3: print still reads slot 2")
+
+# --- 4. rule 1: source redefinition invalidates the binding ------------------
+
+p = m1(["Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 5}},
+    {"op": "copy", "dst": 2, "src": 0},
+    {"op": "add", "dst": 0, "lhs": 0, "rhs": 0},
+    {"op": "print", "src": 2}],
+    {"op": "return", "slot": 0})
+r = ocp_module(p)
+assert_eq(r.copied, 0, "cp4: redefinition of the copied slot kills the binding")
+assert_eq(ocp_insts(p)[3].src, 2, "cp4: print still reads slot 2")
+
+# --- 5. rule 1: parameter slot as copy source is position-safe ---------------
+# (params live on a non-entry function: the entry takes no parameters)
+
+let pparam = {"entry": 0, "strings": [], "functions": [
+    {"name": "__entry", "params": 0, "slots": ["Number"],
+     "blocks": [{"instructions": [{"op": "const", "dst": 0, "value": {"int": 0}}],
+                 "term": {"op": "return", "slot": 0}}]},
+    {"name": "f", "params": 2, "slots": ["Number", "Number", "Number", "Number"],
+     "blocks": [{"instructions": [
+         {"op": "copy", "dst": 2, "src": 1},
+         {"op": "add", "dst": 3, "lhs": 2, "rhs": 2}],
+       "term": {"op": "return", "slot": 3}}]}]}
+r = ocp_module(pparam)
+assert_eq(r.copied, 2, "cp5: uses after the copy read the param source")
+assert_eq(r.prog.functions[1].blocks[0].instructions[1].lhs, 1, "cp5: add lhs reads the param source")
+assert_eq(mc_module(r.prog).ok, true, "cp5: result verifies")
+
+# --- 6. rule 2: function-wide rewrite across blocks --------------------------
+
+let pcross = {"entry": 0, "strings": [], "functions": [
+    {"name": "__entry", "params": 0, "slots": ["Number", "Number"],
+     "blocks": [
+       {"instructions": [
+           {"op": "const", "dst": 0, "value": {"int": 9}},
+           {"op": "copy", "dst": 1, "src": 0}],
+         "term": {"op": "jump", "block": 1}},
+       {"instructions": [], "term": {"op": "return", "slot": 1}}]}]}
+r = ocp_module(pcross)
+assert_eq(r.copied, 1, "cp6: cross-block use rewritten")
+assert_eq(r.prog.functions[0].blocks[1].term.slot, 0, "cp6: return reads the const root")
+assert_eq(mc_module(r.prog).ok, true, "cp6: result verifies")
+
+# --- 7. rule 2: refused when the source is redefined -------------------------
+
+p = m1(["Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 1}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "add", "dst": 0, "lhs": 0, "rhs": 0},
+    {"op": "print", "src": 1}],
+    {"op": "return", "slot": 1})
+r = ocp_module(p)
+assert_eq(r.copied, 0, "cp7: two defs of the source refuse the wide rule")
+assert_eq(ocp_insts(p)[3].src, 1, "cp7: print still reads slot 1")
+
+# --- 8. rule 2: refused when the destination is a parameter ------------------
+
+let pparam2 = {"entry": 0, "strings": [], "functions": [
+    {"name": "__entry", "params": 0, "slots": ["Number"],
+     "blocks": [{"instructions": [{"op": "const", "dst": 0, "value": {"int": 0}}],
+                 "term": {"op": "return", "slot": 0}}]},
+    {"name": "f", "params": 1, "slots": ["Number", "Number"],
+     "blocks": [
+       {"instructions": [
+           {"op": "const", "dst": 1, "value": {"int": 3}},
+           {"op": "copy", "dst": 0, "src": 1}],
+         "term": {"op": "jump", "block": 1}},
+       {"instructions": [], "term": {"op": "return", "slot": 0}}]}]}
+r = ocp_module(pparam2)
+assert_eq(r.prog.functions[1].blocks[1].term.slot, 0, "cp8: param destination refused")
+assert_eq(r.prog.functions[1].blocks[0].instructions[1].dst, 0, "cp8: the copy itself stays")
+assert_eq(mc_module(r.prog).ok, true, "cp8: result verifies")
+
+# --- 9. self-copy is left alone ----------------------------------------------
+
+p = m1(["Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 4}},
+    {"op": "copy", "dst": 1, "src": 1},
+    {"op": "print", "src": 0}],
+    {"op": "return", "slot": 0})
+r = ocp_module(p)
+assert_eq(ocp_insts(p)[1].op, "copy", "cp9: self-copy untouched")
+assert_eq(ocp_insts(p)[1].dst, 1, "cp9: self-copy dst unchanged")
+
+# --- 10. rule 1: call arguments are rewritten ---------------------------------
+
+p = m2([
+    {"op": "const", "dst": 0, "value": {"int": 7}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "call", "dst": 2, "function": 1, "args": [1]}],
+    {"op": "return", "slot": 2},
+    {"name": "double", "params": 1, "slots": ["Number"],
+     "blocks": [{"instructions": [], "term": {"op": "return", "slot": 0}}]})
+r = ocp_module(p)
+assert_eq(r.copied, 1, "cp10: call arg rewritten")
+assert_eq(ocp_insts(p)[2].args[0], 0, "cp10: call reads the const root")
+
+# --- 11. dispatcher: O0 and unknown levels are exact no-ops -------------------
+
+let prog11 = m1(["Number"], [{"op": "const", "dst": 0, "value": {"int": 1}}], {"op": "return", "slot": 0})
+let rep = oft_run(prog11, "O0", {})
+assert_eq(rep.ok, true, "d1: O0 ok")
+assert_eq(rep.iters, 0, "d1: O0 runs no chain")
+assert_eq(rep.prog.functions[0].blocks[0].instructions.len(), 1, "d1: O0 module unchanged")
+rep = oft_run(prog11, "O9", {})
+assert_eq(rep.ok, true, "d2: unknown level mirrors production rank<=0 no-op")
+assert_eq(rep.iters, 0, "d2: unknown level runs no chain")
+
+# --- 12. dispatcher: invalid input is refused before any pass -----------------
+
+let badprog = m1(["Number"], [{"op": "selfdestruct", "dst": 0}], {"op": "return", "slot": 0})
+rep = oft_run(badprog, "O2", {})
+assert_eq(rep.ok, false, "d3: invalid input refused")
+assert_eq(rep.errors.len() > 0, true, "d3: diagnostics present")
+assert_eq(rep.iters, 0, "d3: no pass ran on invalid input")
+assert_eq(rep.prog.functions[0].blocks[0].instructions[0].op, "selfdestruct", "d3: input unchanged")
+
+# --- 13. dispatcher: O1 chain (fold + strength + copy + DCE) ------------------
+
+let prog13 = m1(["Number", "Number", "Number", "Number", "Number", "Number", "Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 2}},
+    {"op": "const", "dst": 1, "value": {"int": 3}},
+    {"op": "add", "dst": 2, "lhs": 0, "rhs": 1},
+    {"op": "copy", "dst": 3, "src": 2},
+    {"op": "const", "dst": 4, "value": {"int": 1}},
+    {"op": "mul", "dst": 5, "lhs": 3, "rhs": 4},
+    {"op": "copy", "dst": 6, "src": 5}],
+    {"op": "return", "slot": 6})
+rep = oft_run(prog13, "O1", {})
+assert_eq(rep.ok, true, "d4: O1 ok")
+assert_eq(rep.folds, 1, "d4: 2+3 folded")
+assert_eq(rep.strength, 1, "d4: x*1 strength-reduced")
+assert_eq(rep.copies >= 2, true, "d4: copies propagated")
+assert_eq(rep.dead >= 3, true, "d4: dead instructions removed")
+assert_eq(rep.rollback, false, "d4: no rollback")
+assert_eq(mc_module(rep.prog).ok, true, "d4: optimized module verifies")
+# single O1 chain converges to: const 5, copy, copy, return of the last copy
+let f13 = rep.prog.functions[0]
+assert_eq(f13.blocks[0].instructions[0].value.int, 5, "d4: folded value survives")
+assert_eq(f13.blocks[0].term.slot, 2, "d4: return reads the folded const")
+
+# --- 14. dispatcher: O3 fixpoint collapses the chain fully --------------------
+
+rep = oft_run(prog13, "O3", {})
+assert_eq(rep.ok, true, "d5: O3 ok")
+assert_eq(rep.iters >= 2, true, "d5: iterated to fixpoint")
+let f14 = rep.prog.functions[0]
+assert_eq(f14.blocks[0].instructions.len(), 1, "d5: everything collapsed to one const")
+assert_eq(f14.blocks[0].instructions[0].value.int, 5, "d5: the const is 5")
+assert_eq(f14.blocks[0].term.slot, 2, "d5: return reads the folded const")
+assert_eq(mc_module(rep.prog).ok, true, "d5: fixpoint module verifies")
+
+# --- 15. dispatcher: O2 simplifies constant branches --------------------------
+
+let prog15 = {"entry": 0, "strings": [], "functions": [
+    {"name": "__entry", "params": 0, "slots": ["Bool", "Number"],
+     "blocks": [
+       {"instructions": [
+           {"op": "const", "dst": 0, "value": {"bool": true}},
+           {"op": "const", "dst": 1, "value": {"int": 4}}],
+         "term": {"op": "branch", "cond": 0, "yes": 1, "no": 2}},
+       {"instructions": [], "term": {"op": "return", "slot": 1}},
+       {"instructions": [], "term": {"op": "return", "slot": 1}}]}]}
+rep = oft_run(prog15, "O2", {})
+assert_eq(rep.ok, true, "d6: O2 ok")
+assert_eq(rep.cfg >= 2, true, "d6: branch fixed and dead block removed")
+assert_eq(rep.prog.functions[0].blocks.len(), 2, "d6: unreachable block gone")
+assert_eq(mc_module(rep.prog).ok, true, "d6: optimized module verifies")
+
+echo("opt_test: all assertions passed")

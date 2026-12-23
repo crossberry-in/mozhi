@@ -1,0 +1,352 @@
+# SHF stage 5 — MIR copy propagation (frontend pass, new capability).
+#
+# The backend optimizer suite (native/opt_*.mz) ships fold / strength-reduce /
+# DCE / CFG passes; copy propagation is the one stage-5 mission pass it does
+# not have. This module implements it in the same functional style and under
+# the same contract: exactly semantics-preserving, conservative, verified by
+# the dispatcher after the pass (opt.mz), never guessing.
+#
+# Two rules, both exact:
+#   1. Block-local: after `copy dst <- src`, later uses of `dst` in the same
+#      block (and that block's terminator) may read `src` — maintained as a
+#      replacement list that is invalidated on any redefinition of the copied
+#      slot or of a slot used as a replacement source, and that chains (use
+#      of b reads the root source when `copy b <- a` follows `copy a <- x`).
+#      Position-precise, so this rule stays valid when `dst` is a parameter
+#      slot.
+#   2. Function-wide: if `dst` is written by exactly this one instruction
+#      (never a parameter slot) and `src` has exactly one definition in the
+#      whole function (one instruction definition, or the entry binding for
+#      parameter slots), then EVERY use of `dst` reads the same value, so all
+#      of them may read `src`. The copy itself becomes dead and the DCE pass
+#      removes it. Chained copies converge over dispatcher iterations (O3).
+#
+# Like every backend pass this module is FUNCTIONAL: the Mozhi runtime copies
+# maps on read, so elements are rebuilt (`insts[k] = {...}`) instead of
+# mutated in place — chain-assigning into a shared element would corrupt the
+# caller's module (probe-verified semantics, audit §4). The replacement list
+# is two parallel arrays with linear scans, matching the codebase idiom
+# (mc_has / mvf_has); Mozhi maps have no keys()/remove() method.
+#
+# Prefix: `ocp_`.
+
+import mir_model
+
+# --- replacement list (parallel arrays) ---------------------------------------
+
+fn ocp_rep_find(keys, s) {
+    let i = 0
+    while i < keys.len() {
+        if keys[i] == s {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+# Resolves `s` through the replacement list to its root source.
+fn ocp_chase(keys, vals, s) {
+    let i = ocp_rep_find(keys, s)
+    while i >= 0 {
+        s = vals[i]
+        i = ocp_rep_find(keys, s)
+    }
+    return s
+}
+
+# Slot `d` is redefined: drop its binding and every binding whose source
+# reads through it. Returns [keys, vals].
+fn ocp_invalidate(keys, vals, d) {
+    let nk = []
+    let nv = []
+    let i = 0
+    while i < keys.len() {
+        if keys[i] != d and vals[i] != d {
+            nk.push(keys[i])
+            nv.push(vals[i])
+        }
+        i = i + 1
+    }
+    return [nk, nv]
+}
+
+# Adds a binding dst -> src (dst must not be present; callers invalidate first).
+fn ocp_rep_add(keys, vals, d, s) {
+    keys.push(d)
+    vals.push(s)
+    return [keys, vals]
+}
+
+# --- instruction rewriting ----------------------------------------------------
+
+# Rewrites the read slots of one instruction through the replacement list.
+# Returns [new_inst, changed_count].
+fn ocp_rewrite_inst(inst, keys, vals) {
+    let op = inst.op
+    if op == "copy" or op == "truthy" or op == "not" or op == "neg" or op == "print" {
+        let s = ocp_chase(keys, vals, inst.src)
+        if s != inst.src {
+            if op == "print" {
+                return [{ op: "print", src: s }, 1]
+            }
+            return [{ op: op, dst: inst.dst, src: s }, 1]
+        }
+        return [inst, 0]
+    }
+    if mop_is_bin(op) {
+        let count = 0
+        let l = ocp_chase(keys, vals, inst.lhs)
+        if l != inst.lhs {
+            count = count + 1
+        }
+        let r = ocp_chase(keys, vals, inst.rhs)
+        if r != inst.rhs {
+            count = count + 1
+        }
+        if count > 0 {
+            return [{ op: op, dst: inst.dst, lhs: l, rhs: r }, count]
+        }
+        return [inst, 0]
+    }
+    if op == "call" {
+        let args = []
+        let changed = 0
+        let ai = 0
+        while ai < inst.args.len() {
+            let a = ocp_chase(keys, vals, inst.args[ai])
+            if a != inst.args[ai] {
+                changed = changed + 1
+            }
+            args.push(a)
+            ai = ai + 1
+        }
+        if changed > 0 {
+            return [{ op: "call", dst: inst.dst, function: inst.function, args: args }, changed]
+        }
+        return [inst, 0]
+    }
+    return [inst, 0]
+}
+
+# Rewrites a terminator's read slot. Returns [new_term, changed_count].
+fn ocp_rewrite_term(term, keys, vals) {
+    if term.op == "return" {
+        let s = ocp_chase(keys, vals, term.slot)
+        if s != term.slot {
+            return [{ op: "return", slot: s }, 1]
+        }
+    } else if term.op == "branch" {
+        let s = ocp_chase(keys, vals, term.cond)
+        if s != term.cond {
+            return [{ op: "branch", cond: s, yes: term.yes, no: term.no }, 1]
+        }
+    }
+    return [term, 0]
+}
+
+# Rule 1 for one block: rebuild instructions + terminator with the
+# replacement list. Returns { insts, term, count }.
+fn ocp_block(insts, term) {
+    let keys = []
+    let vals = []
+    let out = []
+    let count = 0
+    let k = 0
+    while k < insts.len() {
+        let inst = insts[k]
+        let rt = ocp_rewrite_inst(inst, keys, vals)
+        let ni = rt[0]
+        count = count + rt[1]
+        # invalidate for the definition this instruction performs
+        let d2 = mop_dst(inst)
+        if inst.op == "copy" {
+            let inv = ocp_invalidate(keys, vals, inst.dst)
+            keys = inv[0]
+            vals = inv[1]
+            if inst.dst != inst.src {
+                let add = ocp_rep_add(keys, vals, inst.dst, inst.src)
+                keys = add[0]
+                vals = add[1]
+            }
+        } else if d2 >= 0 {
+            let inv = ocp_invalidate(keys, vals, d2)
+            keys = inv[0]
+            vals = inv[1]
+        }
+        out.push(ni)
+        k = k + 1
+    }
+    let rt = ocp_rewrite_term(term, keys, vals)
+    return { insts: out, term: rt[0], count: count + rt[1] }
+}
+
+# --- definition counting ------------------------------------------------------
+
+# Number of instruction-level definitions of slot `s` in the whole function.
+fn ocp_def_count(f, s) {
+    let count = 0
+    let bi = 0
+    while bi < f.blocks.len() {
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            if mop_dst(insts[ii]) == s {
+                count = count + 1
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    return count
+}
+
+# One lookup helper for rule 2: the first qualifying pair for slot `s`.
+fn ocp_apply_pairs(pairs, s) {
+    let i = 0
+    while i < pairs.len() {
+        if pairs[i].dst == s {
+            return pairs[i].src
+        }
+        i = i + 1
+    }
+    return s
+}
+
+# Rebuilds one instruction applying all qualifying pairs to its read slots.
+# Returns [new_inst, sites] where sites counts rewritten use sites.
+fn ocp_apply_inst(inst, pairs) {
+    let op = inst.op
+    if op == "copy" or op == "truthy" or op == "not" or op == "neg" or op == "print" {
+        let s = ocp_apply_pairs(pairs, inst.src)
+        if s != inst.src {
+            if op == "print" {
+                return [{ op: "print", src: s }, 1]
+            }
+            return [{ op: op, dst: inst.dst, src: s }, 1]
+        }
+        return [inst, 0]
+    }
+    if mop_is_bin(op) {
+        let count = 0
+        let l = ocp_apply_pairs(pairs, inst.lhs)
+        if l != inst.lhs {
+            count = count + 1
+        }
+        let r = ocp_apply_pairs(pairs, inst.rhs)
+        if r != inst.rhs {
+            count = count + 1
+        }
+        if count > 0 {
+            return [{ op: op, dst: inst.dst, lhs: l, rhs: r }, count]
+        }
+        return [inst, 0]
+    }
+    if op == "call" {
+        let args = []
+        let changed = 0
+        let ai = 0
+        while ai < inst.args.len() {
+            let a = ocp_apply_pairs(pairs, inst.args[ai])
+            if a != inst.args[ai] {
+                changed = changed + 1
+            }
+            args.push(a)
+            ai = ai + 1
+        }
+        if changed > 0 {
+            return [{ op: "call", dst: inst.dst, function: inst.function, args: args }, changed]
+        }
+        return [inst, 0]
+    }
+    return [inst, 0]
+}
+
+# Rule 2 for one function: collect (dst, src) pairs that qualify, then
+# rewrite every use of each `dst` in one functional sweep.
+# Returns { f, count }.
+fn ocp_function_wide(f) {
+    let pairs = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let inst = insts[ii]
+            if inst.op == "copy" and inst.dst != inst.src and inst.dst >= f.params {
+                if ocp_def_count(f, inst.dst) == 1 {
+                    let sdefs = ocp_def_count(f, inst.src)
+                    let s_entry = inst.src < f.params
+                    if (s_entry and sdefs == 0) or (!s_entry and sdefs == 1) {
+                        pairs.push({ dst: inst.dst, src: inst.src })
+                    }
+                }
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    if pairs.len() == 0 {
+        return { f: f, count: 0 }
+    }
+    let new_blocks = []
+    let count = 0
+    let bi = 0
+    while bi < f.blocks.len() {
+        let old_insts = f.blocks[bi].instructions
+        let new_insts = []
+        let ii = 0
+        while ii < old_insts.len() {
+            let rt = ocp_apply_inst(old_insts[ii], pairs)
+            count = count + rt[1]
+            new_insts.push(rt[0])
+            ii = ii + 1
+        }
+        let term = f.blocks[bi].term
+        if term.op == "return" {
+            let s = ocp_apply_pairs(pairs, term.slot)
+            if s != term.slot {
+                term = { op: "return", slot: s }
+                count = count + 1
+            }
+        } else if term.op == "branch" {
+            let s = ocp_apply_pairs(pairs, term.cond)
+            if s != term.cond {
+                term = { op: "branch", cond: s, yes: term.yes, no: term.no }
+                count = count + 1
+            }
+        }
+        new_blocks.push({ instructions: new_insts, term: term })
+        bi = bi + 1
+    }
+    return { f: { name: f.name, params: f.params, slots: f.slots, blocks: new_blocks }, count: count }
+}
+
+# --- whole-module pass --------------------------------------------------------
+
+# Whole-module copy propagation. Returns { prog, copied } where `copied`
+# counts rewritten use sites (the conservative backend metric style).
+fn ocp_module(prog) {
+    let copied = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        # rule 1, block by block
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let rb = ocp_block(b.instructions, b.term)
+            copied = copied + rb.count
+            blocks.push({ instructions: rb.insts, term: rb.term })
+            bi = bi + 1
+        }
+        # rule 2, function-wide
+        let r2 = ocp_function_wide({ name: f.name, params: f.params, slots: f.slots, blocks: blocks })
+        copied = copied + r2.count
+        fns.push(r2.f)
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, copied: copied }
+}

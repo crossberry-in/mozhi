@@ -51,7 +51,7 @@
 //! ordering is relied upon by either side. Decoding always re-runs
 //! `Module::verify()`; error codes use the unified `MIR002` family.
 
-use crate::{Block, Bin, Constant, Function, Inst, Module, Scalar, Term, Type};
+use crate::{Block, Bin, Constant, Function, Inst, Module, RefKind, Scalar, Term, Type};
 use std::fmt::Write as _;
 
 pub const FORMAT_NAME: &str = "mozhi-mir-interchange";
@@ -79,12 +79,14 @@ fn ty_name(t: Type) -> String {
         Type::Bool => "Bool".into(),
         Type::String => "String".into(),
         Type::Owned(inner) => format!("Owned:{}", scalar_name(inner)),
+        Type::Ref(inner, kind) => format!("Ref:{}:{}", kind.name(), scalar_name(inner)),
     }
 }
 
 /// Interchange type names. The v1 grammar is frozen: only the three scalar
-/// names. Version 2 adds the `Owned:<scalar>` family; anything else
-/// (including nested `Owned:Owned:..`) is rejected as unknown.
+/// names. Version 2 adds the `Owned:<scalar>` family and the
+/// `Ref:<Shared|Mut>:<scalar>` loan handles; anything else (including
+/// nested `Owned:Owned:..`) is rejected as unknown.
 fn ty_of_name(s: &str, version: u32) -> Option<Type> {
     match s {
         "Number" => Some(Type::Number),
@@ -96,6 +98,24 @@ fn ty_of_name(s: &str, version: u32) -> Option<Type> {
         "Owned:Bool" if version >= FORMAT_VERSION_MEMORY => Some(Type::Owned(Scalar::Bool)),
         "Owned:String" if version >= FORMAT_VERSION_MEMORY => {
             Some(Type::Owned(Scalar::String))
+        }
+        "Ref:Shared:Number" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::Number, RefKind::Shared))
+        }
+        "Ref:Shared:Bool" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::Bool, RefKind::Shared))
+        }
+        "Ref:Shared:String" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::String, RefKind::Shared))
+        }
+        "Ref:Mut:Number" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::Number, RefKind::Mutable))
+        }
+        "Ref:Mut:Bool" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::Bool, RefKind::Mutable))
+        }
+        "Ref:Mut:String" if version >= FORMAT_VERSION_MEMORY => {
+            Some(Type::Ref(Scalar::String, RefKind::Mutable))
         }
         _ => None,
     }
@@ -288,6 +308,26 @@ fn write_inst(i: &Inst, m: &Module, s: &mut String) {
                 d,
                 scalar_name(*inner)
             );
+        }
+        Inst::BorrowShared(d, src, r) => {
+            let _ = write!(
+                s,
+                "{{\"op\":\"borrow_shared\",\"dst\":{},\"src\":{},\"region\":{}}}",
+                d, src, r
+            );
+        }
+        Inst::BorrowMut(d, src, r) => {
+            let _ = write!(
+                s,
+                "{{\"op\":\"borrow_mut\",\"dst\":{},\"src\":{},\"region\":{}}}",
+                d, src, r
+            );
+        }
+        Inst::ReadRef(d, b) => {
+            let _ = write!(s, "{{\"op\":\"read_ref\",\"dst\":{},\"ref\":{}}}", d, b);
+        }
+        Inst::EndBorrow(b) => {
+            let _ = write!(s, "{{\"op\":\"end_borrow\",\"ref\":{}}}", b);
         }
     }
     let _ = m; // strings are referenced by index; no cross-check needed here
@@ -725,6 +765,37 @@ fn parse_inst(j: &mut Json, version: u32) -> Result<Inst, String> {
                 _ => return Json::err(&format!("unknown alloc_owned inner type '{inner}'")),
             };
             Inst::AllocOwned(dst, scalar)
+        }
+        // MZ-Safe Phase 2 loan opcodes: v2 grammar only, strict field order.
+        "borrow_shared" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let dst = parse_u32_field(j, "dst")?;
+            j.eat(b',')?;
+            let src = parse_u32_field(j, "src")?;
+            j.eat(b',')?;
+            let region = parse_u32_field(j, "region")?;
+            Inst::BorrowShared(dst, src, region)
+        }
+        "borrow_mut" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let dst = parse_u32_field(j, "dst")?;
+            j.eat(b',')?;
+            let src = parse_u32_field(j, "src")?;
+            j.eat(b',')?;
+            let region = parse_u32_field(j, "region")?;
+            Inst::BorrowMut(dst, src, region)
+        }
+        "read_ref" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let dst = parse_u32_field(j, "dst")?;
+            j.eat(b',')?;
+            let r = parse_u32_field(j, "ref")?;
+            Inst::ReadRef(dst, r)
+        }
+        "end_borrow" if version >= FORMAT_VERSION_MEMORY => {
+            j.eat(b',')?;
+            let r = parse_u32_field(j, "ref")?;
+            Inst::EndBorrow(r)
         }
         _ if bin_of_name(&op).is_some() => {
             j.eat(b',')?;

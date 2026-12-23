@@ -68,6 +68,7 @@ pub fn encode(m: &Module) -> Result<Vec<u8>, String> {
                 Type::Bool => 1,
                 Type::String => 2,
                 Type::Owned(_) => return Err(mzs010_gate()),
+                Type::Ref(..) => return Err(mzs010_gate()),
             });
         }
         u32w(&mut b, f.blocks.len() as u32);
@@ -138,6 +139,10 @@ pub fn encode(m: &Module) -> Result<Vec<u8>, String> {
                     Inst::Move(..) | Inst::Drop(_) | Inst::AllocOwned(..) => {
                         return Err(mzs010_gate())
                     }
+                    Inst::BorrowShared(..)
+                    | Inst::BorrowMut(..)
+                    | Inst::ReadRef(..)
+                    | Inst::EndBorrow(_) => return Err(mzs010_gate()),
                 }
             }
             match block.term {

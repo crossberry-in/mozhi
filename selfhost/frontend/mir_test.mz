@@ -1,0 +1,597 @@
+# SHF stage 4 tests — MIR lowering (mir.mz) and structural verification
+# (mir_check.mz), tested in Mozhi.
+#
+# Run: interpreter/build/mozhi selfhost/frontend/mir_test.mz
+# (from the selfhost/frontend directory)
+#
+# Sections:
+#   1.  lower+verify the scalar-profile corpus programs (positive)
+#   2.  CFG structure per construct (if/while/for/break/continue/and/or)
+#   3.  slot/type invariants (params Number, binary typing, snapshot copies)
+#   4.  call lowering (function ids, argument snapshots, echo/print)
+#   5.  interchange v1 writer (fragments, escaping, determinism)
+#   6.  ml_f64_bits (known IEEE-754 bit patterns)
+#   7.  negative lowering (SHM001-009 codes)
+#   8.  negative mir_check (hand-broken modules, production MIR001 messages)
+
+import lexer
+import parser
+import semantic
+import mir
+import mir_check
+
+fn ck(src) {
+    let r = lx_lex(src)
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, "parse clean: " + src)
+    return se_check(pr[0])
+}
+
+# two-step helper: ck+lower with the program carried through
+fn build(src) {
+    let r = lx_lex(src)
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, "parse clean: " + src)
+    let sem = se_check(pr[0])
+    assert_eq(sem["ok"], true, "semantic ok: " + src)
+    let l = ml_lower(pr[0], sem)
+    return [l, pr]
+}
+
+fn errcodes(l) {
+    let out = []
+    let i = 0
+    while i < len(l["errors"]) {
+        push(out, l["errors"][i][0])
+        i = i + 1
+    }
+    return out
+}
+
+fn eq_arr(a, b) {
+    if len(a) != len(b) {
+        return false
+    }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# --- 1. positive corpus: every program lowers and verifies ---------------------
+
+let corpus = [
+  "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nlet x = 0\nwhile x < 10 {\n  x = x + 1\n}\necho(fib(x))",
+  "fn add(a, b) { return a + b * 2 - a / 4 }\nlet r = add(10, 5)\necho(r % 7)",
+  "let x = 2.5\nlet y = 0.1\nlet z = 1e10\necho(x + y)\necho(z)\necho(3.14159)",
+  "fn cls(n) {\n  if n < 10 { return 1 } else if n < 100 { return 2 } else if n < 1000 { return 3 } else { return 4 }\n}\nlet a = 1\nwhile a < 5 {\n  if a == 2 { echo(1) } else { echo(0) }\n  a = a + 1\n}\necho(cls(50))",
+  "let a = true and false\nlet b = true or false\necho(a)\necho(b)\necho(not true)\necho(!false)",
+  "let total = 0\nfor i = 0; i < 10; i = i + 1 {\n  total += i\n}\necho(total)\nfor j = 10; j > 0; j -= 2 {\n  echo(j)\n}\nfor k = 0; k < 3; k *= 2 {\n  echo(k)\n}",
+  "let i = 0\nwhile true {\n  i += 1\n  if i > 5 { break }\n}\necho(i)\nfor n = 0; n < 100; n += 1 {\n  if n % 2 == 0 { continue }\n  if n > 7 { break }\n  echo(n)\n}",
+  "let a = -5\nlet b = -2.5\nlet c = -(3 + 4)\necho(a)\necho(b)\necho(c)\necho(- -5)",
+  "fn fact(n) {\n  if n <= 1 { return 1 }\n  return n * fact(n - 1)\n}\nfn gcd(a, b) {\n  if b == 0 { return a }\n  return gcd(b, a % b)\n}\necho(fact(10))\necho(gcd(48, 36))\nlet i = 0\nwhile i < 3 {\n  echo(i * 100)\n  i += 1\n}",
+  "let big = 9007199254740993\necho(big)",
+  "let s = \"mz\"\necho(s)",
+  "const k = 41\necho(k + 1)"
+]
+let ci = 0
+while ci < len(corpus) {
+    let rr = lx_lex(corpus[ci])
+    let prr = pa_parse(rr[0])
+    assert_eq(len(prr[1]), 0, "corpus " + string(ci) + ": parses")
+    let semr = se_check(prr[0])
+    assert_eq(semr["ok"], true, "corpus " + string(ci) + ": checks")
+    let lr = ml_lower(prr[0], semr)
+    assert_eq(lr["ok"], true, "corpus " + string(ci) + ": lowers")
+    let vr = mc_module(lr["module"])
+    assert_eq(vr["ok"], true, "corpus " + string(ci) + ": verifies structurally")
+    # deterministic writer: same module -> identical bytes
+    let j1 = ml_to_interchange(lr["module"])
+    let j2 = ml_to_interchange(lr["module"])
+    assert_eq(j1 == j2, true, "corpus " + string(ci) + ": writer deterministic")
+    ci = ci + 1
+}
+
+# --- 2. CFG structure -------------------------------------------------------------
+
+# while: head/body/end blocks
+let l = build("let i = 0\nwhile i < 3 {\n  i += 1\n}\necho(i)")[0]
+let f = l["module"]["functions"][0]
+assert_eq(len(f["blocks"]), 4, "cfg: while builds head/body/end + entry")
+assert_eq(f["blocks"][0]["term"]["op"], "jump", "cfg: entry jumps to head")
+assert_eq(f["blocks"][0]["term"]["block"], 1, "cfg: entry -> head")
+assert_eq(f["blocks"][1]["term"]["op"], "branch", "cfg: head branches")
+assert_eq(f["blocks"][1]["term"]["yes"], 2, "cfg: branch yes -> body")
+assert_eq(f["blocks"][1]["term"]["no"], 3, "cfg: branch no -> end")
+assert_eq(f["blocks"][2]["term"]["op"], "jump", "cfg: body jumps back")
+assert_eq(f["blocks"][2]["term"]["block"], 1, "cfg: body -> head")
+assert_eq(f["blocks"][3]["term"]["op"], "return", "cfg: end returns implicitly")
+
+# break/continue targets: continue -> step, break -> end (C-style for)
+l = build("for i = 0; i < 10; i += 1 {\n  if i == 2 { continue }\n  if i == 7 { break }\n  echo(i)\n}")[0]
+f = l["module"]["functions"][0]
+# blocks: 0 entry(init), 1 head, 2 body, 3 step, 4 end, then the two in-body
+# ifs add their yes/no/end blocks (11 total)
+assert_eq(len(f["blocks"]), 11, "cfg: for + nested ifs block count")
+# the continue target is the step block (3), the break target the end (4)
+let jumps3 = false
+let jumps4 = false
+bi = 0
+while bi < len(f["blocks"]) {
+    let t = f["blocks"][bi]["term"]
+    if t["op"] == "jump" {
+        if t["block"] == 3 {
+            jumps3 = true
+        }
+        if t["block"] == 4 {
+            jumps4 = true
+        }
+    }
+    bi = bi + 1
+}
+assert_eq(jumps3, true, "cfg: continue targets the step block")
+assert_eq(jumps4, true, "cfg: break targets the end block")
+assert_eq(f["blocks"][3]["term"]["block"], 1, "cfg: step -> head")
+
+# and/or short-circuit blocks
+l = build("let a = 1 < 2 and 3 < 4\nlet b = false or true\necho(a)\necho(b)")[0]
+f = l["module"]["functions"][0]
+assert_eq(len(f["blocks"]) > 4, true, "cfg: and/or introduce blocks")
+let found_truthy = false
+let bi = 0
+while bi < len(f["blocks"]) {
+    let ii = 0
+    while ii < len(f["blocks"][bi]["instructions"]) {
+        if f["blocks"][bi]["instructions"][ii]["op"] == "truthy" {
+            found_truthy = true
+        }
+        ii = ii + 1
+    }
+    bi = bi + 1
+}
+assert_eq(found_truthy, true, "cfg: and/or lower via truthy")
+
+# if/else: branch to yes/no, both jump to end
+l = build("if 1 < 2 {\n  echo(1)\n} else {\n  echo(2)\n}")[0]
+f = l["module"]["functions"][0]
+assert_eq(f["blocks"][0]["term"]["op"], "branch", "cfg: if branches")
+assert_eq(f["blocks"][1]["term"]["op"], "jump", "cfg: then jumps to end")
+assert_eq(f["blocks"][2]["term"]["op"], "jump", "cfg: else jumps to end")
+assert_eq(f["blocks"][1]["term"]["block"], f["blocks"][2]["term"]["block"], "cfg: both join at end")
+
+# dead blocks are pruned: with both branches returning, the join block is
+# unreachable and finish() removes it (reachability then holds)
+l = build("fn f(c) {\n  if c < 1 {\n    return 1\n  } else {\n    return 2\n  }\n}\necho(f(0))")[0]
+let ff = l["module"]["functions"][1]
+assert_eq(len(ff["blocks"]), 3, "cfg: dead join block pruned (cond/then/else)")
+assert_eq(ff["blocks"][0]["term"]["op"], "branch", "cfg: pruned function branches")
+assert_eq(ff["blocks"][0]["term"]["yes"], 1, "cfg: pruned edges renumbered")
+assert_eq(ff["blocks"][0]["term"]["no"], 2, "cfg: pruned edges renumbered")
+assert_eq(ff["blocks"][1]["term"]["op"], "return", "cfg: then returns")
+assert_eq(ff["blocks"][2]["term"]["op"], "return", "cfg: else returns")
+
+# the non-pruned control: an if whose both sides fall through keeps the join
+l = build("if 1 < 2 {\n  echo(1)\n} else {\n  echo(2)\n}")[0]
+f = l["module"]["functions"][0]
+assert_eq(len(f["blocks"]), 4, "cfg: live join retained for if/else")
+
+# --- 3. slot/type invariants ---------------------------------------------------------
+
+l = build("fn f(a, b) {\n  return a + b\n}\necho(f(1, 2))")[0]
+let ufn = l["module"]["functions"][1]
+assert_eq(ufn["params"], 2, "types: param count")
+assert_eq(ufn["slots"][0], "Number", "types: param slot Number")
+assert_eq(ufn["slots"][1], "Number", "types: param slot Number")
+assert_eq(ufn["name"], "f", "types: function name")
+
+# binary operand snapshots: lhs copied to a fresh slot before rhs
+l = build("let r = 1 + 2")[0]
+f = l["module"]["functions"][0]
+let insts = f["blocks"][0]["instructions"]
+assert_eq(insts[0]["op"], "const", "types: lhs const first")
+assert_eq(insts[0]["dst"], 0, "types: lhs slot 0")
+assert_eq(insts[1]["op"], "copy", "types: lhs snapshot copy")
+assert_eq(insts[1]["dst"], 1, "types: snapshot slot 1")
+assert_eq(insts[1]["src"], 0, "types: snapshot from lhs")
+assert_eq(insts[2]["op"], "const", "types: rhs const")
+assert_eq(insts[3]["op"], "add", "types: add after rhs")
+assert_eq(insts[3]["lhs"], 1, "types: add reads snapshot")
+assert_eq(insts[3]["rhs"], 2, "types: add reads rhs slot")
+assert_eq(f["slots"][insts[3]["dst"]], "Number", "types: add dst Number")
+
+# comparisons produce Bool
+l = build("let c = 1 < 2")[0]
+f = l["module"]["functions"][0]
+insts = f["blocks"][0]["instructions"]
+assert_eq(insts[3]["op"], "lt", "types: lt opcode")
+assert_eq(f["slots"][insts[3]["dst"]], "Bool", "types: comparison dst Bool")
+
+# neg/not/truthy opcodes
+l = build("let a = -5\nlet b = not true\necho(a)\necho(b)")[0]
+f = l["module"]["functions"][0]
+let ops = []
+bi = 0
+while bi < len(f["blocks"]) {
+    let ii = 0
+    while ii < len(f["blocks"][bi]["instructions"]) {
+        push(ops, f["blocks"][bi]["instructions"][ii]["op"])
+        ii = ii + 1
+    }
+    bi = bi + 1
+}
+# exact sequence: const 5, neg, let-copy, const true, not, let-copy,
+# print(a), const 0, print(b), const 0, implicit-return const 0
+assert_eq(eq_arr(ops, ["const", "neg", "copy", "const", "not", "copy", "print", "const", "print", "const", "const"]), true, "types: exact opcode sequence for -/not/echo")
+assert_eq(ops[1], "neg", "types: neg opcode")
+assert_eq(ops[4], "not", "types: not opcode")
+
+# string constants intern into the strings table
+l = build("let s = \"ab\"\nlet t = \"ab\"\nlet u = \"xy\"\necho(s)\necho(t)\necho(u)")[0]
+assert_eq(len(l["module"]["strings"]), 2, "types: strings deduplicated")
+
+# int constants within f64-exact range travel as {"int":v}; beyond as int_str
+l = build("let a = 42\nlet b = 9007199254740993\necho(a)\necho(b)")[0]
+f = l["module"]["functions"][0]
+insts = f["blocks"][0]["instructions"]
+assert_eq(insts[0]["value"]["int"], 42, "types: small int as int")
+assert_eq(insts[2]["value"]["int_str"], "9007199254740993", "types: big int as int_str")
+
+# --- 4. call lowering ------------------------------------------------------------------
+
+l = build("fn add(a, b) { return a + b }\nfn twice(x) { return add(x, x) }\necho(twice(21))")[0]
+f = l["module"]["functions"][2]
+insts = f["blocks"][0]["instructions"]
+assert_eq(insts[2]["op"], "call", "call: user call opcode")
+assert_eq(insts[2]["function"], 1, "call: callee id is the module index of add")
+assert_eq(len(insts[2]["args"]), 2, "call: argument count")
+
+# echo/print -> print + const 0
+l = build("echo(7)")[0]
+f = l["module"]["functions"][0]
+insts = f["blocks"][0]["instructions"]
+assert_eq(insts[1]["op"], "print", "call: echo lowers to print")
+assert_eq(insts[1]["src"], 0, "call: print reads the argument slot")
+assert_eq(insts[2]["op"], "const", "call: echo yields const 0")
+assert_eq(insts[2]["value"]["int"], 0, "call: const 0 value")
+
+# module shape: entry at index 0, entry takes no params, functions in order
+l = build("fn a() { return 1 }\nfn b() { return 2 }\necho(a() + b())")[0]
+assert_eq(l["module"]["entry"], 0, "call: entry index 0")
+assert_eq(l["module"]["functions"][0]["name"], "__entry", "call: entry name")
+assert_eq(l["module"]["functions"][0]["params"], 0, "call: entry takes no params")
+assert_eq(l["module"]["functions"][1]["name"], "a", "call: program order 1")
+assert_eq(l["module"]["functions"][2]["name"], "b", "call: program order 2")
+let einsts = l["module"]["functions"][0]["blocks"][0]["instructions"]
+let found_call_id = -1
+let ei = 0
+while ei < len(einsts) {
+    if einsts[ei]["op"] == "call" {
+        found_call_id = einsts[ei]["function"]
+    }
+    ei = ei + 1
+}
+assert_eq(found_call_id, 2, "call: entry call targets module index 2 (b)")
+
+# --- 5. interchange v1 writer ------------------------------------------------------------
+
+l = build("echo(1)")[0]
+let j = ml_to_interchange(l["module"])
+assert_eq(slice(j, 0, 46), "{\"format\":\"mozhi-mir-interchange\",\"version\":1,", "json: header")
+assert_eq(slice(j, len(j) - 2, len(j)), "]}", "json: trailer")
+
+# float bits in interchange
+l = build("echo(2.5)")[0]
+j = ml_to_interchange(l["module"])
+assert_eq(index(j, "4004000000000000") >= 0, true, "json: float bits written")
+
+# string escaping: quotes, backslash, newline, tab, control char, UTF-8 passthrough
+l = build("echo(\"a\\\"b\\\\c\")\nlet s = \"x\\ny\\tz\"")[0]
+j = ml_to_interchange(l["module"])
+assert_eq(index(j, "\"a\\\"b\\\\c\"") >= 0, true, "json: quote and backslash escaped")
+assert_eq(index(j, "x\\ny\\tz") >= 0, true, "json: newline and tab escaped")
+
+l = build("echo(\"ok\")\nlet s = \"日本語\"")[0]
+j = ml_to_interchange(l["module"])
+assert_eq(index(j, "日本語") >= 0, true, "json: UTF-8 passes through verbatim")
+
+# a control character (ESC, byte 27) becomes \u001b (unit-tested directly:
+# the Mozhi lexer keeps unknown escapes verbatim instead of producing the
+# control byte, so the writer is exercised with char(27))
+assert_eq(ml_escape_json("a" + char(27) + "b"), "a\\u001bb", "json: control char escaped as \\u001b")
+assert_eq(ml_escape_json("a" + char(1) + "b"), "a\\u0001b", "json: low control char escaped")
+
+# --- 6. ml_f64_bits (IEEE-754 bit patterns) -------------------------------------------
+
+assert_eq(ml_f64_bits(0.0), "0000000000000000", "bits: +0.0")
+assert_eq(ml_f64_bits(1.0), "3ff0000000000000", "bits: 1.0")
+assert_eq(ml_f64_bits(2.5), "4004000000000000", "bits: 2.5")
+assert_eq(ml_f64_bits(-2.5), "c004000000000000", "bits: -2.5")
+assert_eq(ml_f64_bits(1.5), "3ff8000000000000", "bits: 1.5")
+assert_eq(ml_f64_bits(0.1), "3fb999999999999a", "bits: 0.1")
+assert_eq(ml_f64_bits(3.14159), "400921f9f01b866e", "bits: 3.14159")
+assert_eq(ml_f64_bits(float("1e10")), "4202a05f20000000", "bits: 1e10")
+assert_eq(ml_f64_bits(1234.5678), "40934a456d5cfaad", "bits: 1234.5678")
+assert_eq(ml_f64_bits(float("1e100")), "54b249ad2594c37d", "bits: 1e100")
+assert_eq(ml_f64_bits(float("5e-324")), "0000000000000001", "bits: smallest subnormal")
+assert_eq(ml_f64_bits(float("2.2250738585072014e-308")), "0010000000000000", "bits: smallest normal")
+assert_eq(ml_f64_bits(float("1.7976931348623157e308")), "7fefffffffffffff", "bits: largest finite")
+assert_eq(ml_f64_bits(9007199254740992.0), "4340000000000000", "bits: 2^53")
+
+# --- 7. negative lowering ---------------------------------------------------------------
+
+# unsupported constructs (SHM001)
+l = build("let a = [1, 2]")[0]
+assert_eq(l["ok"], false, "neg: array literal rejected")
+assert_eq(eq_arr(errcodes(l), ["SHM001"]), true, "neg: array SHM001")
+
+l = build("let m = {\"k\": 1}")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM001"]), true, "neg: map literal SHM001")
+
+l = build("let a = [1]\necho(a[0])")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: index SHM001")
+
+l = build("let s = \"a\"\necho(s.len())")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: method call SHM001")
+
+l = build("for x in [1, 2] {\n  echo(x)\n}")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: for-in SHM001")
+
+l = build("let c = 1\nmatch c {\n  1 => \"one\"\n  _ => \"other\"\n}")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: match SHM001")
+
+l = build("let f = fn(x) {\n  return x\n}\necho(f(1))")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: fn literal SHM001")
+
+l = build("let n = null")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: null SHM001")
+
+l = build("fn f(x = 1) {\n  return x\n}\necho(f())")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: parameter default SHM001")
+
+l = build("fn f(a, ...rest) {\n  return a\n}\necho(f(1, 2))")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: rest parameter SHM001")
+
+l = build("import math\necho(1)")[0]
+# stage 7: import statements carry no MIR — file-resolvable imports are
+# whole-program-merged by modload.mz (drv_compile_file) and the statements
+# that survive the merge are external bindings; a lone import lowers to an
+# empty entry function (see docs/SHF_STAGE7_AUDIT.md §3.4)
+assert_eq(l.ok, true, "neg: import statement is a lowering no-op (stage 7)")
+
+l = build("fn outer() {\n  fn inner() {\n    return 1\n  }\n  return 2\n}\necho(outer())")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: nested fn SHM001")
+
+l = build("echo(1 ** 2)")[0]
+assert_eq(errcodes(l)[0], "SHM001", "neg: power SHM001")
+
+# functions must return on every path (SHM002)
+l = build("fn f() {\n  let x = 1\n}")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM002"]), true, "neg: missing return SHM002")
+
+# entry gets the implicit return, so a top-level-only program is fine
+l = build("let x = 1")[0]
+assert_eq(l["ok"], true, "neg: entry implicit return is fine")
+
+# type change (SHM003)
+l = build("let x = 1\nx = \"s\"")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM003"]), true, "neg: type change SHM003")
+
+# const assignment (SHM005)
+l = build("const k = 1\nk = 2")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM005"]), true, "neg: const assign SHM005")
+
+l = build("const k = 1\nk += 1")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM005"]), true, "neg: const compound assign SHM005")
+
+# duplicate / reserved functions (SHM006)
+l = build("fn f() { return 1 }\nfn f() { return 2 }\necho(f())")[0]
+assert_eq(errcodes(l)[0], "SHM006", "neg: duplicate fn SHM006")
+
+l = build("fn echo(x) {\n  return x\n}\necho(1)")[0]
+assert_eq(errcodes(l)[0], "SHM006", "neg: reserved name SHM006")
+
+l = build("fn __entry() { return 1 }\necho(1)")[0]
+assert_eq(errcodes(l)[0], "SHM006", "neg: reserved entry SHM006")
+
+# duplicate variables in the same scope (SHM006, production "duplicate variable")
+l = build("let x = 1\nlet x = 2")[0]
+assert_eq(errcodes(l)[0], "SHM006", "neg: duplicate let SHM006")
+
+# undefined variable at lowering (globals/closures not supported, SHM007)
+l = build("fn f() {\n  return g\n}\nlet g = 5\necho(f())")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM007"]), true, "neg: globals not visible SHM007")
+
+# '! requires Bool' (SHM008)
+l = build("!1")[0]
+assert_eq(eq_arr(errcodes(l), ["SHM008"]), true, "neg: bang on number SHM008")
+
+# for-condition must be Bool (SHM008)
+l = build("for i = 0; 1; i += 1 {\n  echo(i)\n}")[0]
+assert_eq(errcodes(l)[0], "SHM008", "neg: non-Bool for condition SHM008")
+
+# bare return (SHM008)
+l = build("fn f() {\n  return\n}\necho(f())")[0]
+assert_eq(errcodes(l)[0], "SHM008", "neg: bare return SHM008")
+
+# nonfinite literal (SHM008)
+l = build("let x = 1e400")[0]
+assert_eq(errcodes(l)[0], "SHM008", "neg: nonfinite literal SHM008")
+
+# unknown function / arity at lowering (SHM008, defensive re-check)
+l = build("echo(1, 2)")[0]
+assert_eq(errcodes(l)[0], "SHM008", "neg: echo arity SHM008")
+
+# break outside loop: the SEMANTIC layer rejects it (SHS009) before lowering
+let rr = lx_lex("if 1 < 2 {\n  break\n}")
+let prr2 = pa_parse(rr[0])
+let semr2 = se_check(prr2[0])
+assert_eq(semr2["ok"], false, "neg: break outside loop caught semantically")
+assert_eq(semr2["errors"][0][0], "SHS009", "neg: break outside loop SHS009")
+
+# --- 8. negative mir_check (hand-broken modules) -------------------------------------------
+
+# helper: a minimal valid module
+fn good_module() {
+    return {"entry": 0, "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": ["Number"], "blocks": [
+            {"instructions": [{"op": "const", "dst": 0, "value": {"int": 7}}], "term": {"op": "return", "slot": 0}}
+        ]}
+    ]}
+}
+
+let v = mc_module(good_module())
+assert_eq(v["ok"], true, "mc: minimal module verifies")
+
+# empty function list
+let m = good_module()
+m["functions"] = []
+v = mc_module(m)
+assert_eq(v["ok"], false, "mc: no functions rejected")
+assert_eq(v["errors"][0], "invalid function count/entry", "mc: entry message")
+
+# entry with parameters
+m = good_module()
+m["functions"][0]["params"] = 2
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "entry must take no parameters"), true, "mc: entry params rejected")
+
+# duplicate function names
+m = good_module()
+push(m["functions"], m["functions"][0])
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "empty, duplicate or oversized function name"), true, "mc: duplicate names rejected")
+
+# params must be Number
+m = good_module()
+push(m["functions"], {"name": "g", "params": 1, "slots": ["Bool", "Number"], "blocks": [
+    {"instructions": [], "term": {"op": "return", "slot": 1}}
+]})
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "parameters must be Number (g)"), true, "mc: non-Number param rejected")
+
+# copy type mismatch
+m = good_module()
+m["functions"][0]["slots"] = ["Number", "Bool"]
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "copy", "dst": 1, "src": 0}]
+m["functions"][0]["blocks"][0]["term"] = {"op": "return", "slot": 0}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "instruction type/signature mismatch"), true, "mc: copy type mismatch rejected")
+
+# binary on non-Number operands
+m = good_module()
+m["functions"][0]["slots"] = ["Bool", "Number", "Number", "Bool"]
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "add", "dst": 3, "lhs": 0, "rhs": 1}]
+m["functions"][0]["blocks"][0]["term"] = {"op": "return", "slot": 0}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "instruction type/signature mismatch"), true, "mc: add on Bool rejected")
+
+# branch on non-Bool condition
+m = good_module()
+m["functions"][0]["slots"] = ["Number", "Number", "Bool"]
+m["functions"][0]["blocks"] = [
+    {"instructions": [{"op": "const", "dst": 0, "value": {"int": 1}}, {"op": "copy", "dst": 1, "src": 0}], "term": {"op": "branch", "cond": 1, "yes": 1, "no": 2}},
+    {"instructions": [], "term": {"op": "return", "slot": 0}},
+    {"instructions": [], "term": {"op": "return", "slot": 0}}
+]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "branch must be Bool (__entry)"), true, "mc: non-Bool branch rejected")
+
+# branch outside function
+m = good_module()
+m["functions"][0]["blocks"][0]["term"] = {"op": "jump", "block": 5}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "branch outside function (__entry)"), true, "mc: edge out of bounds rejected")
+
+# bad string index
+m = good_module()
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "const", "dst": 0, "value": {"string": 9}}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "bad string index"), true, "mc: bad string index rejected")
+
+# bad constant tag
+m = good_module()
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "const", "dst": 0, "value": {"weird": 1}}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "bad constant tag"), true, "mc: bad const tag rejected")
+
+# unknown opcode
+m = good_module()
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "frobnicate", "dst": 0}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "unknown instruction op 'frobnicate'"), true, "mc: unknown opcode rejected")
+
+# call arity mismatch against callee params
+m = good_module()
+push(m["functions"], {"name": "g", "params": 2, "slots": ["Number", "Number", "Number"], "blocks": [
+    {"instructions": [{"op": "const", "dst": 2, "value": {"int": 0}}], "term": {"op": "return", "slot": 2}}
+]})
+m["functions"][0]["slots"] = ["Number", "Number", "Number"]
+m["functions"][0]["blocks"][0]["instructions"] = [
+    {"op": "const", "dst": 0, "value": {"int": 1}},
+    {"op": "copy", "dst": 1, "src": 0},
+    {"op": "call", "dst": 2, "function": 1, "args": [1]}
+]
+m["functions"][0]["blocks"][0]["term"] = {"op": "return", "slot": 2}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "instruction type/signature mismatch"), true, "mc: call arity mismatch rejected")
+
+# bad function id
+m = good_module()
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "call", "dst": 0, "function": 9, "args": []}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "bad function ID"), true, "mc: bad function id rejected")
+
+# unreachable block
+m = good_module()
+m["functions"][0]["slots"] = ["Number", "Number"]
+m["functions"][0]["blocks"] = [
+    {"instructions": [{"op": "const", "dst": 0, "value": {"int": 1}}], "term": {"op": "return", "slot": 0}},
+    {"instructions": [{"op": "const", "dst": 1, "value": {"int": 2}}], "term": {"op": "return", "slot": 1}}
+]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "unreachable block (__entry)"), true, "mc: unreachable block rejected")
+
+# read before initialization
+m = good_module()
+m["functions"][0]["slots"] = ["Number", "Number"]
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "copy", "dst": 0, "src": 1}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "read before initialization (__entry)"), true, "mc: read before init rejected")
+
+# uninitialized terminator
+m = good_module()
+m["functions"][0]["slots"] = ["Number", "Number"]
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "const", "dst": 0, "value": {"int": 1}}]
+m["functions"][0]["blocks"][0]["term"] = {"op": "return", "slot": 1}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "uninitialized terminator value (__entry)"), true, "mc: uninitialized terminator rejected")
+
+# return must be Number
+m = good_module()
+m["functions"][0]["slots"] = ["Bool"]
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "const", "dst": 0, "value": {"bool": true}}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "return must be Number (__entry)"), true, "mc: non-Number return rejected")
+
+# slot out of bounds
+m = good_module()
+m["functions"][0]["blocks"][0]["instructions"] = [{"op": "const", "dst": 5, "value": {"int": 1}}]
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "slot out of bounds"), true, "mc: slot OOB rejected")
+
+# string budget
+m = good_module()
+m["strings"] = []
+let si = 0
+while si < mc_max_strings() + 1 {
+    push(m["strings"], "s" + string(si))
+    si = si + 1
+}
+v = mc_module(m)
+assert_eq(mc_has(v["errors"], "too many strings"), true, "mc: string budget rejected")
+
+echo("mir_test: all assertions passed")

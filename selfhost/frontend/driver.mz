@@ -1,0 +1,280 @@
+# SHF stage 5 — compiler driver (mission Phase A).
+#
+# One entry point that connects the whole Mozhi-implemented pipeline:
+#
+#   lexer.mz -> parser.mz -> semantic.mz -> mir.mz -> mir_check.mz
+#                                                          |
+#                                              opt.mz (O0-O3, optional)
+#                                                          |
+#                                        ml_to_interchange -> artifact file
+#
+# Public API:
+#   drv_compile_source(src, name)
+#       -> {"ok", "stage", "errors", "warnings", "module", "stats"}
+#       stage is "lex" | "parse" | "semantic" | "lower" | "done"; the first
+#       failing stage stops the pipeline. Every diagnostic is a
+#       [code, message, line, col] record; the lexing, parsing and semantic
+#       stages carry real source coordinates, the lowering stage reports
+#       [code, message] only (documented frontend gap, see the stage 5
+#       report) which the driver normalizes to line 0, col 0.
+#   drv_build_file(path, opts)
+#       -> compiles a file, optionally optimizes (opts.level "O0".."O3"),
+#       writes the interchange v1 document (opts.out or <path>.mir.json)
+#       and returns {"ok", "stage", "errors", "warnings", "stats",
+#       "artifact", "bytes"}.
+#   drv_verify_text(text)
+#       -> parses an interchange document and structurally verifies it
+#       (mir_check.mc_module). Returns {"ok", "errors", "stats"}.
+#   drv_format_diag(sev, rec, name)
+#       -> deterministic single-line rendering "sev[CODE] name:l:c: message".
+#
+# Driver diagnostics: DRV001 (interchange text is not valid JSON), DRV002
+# (unsupported interchange version), DRV003 (not an interchange document).
+# Pipeline diagnostics keep their stage codes (SHX/SHP/SHS/SHM).
+#
+# Prefix: `drv_`.
+
+import json
+import json_native from "mozhi-json"
+import lexer
+import parser
+import semantic
+import mir
+import mir_check
+import opt
+import mir_safety
+import modload
+
+# --- stats --------------------------------------------------------------------
+
+fn drv_count_lines(src) {
+    let n = 1
+    let i = 0
+    while i < src.len() {
+        if ord(src, i) == 10 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn drv_module_stats(module, lines, tokens) {
+    let fns = module["functions"]
+    let blocks = 0
+    let insts = 0
+    let slots = 0
+    let fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        slots = slots + f["slots"].len()
+        let bi = 0
+        while bi < f["blocks"].len() {
+            blocks = blocks + 1
+            insts = insts + f["blocks"][bi]["instructions"].len()
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return {"lines": lines, "tokens": tokens, "functions": fns.len(),
+            "blocks": blocks, "instructions": insts, "strings": module["strings"].len(),
+            "slots": slots}
+}
+
+# Records from the lowering stage are [code, message]; normalize to the
+# four-field diagnostic shape with an explicit unknown position.
+fn drv_normalize(rec) {
+    if rec.len() >= 4 {
+        return rec
+    }
+    return [rec[0], rec[1], 0, 0]
+}
+
+# --- the pipeline -------------------------------------------------------------
+
+fn drv_compile_source(src, name) {
+    let lines = drv_count_lines(src)
+    let r1 = lx_lex(src)
+    if r1[1].len() > 0 {
+        return {"ok": false, "stage": "lex", "errors": r1[1], "warnings": [],
+                "module": null, "stats": {"lines": lines, "tokens": r1[0].len()}}
+    }
+    let tokens = r1[0].len()
+    let r2 = pa_parse(r1[0])
+    if r2[1].len() > 0 {
+        return {"ok": false, "stage": "parse", "errors": r2[1], "warnings": [],
+                "module": null, "stats": {"lines": lines, "tokens": tokens}}
+    }
+    let sem = se_check(r2[0])
+    if !sem.ok {
+        return {"ok": false, "stage": "semantic", "errors": sem.errors, "warnings": sem.warnings,
+                "module": null, "stats": {"lines": lines, "tokens": tokens}}
+    }
+    let low = ml_lower(r2[0], sem)
+    if !low.ok {
+        let norm = []
+        let i = 0
+        while i < low.errors.len() {
+            push(norm, drv_normalize(low.errors[i]))
+            i = i + 1
+        }
+        return {"ok": false, "stage": "lower", "errors": norm, "warnings": sem.warnings,
+                "module": null, "stats": {"lines": lines, "tokens": tokens}}
+    }
+    return {"ok": true, "stage": "done", "errors": [], "warnings": sem.warnings,
+            "module": low.module, "stats": drv_module_stats(low.module, lines, tokens)}
+}
+
+# --- build (compile + optional optimize + emit interchange) --------------------
+
+# Whole-program compile: merges the import closure (modload.mz) and runs
+# the full pipeline over the merged AST. Diagnostics carry the merged
+# program's coordinates; stats name the merged module count.
+fn drv_compile_file(path) {
+    let mg = mo_merge_program(path)
+    if !mg.ok {
+        return {"ok": false, "stage": "merge", "errors": [["DRV004", mg.errors[0], 0, 0]],
+                "warnings": [], "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    let prog = mg.program
+    let sem = se_check(prog)
+    if !sem.ok {
+        return {"ok": false, "stage": "semantic", "errors": sem.errors, "warnings": sem.warnings,
+                "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    let low = ml_lower(prog, sem)
+    if !low.ok {
+        let norm = []
+        let i = 0
+        while i < low.errors.len() {
+            push(norm, drv_normalize(low.errors[i]))
+            i = i + 1
+        }
+        return {"ok": false, "stage": "lower", "errors": norm, "warnings": sem.warnings,
+                "module": null, "stats": {"modules": mg.nmerged}}
+    }
+    return {"ok": true, "stage": "done", "errors": [], "warnings": sem.warnings,
+            "module": low.module, "stats": drv_module_stats(low.module, 0, 0),
+            "modules": mg.nmerged}
+}
+
+fn drv_build_file(path, opts) {
+    if !file_exists(path) {
+        return {"ok": false, "stage": "io", "errors": [["CLI001", "cannot read '" + path + "': no such file", 0, 0]],
+                "warnings": [], "module": null, "stats": {}, "artifact": null, "bytes": 0}
+    }
+    let r = drv_compile_file(path)
+    if !r.ok {
+        return {"ok": false, "stage": r.stage, "errors": r.errors, "warnings": r.warnings,
+                "module": null, "stats": r.stats, "artifact": null, "bytes": 0}
+    }
+    let module = r.module
+    let level = "O0"
+    if opts.has("level") { level = opts.level }
+    if level != "O0" {
+        let rep = oft_run(module, level, {})
+        if !rep.ok {
+            let norm = []
+            let i = 0
+            while i < rep.errors.len() {
+                push(norm, ["SHM010", "optimizer refused: " + rep.errors[i], 0, 0])
+                i = i + 1
+            }
+            return {"ok": false, "stage": "optimize", "errors": norm, "warnings": r.warnings,
+                    "module": null, "stats": r.stats, "artifact": null, "bytes": 0}
+        }
+        module = rep.prog
+    }
+    let text = ml_to_interchange(module)
+    if text == "" {
+        # the writer refuses unknown opcodes explicitly (no silent omission)
+        return {"ok": false, "stage": "emit", "errors": [["SHM010", "interchange writer refused an unsupported instruction", 0, 0]],
+                "warnings": r.warnings, "module": null, "stats": r.stats, "artifact": null, "bytes": 0}
+    }
+    let artifact = path + ".mir.json"
+    if opts.has("out") { artifact = opts.out }
+    write_file(artifact, text)
+    return {"ok": true, "stage": "done", "errors": [], "warnings": r.warnings,
+            "module": module, "stats": r.stats, "artifact": artifact, "bytes": text.len()}
+}
+
+# --- verify an interchange document --------------------------------------------
+
+fn drv_verify_text(text) {
+    # the native json parser THROWS on malformed input and the language has
+    # no try/catch, so well-formedness is checked first through the reused
+    # native validator (std/json's own dependency)
+    let chk = json_native.validate(text)
+    if !chk.valid {
+        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON: " + chk.error, 0, 0]], "warnings": [], "stats": {}}
+    }
+    let doc = json.parse(text)
+    if typeof(doc) != "map" {
+        return {"ok": false, "errors": [["DRV001", "interchange text is not valid JSON", 0, 0]], "warnings": [], "stats": {}}
+    }
+    if !doc.has("format") or doc["format"] != "mozhi-mir-interchange" {
+        return {"ok": false, "errors": [["DRV003", "not a mozhi-mir-interchange document", 0, 0]], "warnings": [], "stats": {}}
+    }
+    let version = doc["version"]
+    if version != 1 and version != 2 {
+        return {"ok": false, "errors": [["DRV002", "unsupported interchange version " + string(version) + " (this verifier speaks 1 and 2)", 0, 0]], "warnings": [], "stats": {}}
+    }
+    let stats = {"interchange_version": version}
+    let shape = drv_module_stats(doc, 0, 0)
+    let si = shape.keys()
+    let ki = 0
+    while ki < len(si) {
+        stats[si[ki]] = shape[si[ki]]
+        ki = ki + 1
+    }
+    let v = mc_module(doc)
+    let errors = []
+    let i = 0
+    while i < v.errors.len() {
+        push(errors, ["SHM010", v.errors[i], 0, 0])
+        i = i + 1
+    }
+    if version == 2 {
+        # memory-bearing documents additionally run the full MZ-Safe
+        # verifier (Phase 1 ownership + Phase 2 loans); the first safety
+        # error is reported as its own MZS-code record
+        let s = msf_verify(doc)
+        if !s.ok {
+            let code = "MZS"
+            let msg = s.error
+            let ci = 0
+            while ci < s.error.len() {
+                if slice(s.error, ci, ci + 1) == ":" {
+                    code = slice(s.error, 0, ci)
+                    msg = slice(s.error, ci + 2, s.error.len())
+                    ci = s.error.len()
+                }
+                ci = ci + 1
+            }
+            push(errors, [code, msg, 0, 0])
+        }
+    }
+    return {"ok": len(errors) == 0, "errors": errors, "warnings": [], "stats": stats}
+}
+
+# --- diagnostic rendering ------------------------------------------------------
+
+fn drv_format_diag(sev, rec, name) {
+    return sev + "[" + rec[0] + "] " + name + ":" + string(rec[2]) + ":" + string(rec[3]) + ": " + rec[1]
+}
+
+# Emit every diagnostic of a driver result as rendered lines.
+fn drv_render(result, name) {
+    let out = []
+    let i = 0
+    while i < result.errors.len() {
+        push(out, drv_format_diag("error", result.errors[i], name))
+        i = i + 1
+    }
+    i = 0
+    while i < result.warnings.len() {
+        push(out, drv_format_diag("warning", result.warnings[i], name))
+        i = i + 1
+    }
+    return out
+}

@@ -1,0 +1,1513 @@
+# SHF — Self-Hosting Frontend, stage 3: the parser and AST, written in Mozhi.
+#
+# Second Mozhi-core compiler component per docs/SELFHOST_POLICY.md (Mozhi-only
+# core rule): the parser must never be reimplemented in Rust/C/C++. It runs on
+# the production interpreter today; once the driver bootstraps, it compiles
+# under Mozhi itself.
+#
+# Scope (SHF stage 3):
+#   - full statement set: let/const, fn declarations, if/else (incl. else-if),
+#     while, for (C-style) and for-in, return/break/continue, import (module,
+#     dotted, alias, `alias from "pkg"`, language imports), from-import,
+#     pub/public/private modifiers, and the reserved-inert declarations
+#     (struct enum trait impl try defer)
+#   - full expression set (Pratt, production precedence ladder): literals,
+#     identifiers, prefix -/!/not, grouped, arrays, map literals, fn literals,
+#     calls, indexes, method calls, safe navigation ?., coalescing ??,
+#     arithmetic/comparison/logical/assignment operators, ** power
+#   - match: `match` is a statement-position construct returning a value,
+#     exactly like production; arms are `pattern => body` with `_ =>` default;
+#     bodies are blocks or single expressions
+#   - rest parameters: `...name` in fn declarations and fn literals (same
+#     grammar as production, including optional `: type` annotations and
+#     `= default` values)
+#
+# AST: every node is a map {"type": ..., "line": ..., "col": ..., ...fields}.
+# Node type names mirror the production interpreter's NODE_* enum (see
+# interpreter/src/ast.cpp ast_node_type_name): program, identifier, integer,
+# float, string, boolean, null, prefix, infix, power, assign, compound_assign,
+# block, if, while, for, for_in, function, func, call, array, index, return,
+# break, continue, const, expression, match, case, import, map, struct, enum,
+# trait, impl, try, defer, method_call. Field names mirror the production
+# structs (param_names -> params, rest_param_name -> rest, default_case ->
+# default, ...). Lists are Mozhi arrays.
+#
+# Stage 4 additive fields (documented divergence, production drops the same
+# information; consumption/diagnostics are unchanged):
+#   integer nodes carry "raw" (the exact lexeme; int() saturates above 2^63).
+#   const nodes carry "type_ann" (dotted `: type` annotation or null).
+#   func/function nodes carry "param_types" (per-parameter annotation array,
+#   null entries when unannotated) and "ret_ann" (dotted `-> type` or null).
+#
+# Token convention (mirrors production parser.cpp): every construct ends with
+# the parser positioned ON its final token; statement loops advance once past
+# it. The SHF lexer emits significant "newline" tokens (the production lexer
+# does not), so this parser additionally skips newline/";" runs where
+# production is newline-blind, and closes constructs by seeking the next
+# significant token. Every program production parses cleanly parses here too.
+#
+# Deliberate divergence (documented in docs/SELFHOST_STAGE3.md): production's
+# match-arm loop cannot distinguish an arm block's closing brace from the
+# match's own brace (verified against the production parser: any match with a
+# block-bodied arm followed by anything else misparses). The SHF parser is
+# newline-aware and parses block-bodied arms correctly; every match that
+# production parses cleanly parses identically here.
+#
+# Diagnostics (SHP namespace, owned by this module):
+#   SHP001 unexpected token (expected X, found Y)
+#   SHP002 unbalanced delimiter (names the opening delimiter position)
+#   SHP003 invalid expression start
+#   SHP004 unexpected end of input
+#   SHP005 rest parameter must be the last parameter
+#   SHP006 only one rest parameter is allowed
+#   SHP007 required parameter cannot follow a parameter with a default value
+#   SHP008 missing '=>' in match arm
+#   SHP009 integer literal out of the 64-bit signed range (stage 4; mirrors
+#          the production strtoll/ERANGE message)
+#
+# Public API:
+#   pa_parse(toks) -> [program_node, errors]
+# errors are [code, message, line, col] records, like the lexer's.
+
+# --- precedence ladder (mirrors interpreter/include/parser.h) -----------------
+
+fn pa_p_lowest() { return 1 }
+fn pa_p_assign() { return 2 }
+fn pa_p_or() { return 3 }
+fn pa_p_and() { return 4 }
+fn pa_p_equality() { return 5 }
+fn pa_p_comparison() { return 6 }
+fn pa_p_sum() { return 7 }
+fn pa_p_product() { return 8 }
+fn pa_p_power() { return 9 }
+fn pa_p_prefix() { return 10 }
+fn pa_p_call() { return 11 }
+fn pa_p_index() { return 12 }
+
+# --- token helpers (lexer records are [type, value, line, col]) ---------------
+
+fn pa_tt(t) { return t[0] }
+fn pa_tv(t) { return t[1] }
+fn pa_tl(t) { return t[2] }
+fn pa_tc(t) { return t[3] }
+
+fn pa_is_kw(t, v) {
+    return t[0] == "keyword" and t[1] == v
+}
+
+fn pa_is_op(t, v) {
+    return t[0] == "op" and t[1] == v
+}
+
+fn pa_is_sep(t) {
+    return t[0] == "newline" or pa_is_op(t, ";")
+}
+
+# --- parser state: a map {"toks", "pos", "errs", "opens"} -----------------
+#
+# NOTE (Mozhi value semantics): array index reads yield COPIES, so mutable
+# state must live in a map (map values are references). push(p["errs"], ...)
+# therefore works where push on an array element would silently mutate a
+# temporary. Token records themselves are read-only here.
+
+fn pa_new(toks) {
+    return {"toks": toks, "pos": 0, "errs": [], "opens": []}
+}
+
+fn pa_cur(p) {
+    return p["toks"][p["pos"]]
+}
+
+fn pa_peek(p) {
+    let n = len(p["toks"])
+    if p["pos"] + 1 < n {
+        return p["toks"][p["pos"] + 1]
+    }
+    return p["toks"][n - 1]
+}
+
+fn pa_advance_pos(p) {
+    let n = len(p["toks"])
+    if p["pos"] < n - 1 {
+        p["pos"] = p["pos"] + 1
+    }
+    pa_track_delims(p, pa_cur(p))
+}
+
+fn pa_advance_steps(p, k) {
+    while k > 0 {
+        pa_advance_pos(p)
+        k = k - 1
+    }
+}
+
+# skip a run of newlines/semicolons starting at cur
+fn pa_skip_seps(p) {
+    while pa_is_sep(pa_cur(p)) {
+        pa_advance_pos(p)
+    }
+}
+
+# move past cur, then skip separators (lands on the next significant token)
+fn pa_skip_seps_after(p) {
+    pa_advance_pos(p)
+    pa_skip_seps(p)
+}
+
+# --- significant-token lookahead ------------------------------------------------
+#
+# pa_next_sig(p) -> [token, steps]: the next significant token after cur,
+# crossing NEWLINES only (semicolons stay significant: the C-style for loop
+# and the production grammar treat them as tokens), and how many
+# pa_advance_pos calls reach it. eof-clamped.
+
+fn pa_next_sig(p) {
+    let n = len(p["toks"])
+    let k = p["pos"] + 1
+    while k < n and pa_tt(p["toks"][k]) == "newline" {
+        k = k + 1
+    }
+    if k >= n {
+        k = n - 1
+    }
+    return [p["toks"][k], k - p["pos"]]
+}
+
+# move cur forward (crossing separators only) until it sits on the op `val`.
+# The closer is always sought AFTER cur — mirroring production's
+# expect_peek(PEEK) semantics: an inner construct's own closer must never
+# satisfy the outer construct's closer check. Returns false when a different
+# significant token blocks the way.
+fn pa_seek_op(p, val) {
+    while true {
+        if pa_tt(pa_cur(p)) == "eof" {
+            return false
+        }
+        let sig = pa_next_sig(p)
+        if pa_is_op(sig[0], val) {
+            pa_advance_steps(p, sig[1])
+            return true
+        }
+        if pa_is_sep(sig[0]) {
+            pa_advance_steps(p, sig[1])
+            continue
+        }
+        return false
+    }
+}
+
+# --- diagnostics ---------------------------------------------------------------
+
+fn pa_error(p, code, msg) {
+    let t = pa_cur(p)
+    push(p["errs"], [code, msg, pa_tl(t), pa_tc(t)])
+}
+
+# human description of a token for "found X" messages (mirrors production
+# parser.cpp token_describe)
+fn pa_describe(t) {
+    let k = pa_tt(t)
+    let v = pa_tv(t)
+    if k == "eof" { return "end of input" }
+    if k == "newline" { return "'<newline>'" }
+    if k == "string" { return "string literal" }
+    if k == "int" or k == "float" { return "number '" + v + "'" }
+    if k == "ident" { return "identifier '" + v + "'" }
+    if v != "" { return "'" + v + "'" }
+    return k
+}
+
+# expected-X-found-Y diagnostic (production PARSE001; at end of input
+# production uses PARSE005, mirrored here as SHP004)
+fn pa_expected(p, want) {
+    let t = pa_cur(p)
+    if pa_tt(t) == "eof" {
+        pa_error(p, "SHP004", "Expected " + want + " before end of input")
+    } else {
+        pa_error(p, "SHP001", "Expected " + want + "; found " + pa_describe(t))
+    }
+}
+
+# unbalanced delimiter diagnostic naming the opener (production PARSE002)
+fn pa_expected_closer(p, closer) {
+    let msg = "Expected '" + closer + "'"
+    let opens = p["opens"]
+    if len(opens) > 0 {
+        let od = opens[len(opens) - 1]
+        msg = "Expected '" + closer + "' to match '" + od[0] + "' opened at line " + string(od[1]) + ", column " + string(od[2])
+    }
+    pa_error(p, "SHP002", msg)
+}
+
+# maintain the open-delimiter stack while advancing (mirrors production
+# parser_track_delims: tolerant pop of the innermost matching opener)
+fn pa_track_delims(p, tok) {
+    let opens = p["opens"]
+    if pa_is_op(tok, "(") {
+        push(opens, ["(", pa_tl(tok), pa_tc(tok)])
+        return
+    }
+    if pa_is_op(tok, "{") {
+        push(opens, ["{", pa_tl(tok), pa_tc(tok)])
+        return
+    }
+    if pa_is_op(tok, "[") {
+        push(opens, ["[", pa_tl(tok), pa_tc(tok)])
+        return
+    }
+    let close = ""
+    if pa_is_op(tok, ")") { close = "(" }
+    if pa_is_op(tok, "}") { close = "{" }
+    if pa_is_op(tok, "]") { close = "[" }
+    if close != "" {
+        let i = len(opens) - 1
+        while i >= 0 {
+            if opens[i][0] == close {
+                let kept = []
+                let j = 0
+                while j < i {
+                    push(kept, opens[j])
+                    j = j + 1
+                }
+                p["opens"] = kept
+                return
+            }
+            i = i - 1
+        }
+    }
+}
+
+# --- node constructors ----------------------------------------------------------
+
+fn pa_node(p, kind) {
+    let t = pa_cur(p)
+    return {"type": kind, "line": pa_tl(t), "col": pa_tc(t)}
+}
+
+# --- infix precedence (mirrors production parser_init_rules) --------------------
+
+fn pa_prec_of(tok) {
+    let k = pa_tt(tok)
+    let v = pa_tv(tok)
+    if k == "keyword" {
+        if v == "and" { return pa_p_and() }
+        if v == "or" { return pa_p_or() }
+        return 0
+    }
+    if k != "op" { return 0 }
+    if v == "+" or v == "-" { return pa_p_sum() }
+    if v == "*" or v == "/" or v == "%" { return pa_p_product() }
+    if v == "**" { return pa_p_power() }
+    if v == "<" or v == ">" or v == "<=" or v == ">=" { return pa_p_comparison() }
+    if v == "==" or v == "!=" { return pa_p_equality() }
+    if v == "??" { return pa_p_or() }
+    if v == "=" or v == "+=" or v == "-=" or v == "*=" or v == "/=" or v == "%=" {
+        return pa_p_assign()
+    }
+    if v == "(" { return pa_p_call() }
+    if v == "[" { return pa_p_index() }
+    if v == "." or v == "?." { return pa_p_call() }
+    return 0
+}
+
+# precedence of an already-consumed infix operator value
+fn pa_prec_of_op_value(v) {
+    if v == "+" or v == "-" { return pa_p_sum() }
+    if v == "*" or v == "/" or v == "%" { return pa_p_product() }
+    if v == "<" or v == ">" or v == "<=" or v == ">=" { return pa_p_comparison() }
+    if v == "==" or v == "!=" { return pa_p_equality() }
+    if v == "??" { return pa_p_or() }
+    if v == "and" { return pa_p_and() }
+    if v == "or" { return pa_p_or() }
+    return pa_p_lowest()
+}
+
+# which infix handler applies to an operator token
+fn pa_infix_kind(tok) {
+    let k = pa_tt(tok)
+    let v = pa_tv(tok)
+    if k == "keyword" {
+        if v == "and" or v == "or" { return "infix" }
+        return ""
+    }
+    if k != "op" { return "" }
+    if v == "+" or v == "-" or v == "*" or v == "/" or v == "%" { return "infix" }
+    if v == "**" { return "power" }
+    if v == "<" or v == ">" or v == "<=" or v == ">=" { return "infix" }
+    if v == "==" or v == "!=" or v == "??" { return "infix" }
+    if v == "=" { return "assign" }
+    if v == "+=" or v == "-=" or v == "*=" or v == "/=" or v == "%=" { return "compound" }
+    if v == "(" { return "call" }
+    if v == "[" { return "index" }
+    if v == "." { return "method" }
+    if v == "?." { return "safe_method" }
+    return ""
+}
+
+# --- expressions (Pratt) ---------------------------------------------------------
+
+fn pa_parse_expr(p, prec) {
+    let left = pa_parse_prefix_expr(p)
+    if left == null {
+        return null
+    }
+    while true {
+        let nx = pa_peek(p)
+        let k = pa_tt(nx)
+        let v = pa_tv(nx)
+        # hard stops: separators, block openers, arm arrows, grouping closers
+        if k == "newline" or k == "eof" { break }
+        if k == "op" and (v == ";" or v == "}" or v == "{" or v == "=>" or v == "," or v == ")" or v == "]") { break }
+        if k == "keyword" and v == "else" { break }
+        let pp = pa_prec_of(nx)
+        if pp <= prec { break }
+        let kind = pa_infix_kind(nx)
+        if kind == "" { break }
+        pa_advance_pos(p) # cur = operator
+        if kind == "infix" {
+            left = pa_parse_infix(p, left)
+        } else if kind == "power" {
+            left = pa_parse_power(p, left)
+        } else if kind == "assign" {
+            left = pa_parse_assign(p, left)
+        } else if kind == "compound" {
+            left = pa_parse_compound(p, left)
+        } else if kind == "call" {
+            left = pa_parse_call(p, left)
+        } else if kind == "index" {
+            left = pa_parse_index(p, left)
+        } else if kind == "method" {
+            left = pa_parse_method(p, left, false)
+        } else if kind == "safe_method" {
+            left = pa_parse_method(p, left, true)
+        }
+        if left == null {
+            return null
+        }
+    }
+    return left
+}
+
+fn pa_parse_infix(p, left) {
+    let node = pa_node(p, "infix")
+    node["op"] = pa_tv(pa_cur(p))
+    node["left"] = left
+    pa_advance_pos(p)
+    pa_skip_seps(p) # right operand may start on the next line (production
+                    # is newline-blind and accepts that form)
+    node["right"] = pa_parse_expr(p, pa_prec_of_op_value(node["op"]))
+    return node
+}
+
+fn pa_parse_power(p, left) {
+    let node = pa_node(p, "power")
+    node["left"] = left
+    pa_advance_pos(p)
+    pa_skip_seps(p)
+    node["right"] = pa_parse_expr(p, pa_p_power())
+    return node
+}
+
+fn pa_parse_assign(p, left) {
+    let node = pa_node(p, "assign")
+    node["left"] = left
+    pa_advance_pos(p)
+    pa_skip_seps(p)
+    node["value"] = pa_parse_expr(p, pa_p_lowest())
+    return node
+}
+
+fn pa_parse_compound(p, left) {
+    let node = pa_node(p, "compound_assign")
+    node["op"] = pa_tv(pa_cur(p))
+    node["target"] = left
+    pa_advance_pos(p)
+    pa_skip_seps(p)
+    node["value"] = pa_parse_expr(p, pa_p_lowest())
+    return node
+}
+
+# shared argument list for calls and method calls; entered with cur ON `(`,
+# ends with cur ON `)`. A trailing comma is an error (production behavior).
+fn pa_parse_arglist(p) {
+    let args = []
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], ")") {
+        pa_advance_steps(p, sig[1])
+        return args
+    }
+    while true {
+        pa_skip_seps_after(p) # cur = first token of the next argument
+        if pa_is_op(pa_cur(p), ")") {
+            pa_error(p, "SHP003", "cannot start an expression with ')'")
+            return null
+        }
+        let a = pa_parse_expr(p, pa_p_lowest())
+        if a == null { return null }
+        push(args, a)
+        let ns = pa_next_sig(p)
+        if pa_is_op(ns[0], ",") {
+            pa_advance_steps(p, ns[1]) # cur = ,
+            continue
+        }
+        break
+    }
+    if pa_seek_op(p, ")") == false {
+        pa_expected_closer(p, ")")
+        return null
+    }
+    return args
+}
+
+fn pa_parse_call(p, left) {
+    let node = pa_node(p, "call")
+    node["function"] = left
+    let args = pa_parse_arglist(p)
+    if args == null { return null }
+    node["args"] = args
+    return node
+}
+
+fn pa_parse_index(p, left) {
+    let node = pa_node(p, "index")
+    node["left"] = left
+    pa_skip_seps_after(p) # cur = index expression start
+    node["index"] = pa_parse_expr(p, pa_p_lowest())
+    if node["index"] == null {
+        # production checks the closer even after a failed index expression
+        if pa_seek_op(p, "]") == false {
+            pa_expected_closer(p, "]")
+        }
+        return null
+    }
+    if pa_seek_op(p, "]") == false {
+        pa_expected_closer(p, "]")
+        return null
+    }
+    return node
+}
+
+# obj.method / obj.method(args); obj?.method for safe navigation
+fn pa_parse_method(p, object, safe) {
+    pa_skip_seps_after(p) # cur = member name
+    if pa_tt(pa_cur(p)) != "ident" {
+        if safe {
+            pa_expected(p, "property or method name after '?.'")
+        } else {
+            pa_expected(p, "method name after '.'")
+        }
+        return null
+    }
+    let node = pa_node(p, "method_call")
+    node["object"] = object
+    node["method"] = pa_tv(pa_cur(p))
+    node["args"] = []
+    node["safe"] = safe
+    if pa_is_op(pa_peek(p), "(") {
+        pa_advance_pos(p) # cur = (
+        let args = pa_parse_arglist(p)
+        if args == null { return null }
+        node["args"] = args
+    }
+    return node
+}
+
+# --- prefix parsers --------------------------------------------------------------
+
+fn pa_parse_prefix_expr(p) {
+    let t = pa_cur(p)
+    let k = pa_tt(t)
+    let v = pa_tv(t)
+
+    if k == "ident" { return pa_parse_ident(p) }
+    if k == "int" { return pa_parse_int(p) }
+    if k == "float" { return pa_parse_float(p) }
+    if k == "string" {
+        let node = pa_node(p, "string")
+        node["value"] = v
+        return node
+    }
+    if k == "keyword" {
+        if v == "true" or v == "false" {
+            let node = pa_node(p, "boolean")
+            node["value"] = v == "true"
+            return node
+        }
+        if v == "null" {
+            return pa_node(p, "null")
+        }
+        if v == "not" {
+            return pa_parse_prefix(p, "not")
+        }
+        if v == "fn" { return pa_parse_fn_literal(p) }
+        if v == "if" or v == "while" or v == "for" or v == "match" {
+            pa_error(p, "SHP003", "an expression cannot start with '" + v + "' — " + v + " is a statement in Mozhi")
+            return null
+        }
+    }
+    if k == "op" {
+        if v == "-" or v == "!" {
+            return pa_parse_prefix(p, v)
+        }
+        if v == "(" { return pa_parse_grouped(p) }
+        if v == "[" { return pa_parse_array(p) }
+        if v == "{" { return pa_parse_map(p) }
+        if v == "..." {
+            pa_error(p, "SHP003", "an expression cannot start with '...'")
+            return null
+        }
+    }
+    if k == "eof" {
+        pa_error(p, "SHP004", "an expression cannot start with end of input")
+        return null
+    }
+    pa_error(p, "SHP003", "cannot start an expression with " + pa_describe(t))
+    return null
+}
+
+fn pa_parse_ident(p) {
+    let node = pa_node(p, "identifier")
+    node["name"] = pa_tv(pa_cur(p))
+    return node
+}
+
+fn pa_parse_int(p) {
+    let node = pa_node(p, "integer")
+    let raw = pa_tv(pa_cur(p))
+    node["raw"] = raw
+    # stage 4 fix: the interpreter's int() builtin truncates via a 32-bit atoi
+    # (int("5000000000") -> 705032704), so integer values are accumulated in
+    # int64 arithmetic instead, matching the production parser's strtoll.
+    # Lexemes beyond the signed 64-bit range reproduce production's parse
+    # error ("integer literal '...' is out of the 64-bit signed range",
+    # SHP009). The pre-check by length + lexicographic compare against the
+    # int64 max keeps the accumulation itself overflow-free.
+    let n = len(raw)
+    let limit = "9223372036854775807"
+    if n > 19 or (n == 19 and raw > limit) {
+        pa_error(p, "SHP009", "integer literal '" + raw + "' is out of the 64-bit signed range")
+        return null
+    }
+    let v = 0
+    let i = 0
+    while i < n {
+        v = v * 10 + int(slice(raw, i, i + 1))
+        i = i + 1
+    }
+    node["value"] = v
+    return node
+}
+
+fn pa_parse_float(p) {
+    let node = pa_node(p, "float")
+    node["value"] = float(pa_tv(pa_cur(p)))
+    return node
+}
+
+fn pa_parse_prefix(p, op) {
+    let node = pa_node(p, "prefix")
+    node["op"] = op
+    pa_skip_seps_after(p)
+    node["operand"] = pa_parse_expr(p, pa_p_prefix())
+    return node
+}
+fn pa_parse_grouped(p) {
+    pa_skip_seps_after(p) # cur = inner expression start
+    let e = pa_parse_expr(p, pa_p_lowest())
+    if e == null {
+        # production checks the closer even after a failed inner expression
+        if pa_seek_op(p, ")") == false {
+            pa_expected_closer(p, ")")
+        }
+        return null
+    }
+    if pa_seek_op(p, ")") == false {
+        pa_expected_closer(p, ")")
+        return null
+    }
+    return e
+}
+
+fn pa_parse_array(p) {
+    let node = pa_node(p, "array")
+    node["elements"] = []
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], "]") {
+        pa_advance_steps(p, sig[1])
+        return node
+    }
+    while true {
+        pa_skip_seps_after(p) # cur = element start
+        let e = pa_parse_expr(p, pa_p_lowest())
+        if e == null { return null }
+        push(node["elements"], e)
+        let ns = pa_next_sig(p)
+        if pa_is_op(ns[0], ",") {
+            pa_advance_steps(p, ns[1]) # cur = ,
+            if pa_is_op(pa_peek(p), "]") {
+                # trailing comma: [1, 2, ] (production allows)
+                break
+            }
+            continue
+        }
+        break
+    }
+    if pa_seek_op(p, "]") == false {
+        pa_expected_closer(p, "]")
+        return null
+    }
+    return node
+}
+
+fn pa_parse_map(p) {
+    let node = pa_node(p, "map")
+    node["keys"] = []
+    node["values"] = []
+    pa_skip_seps_after(p) # cur = first key or }
+    while pa_is_op(pa_cur(p), "}") == false and pa_tt(pa_cur(p)) != "eof" {
+        let t = pa_cur(p)
+        if pa_tt(t) == "string" {
+            push(node["keys"], {"type": "string", "value": pa_tv(t), "line": pa_tl(t), "col": pa_tc(t)})
+        } else if pa_tt(t) == "ident" {
+            push(node["keys"], {"type": "identifier", "name": pa_tv(t), "line": pa_tl(t), "col": pa_tc(t)})
+        } else {
+            pa_expected(p, "map key (identifier or string)")
+            return null
+        }
+        let cs = pa_next_sig(p)
+        if pa_is_op(cs[0], ":") == false {
+            pa_expected(p, "':' in map literal")
+            return null
+        }
+        pa_advance_steps(p, cs[1]) # cur = :
+        pa_skip_seps_after(p)      # cur = value start
+        let val = pa_parse_expr(p, pa_p_lowest())
+        if val == null { return null }
+        push(node["values"], val)
+        let ns = pa_next_sig(p)
+        if pa_is_op(ns[0], ",") {
+            pa_advance_steps(p, ns[1]) # cur = ,
+            pa_skip_seps_after(p)      # cur = next key (or } for trailing comma)
+            continue
+        }
+        if pa_is_op(ns[0], "}") {
+            # the last value was itself a brace-closing expression (nested
+            # map or fn literal): consume THIS map's closing brace so the
+            # parse does not stop on the inner construct's brace
+            pa_advance_steps(p, ns[1])
+        }
+        break
+    }
+    # empty map and trailing-comma forms end with cur already ON the brace
+    # (production leaves cur on '}' for the caller); otherwise seek it
+    if pa_is_op(pa_cur(p), "}") {
+        return node
+    }
+    if pa_seek_op(p, "}") == false {
+        pa_expected(p, "'}' in map literal")
+        return null
+    }
+    return node
+}
+
+# fn literal: fn(params) { body } (anonymous function expression)
+fn pa_parse_fn_literal(p) {
+    let node = pa_node(p, "function")
+    node["name"] = null
+    node["public"] = false
+    pa_skip_seps_after(p) # cur = (
+    if pa_is_op(pa_cur(p), "(") == false {
+        pa_expected(p, "'(' after fn")
+        return null
+    }
+    let params = pa_parse_params(p)
+    if params == null { return null }
+    node["params"] = params[0]
+    node["defaults"] = params[1]
+    node["rest"] = params[2]
+    node["param_types"] = params[3] # stage 4 additive
+    if pa_seek_op(p, ")") == false {
+        pa_expected_closer(p, ")")
+        return null
+    }
+    node["ret_ann"] = pa_skip_ret_type(p) # stage 4 additive
+    node["body"] = pa_parse_block(p)
+    if node["body"] == null { return null }
+    return node
+}
+
+# optional `-> type` (dotted names). Production skips the annotation without
+# recording it; stage 4 (additive) captures the dotted name and returns it so
+# the semantic layer can honor declared return types. Consumption behavior —
+# token positions, diagnostics — is unchanged from stage 3. Returns null when
+# there is no annotation.
+fn pa_skip_ret_type(p) {
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], "->") {
+        pa_advance_steps(p, sig[1]) # cur = ->
+        return pa_read_dotted_type(p)
+    }
+    return null
+}
+
+# read a dotted type name starting at the current token (an identifier);
+# leaves cur on the last part. Used by ret types and `: type` annotations.
+# Consumption matches the stage 3 skip loops exactly (breaks on the same
+# tokens); returns null when the annotation does not start with an identifier.
+fn pa_read_dotted_type(p) {
+    pa_skip_seps_after(p) # cur = type name
+    if pa_tt(pa_cur(p)) != "ident" {
+        return null
+    }
+    let name = pa_tv(pa_cur(p))
+    while true {
+        if pa_tt(pa_cur(p)) != "ident" {
+            break
+        }
+        let ds = pa_next_sig(p)
+        if pa_is_op(ds[0], ".") == false {
+            break
+        }
+        pa_advance_steps(p, ds[1]) # cur = .
+        pa_skip_seps_after(p)      # cur = next dotted part
+        if pa_tt(pa_cur(p)) == "ident" {
+            name = name + "." + pa_tv(pa_cur(p))
+        }
+    }
+    return name
+}
+
+# skip `: type` annotations (ident + dotted parts); stage 4 (additive) returns
+# the captured dotted name (null when absent). Consumption behavior unchanged.
+fn pa_skip_type(p) {
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], ":") {
+        pa_advance_steps(p, sig[1]) # cur = :
+        return pa_read_dotted_type(p)
+    }
+    return null
+}
+
+# --- parameter list (shared by fn declarations and fn literals) ------------------
+#
+# Grammar (mirrors production parser_parse_function_params):
+#   params := eps | param ("," param)*
+#   param  := "..." IDENT                      (rest; must be last, only one)
+#           |  IDENT type? ("=" default_expr)?
+#
+# Entered with cur ON `(`. Ends with cur on the last parameter's last token
+# (or still on `(` for an empty list); the caller seeks `)`.
+
+fn pa_parse_params(p) {
+    let names = []
+    let defaults = []
+    let rest = null
+    let types = [] # stage 4 additive: per-parameter annotation (or null)
+    let seen_default = false
+
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], ")") {
+        return [names, defaults, rest, types]
+    }
+    while true {
+        pa_skip_seps_after(p) # cur = first token of this parameter
+        if pa_is_op(pa_cur(p), "...") {
+            pa_skip_seps_after(p) # cur = rest name
+            if pa_tt(pa_cur(p)) != "ident" {
+                pa_expected(p, "parameter name after '...'")
+                return null
+            }
+            if rest != null {
+                pa_error(p, "SHP006", "Only one rest parameter is allowed")
+                return null
+            }
+            let rs = pa_next_sig(p)
+            if pa_is_op(rs[0], ",") {
+                pa_error(p, "SHP005", "Rest parameter must be the last parameter")
+                return null
+            }
+            rest = pa_tv(pa_cur(p))
+        } else if pa_tt(pa_cur(p)) == "ident" {
+            if rest != null {
+                pa_error(p, "SHP005", "Rest parameter must be the last parameter")
+                return null
+            }
+            push(names, pa_tv(pa_cur(p)))
+            push(defaults, null)
+            push(types, pa_skip_type(p)) # stage 4 additive capture
+            let ds = pa_next_sig(p)
+            if pa_is_op(ds[0], "=") {
+                pa_advance_steps(p, ds[1]) # cur = =
+                pa_skip_seps_after(p)      # cur = default expression
+                let d = pa_parse_expr(p, pa_p_lowest())
+                if d == null { return null }
+                defaults[len(defaults) - 1] = d
+                seen_default = true
+            } else if seen_default {
+                pa_error(p, "SHP007", "required parameter '" + pa_tv(pa_cur(p)) + "' cannot follow a parameter with a default value")
+                return null
+            }
+        } else {
+            pa_expected(p, "parameter name")
+            return null
+        }
+        let ns = pa_next_sig(p)
+        if pa_is_op(ns[0], ",") {
+            pa_advance_steps(p, ns[1]) # cur = ,
+            continue
+        }
+        break
+    }
+    return [names, defaults, rest, types]
+}
+
+# --- blocks -----------------------------------------------------------------------
+#
+# Ends with cur ON the block's closing brace (production convention; callers
+# advance past it). An unterminated block at EOF is not an error — production
+# behaves the same way.
+
+fn pa_parse_block(p) {
+    let open_tok = pa_cur(p)
+    if pa_is_op(open_tok, "{") == false {
+        let sig = pa_next_sig(p)
+        if pa_is_op(sig[0], "{") == false {
+            pa_expected(p, "'{'")
+            return null
+        }
+        pa_advance_steps(p, sig[1])
+        open_tok = pa_cur(p)
+    }
+    pa_advance_pos(p) # past {
+    let stmts = []
+    while true {
+        pa_skip_seps(p)
+        if pa_is_op(pa_cur(p), "}") {
+            break
+        }
+        if pa_tt(pa_cur(p)) == "eof" {
+            break
+        }
+        let s = pa_parse_stmt(p)
+        if s != null {
+            push(stmts, s)
+        }
+        if pa_tt(pa_cur(p)) != "eof" {
+            pa_advance_pos(p)
+        }
+    }
+    let node = {"type": "block", "stmts": stmts, "line": pa_tl(open_tok), "col": pa_tc(open_tok)}
+    return node
+}
+
+# --- statements --------------------------------------------------------------------
+
+fn pa_parse_const(p) {
+    let node = pa_node(p, "const")
+    # stage 4 additive: `let` and `const` are synonyms in the production
+    # grammar (both parse to NODE_CONST); the keyword is recorded so the
+    # semantic layer can enforce the const contract.
+    node["decl_kw"] = pa_tv(pa_cur(p))
+    pa_skip_seps_after(p) # past let/const
+    if pa_tt(pa_cur(p)) != "ident" {
+        pa_expected(p, "constant name")
+        return null
+    }
+    node["name"] = pa_tv(pa_cur(p))
+    node["type_ann"] = pa_skip_type(p) # stage 4 additive: declared type or null
+    let es = pa_next_sig(p)
+    if pa_is_op(es[0], "=") == false {
+        pa_expected(p, "'='")
+        return null
+    }
+    pa_advance_steps(p, es[1]) # cur = =
+    pa_skip_seps_after(p)      # cur = value
+    node["value"] = pa_parse_expr(p, pa_p_lowest())
+    return node
+}
+
+fn pa_parse_func_decl(p) {
+    let node = pa_node(p, "func")
+    node["public"] = false
+    pa_skip_seps_after(p) # cur = name
+    if pa_tt(pa_cur(p)) != "ident" {
+        pa_expected(p, "function name")
+        return null
+    }
+    node["name"] = pa_tv(pa_cur(p))
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], "(") == false {
+        pa_expected(p, "'('")
+        return null
+    }
+    pa_advance_steps(p, sig[1]) # cur = (
+    let params = pa_parse_params(p)
+    if params == null { return null }
+    node["params"] = params[0]
+    node["defaults"] = params[1]
+    node["rest"] = params[2]
+    node["param_types"] = params[3] # stage 4 additive
+    if pa_seek_op(p, ")") == false {
+        pa_expected_closer(p, ")")
+        return null
+    }
+    node["ret_ann"] = pa_skip_ret_type(p) # stage 4 additive
+    node["body"] = pa_parse_block(p)
+    if node["body"] == null { return null }
+    return node
+}
+
+fn pa_parse_if(p) {
+    let node = pa_node(p, "if")
+    pa_skip_seps_after(p) # cur = condition start
+    node["condition"] = pa_parse_expr(p, pa_p_lowest())
+    if node["condition"] == null { return null }
+    node["then"] = pa_parse_block(p)
+    if node["then"] == null { return null }
+    node["else"] = null
+    # cur = } of the then-block; look past separators for `else`
+    let sig = pa_next_sig(p)
+    if pa_is_kw(sig[0], "else") == false {
+        return node
+    }
+    pa_advance_steps(p, sig[1]) # cur = else
+    let ns = pa_next_sig(p)
+    if pa_is_kw(ns[0], "if") {
+        pa_advance_steps(p, ns[1]) # cur = if
+        node["else"] = pa_parse_if(p)
+        return node
+    }
+    node["else"] = pa_parse_block(p)
+    return node
+}
+
+fn pa_parse_while(p) {
+    let node = pa_node(p, "while")
+    pa_skip_seps_after(p) # cur = condition start
+    node["condition"] = pa_parse_expr(p, pa_p_lowest())
+    if node["condition"] == null { return null }
+    node["body"] = pa_parse_block(p)
+    if node["body"] == null { return null }
+    return node
+}
+
+fn pa_parse_for(p) {
+    pa_skip_seps_after(p) # cur = loop variable / initializer
+    # for-in: `for ident in ...` — commits when `in` follows the identifier
+    if pa_tt(pa_cur(p)) == "ident" and pa_is_kw(pa_peek(p), "in") {
+        let node = pa_node(p, "for_in")
+        node["variable"] = pa_tv(pa_cur(p))
+        pa_advance_pos(p) # cur = in
+        pa_skip_seps_after(p) # cur = iterable
+        node["iterable"] = pa_parse_expr(p, pa_p_lowest())
+        if node["iterable"] == null { return null }
+        node["body"] = pa_parse_block(p)
+        if node["body"] == null { return null }
+        return node
+    }
+    let node = pa_node(p, "for")
+    node["init"] = null
+    node["condition"] = null
+    node["increment"] = null
+    if pa_is_op(pa_cur(p), ";") == false {
+        node["init"] = pa_parse_expr(p, pa_p_lowest())
+        if node["init"] == null { return null }
+    }
+    let s1 = pa_next_sig(p)
+    if pa_is_op(s1[0], ";") == false {
+        pa_expected(p, "';' after for initializer")
+        return null
+    }
+    pa_advance_steps(p, s1[1]) # cur = ;
+    pa_skip_seps_after(p)      # cur = condition
+    if pa_is_op(pa_cur(p), ";") == false {
+        node["condition"] = pa_parse_expr(p, pa_p_lowest())
+        if node["condition"] == null { return null }
+    }
+    let s2 = pa_next_sig(p)
+    if pa_is_op(s2[0], ";") == false {
+        pa_expected(p, "';' after for condition")
+        return null
+    }
+    pa_advance_steps(p, s2[1]) # cur = ;
+    pa_skip_seps_after(p)      # cur = increment
+    if pa_is_op(pa_cur(p), "{") == false {
+        node["increment"] = pa_parse_expr(p, pa_p_lowest())
+        if node["increment"] == null { return null }
+    }
+    node["body"] = pa_parse_block(p)
+    if node["body"] == null { return null }
+    return node
+}
+
+# --- match (statement position; arms separated by newlines) ----------------------
+#
+#   match value {
+#     pattern => body
+#     _ => default_body
+#   }
+#
+# body is a block or a single expression. After an arm the loop looks past the
+# arm's final token (skipping newlines): a following '}' is the match's own
+# closer; anything else starts the next arm. See the header comment for the
+# documented divergence from production.
+
+fn pa_parse_match(p) {
+    let node = pa_node(p, "match")
+    pa_skip_seps_after(p) # cur = value start
+    node["value"] = pa_parse_expr(p, pa_p_lowest())
+    if node["value"] == null { return null }
+    let sig = pa_next_sig(p)
+    if pa_is_op(sig[0], "{") == false {
+        pa_expected(p, "'{' after match value")
+        return null
+    }
+    pa_advance_steps(p, sig[1]) # cur = {
+    pa_advance_pos(p)           # past {
+    node["cases"] = []
+    node["default"] = null
+    while true {
+        pa_skip_seps(p)
+        if pa_is_op(pa_cur(p), "}") or pa_tt(pa_cur(p)) == "eof" {
+            break
+        }
+        let t = pa_cur(p)
+        if pa_tt(t) == "ident" and pa_tv(t) == "_" {
+            pa_advance_pos(p) # past _
+            pa_skip_seps(p)
+            if pa_is_op(pa_cur(p), "=>") == false {
+                pa_error(p, "SHP008", "Expected '=>' after '_' default arm; found " + pa_describe(pa_cur(p)))
+                if pa_sync_arm(p) == false {
+                    break
+                }
+                continue
+            }
+            pa_advance_pos(p) # past =>
+            pa_skip_seps(p)   # cur = body start
+            let body = pa_parse_arm_body(p)
+            if body == null { return null }
+            node["default"] = body
+        } else {
+            let case_node = {"type": "case", "line": pa_tl(t), "col": pa_tc(t), "pattern": null, "body": null}
+            let pat = pa_parse_expr(p, pa_p_lowest())
+            if pat == null {
+                if pa_sync_arm(p) == false {
+                    break
+                }
+                continue
+            }
+            case_node["pattern"] = pat
+            let arm_sig = pa_next_sig(p)
+            if pa_is_op(arm_sig[0], "=>") == false {
+                pa_error(p, "SHP008", "Expected '=>' after match pattern; found " + pa_describe(pa_cur(p)))
+                if pa_sync_arm(p) == false {
+                    break
+                }
+                continue
+            }
+            pa_advance_steps(p, arm_sig[1]) # cur = =>
+            pa_skip_seps_after(p)      # cur = body start
+            let body = pa_parse_arm_body(p)
+            if body == null { return null }
+            case_node["body"] = body
+            push(node["cases"], case_node)
+        }
+        # arm finished; check whether the match continues
+        if pa_tt(pa_cur(p)) == "eof" {
+            break
+        }
+        let ns = pa_next_sig(p)
+        if pa_is_op(ns[0], "}") or pa_tt(ns[0]) == "eof" {
+            pa_advance_steps(p, ns[1]) # cur = the match's closing brace
+            break
+        }
+        pa_skip_seps_after(p)
+    }
+    if pa_is_op(pa_cur(p), "}") {
+        pa_advance_pos(p) # consume the match's closing brace
+    }
+    return node
+}
+
+# arm body: block or single expression (cur is positioned at the body start)
+fn pa_parse_arm_body(p) {
+    if pa_is_op(pa_cur(p), "{") {
+        return pa_parse_block(p)
+    }
+    return pa_parse_expr(p, pa_p_lowest())
+}
+
+# error recovery inside a match: skip tokens to the end of the current arm
+# (newline boundary). Returns false when the match cannot continue ('}'/eof).
+fn pa_sync_arm(p) {
+    while true {
+        let t = pa_cur(p)
+        if pa_tt(t) == "eof" {
+            return false
+        }
+        if pa_is_op(t, "}") {
+            return false
+        }
+        if pa_tt(t) == "newline" {
+            pa_advance_pos(p)
+            pa_skip_seps(p)
+            return true
+        }
+        pa_advance_pos(p)
+    }
+}
+
+# --- import statements --------------------------------------------------------------
+
+# import <mod>[.sub...] [as alias]
+# import <alias> from "<package>"
+# import <lang> "<path>" as <alias>   (language imports)
+fn pa_parse_import(p) {
+    let node = pa_node(p, "import")
+    node["module"] = null
+    node["alias"] = null
+    node["select"] = null
+    node["lang"] = null
+    node["path"] = null
+    pa_skip_seps_after(p) # cur = module name
+    if pa_tt(pa_cur(p)) != "ident" {
+        if pa_is_op(pa_cur(p), "(") {
+            pa_error(p, "SHP001", "import is a bare keyword statement, not a function call — write 'import math' (no parentheses, no quotes); found " + pa_describe(pa_cur(p)))
+            return null
+        }
+        pa_expected(p, "module name after 'import'")
+        return null
+    }
+    let alias = pa_tv(pa_cur(p))
+
+    # language import: import python "mod.py" as mod
+    if pa_tt(pa_peek(p)) == "string" {
+        if pa_lang_known(alias) {
+            node["lang"] = alias
+            pa_advance_pos(p) # cur = path string
+            node["path"] = pa_tv(pa_cur(p))
+            pa_advance_pos(p) # cur = as (or whatever follows)
+            if pa_is_kw(pa_cur(p), "as") == false {
+                pa_expected(p, "'as <alias>' after the file path in a language import")
+                return null
+            }
+            pa_advance_pos(p) # cur = alias ident
+            if pa_tt(pa_cur(p)) != "ident" {
+                pa_expected(p, "alias name after 'as'")
+                return null
+            }
+            node["alias"] = pa_tv(pa_cur(p))
+            return node
+        }
+        pa_error(p, "SHP001", "unknown import language '" + alias + "'")
+        return null
+    }
+
+    # package import: import alias from "package-name"
+    if pa_is_kw(pa_peek(p), "from") {
+        pa_advance_pos(p) # cur = from
+        pa_advance_pos(p) # cur = package string
+        if pa_tt(pa_cur(p)) != "string" {
+            pa_expected(p, "quoted package name after 'from'")
+            return null
+        }
+        node["module"] = alias + "|" + pa_tv(pa_cur(p))
+        return node
+    }
+
+    # dotted module: import name.sub.subsub [as alias]
+    let mod = alias
+    while pa_is_op(pa_peek(p), ".") {
+        pa_advance_pos(p) # cur = .
+        pa_advance_pos(p) # cur = part
+        if pa_tt(pa_cur(p)) == "ident" {
+            mod = mod + "." + pa_tv(pa_cur(p))
+        }
+    }
+    node["module"] = mod
+    if pa_is_kw(pa_peek(p), "as") {
+        pa_advance_pos(p) # cur = as
+        pa_advance_pos(p) # cur = alias ident
+        if pa_tt(pa_cur(p)) != "ident" {
+            pa_expected(p, "alias name after 'as'")
+            return null
+        }
+        node["alias"] = pa_tv(pa_cur(p))
+    }
+    return node
+}
+
+fn pa_lang_known(name) {
+    let langs = ["python", "javascript", "typescript", "c", "cpp", "rust", "go", "java", "kotlin", "swift", "zig", "lua", "ruby", "php", "csharp"]
+    let i = 0
+    while i < len(langs) {
+        if langs[i] == name {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+# from <pkg>[.sub...] import <name>, <name>, ...
+fn pa_parse_from_import(p) {
+    let node = pa_node(p, "import")
+    node["module"] = null
+    node["alias"] = null
+    node["select"] = []
+    node["lang"] = null
+    node["path"] = null
+    pa_advance_pos(p) # cur = package name
+    if pa_tt(pa_cur(p)) != "ident" {
+        pa_expected(p, "package name after 'from'")
+        return null
+    }
+    let pkg = pa_tv(pa_cur(p))
+    while pa_is_op(pa_peek(p), ".") {
+        pa_advance_pos(p) # cur = .
+        pa_advance_pos(p) # cur = part
+        if pa_tt(pa_cur(p)) == "ident" {
+            pkg = pkg + "." + pa_tv(pa_cur(p))
+        }
+    }
+    pa_advance_pos(p) # cur = import keyword
+    if pa_is_kw(pa_cur(p), "import") == false {
+        pa_expected(p, "'import' after 'from <package>'")
+        return null
+    }
+    node["module"] = pkg
+    while true {
+        pa_advance_pos(p) # cur = symbol name
+        if pa_tt(pa_cur(p)) != "ident" {
+            pa_expected(p, "a name to import after 'import'")
+            return null
+        }
+        push(node["select"], pa_tv(pa_cur(p)))
+        if pa_is_op(pa_peek(p), ",") {
+            pa_advance_pos(p) # cur = ,
+            continue
+        }
+        break
+    }
+    return node
+}
+
+# --- reserved-inert declaration stubs (mirror production parse_struct etc.) --------
+
+fn pa_parse_struct(p) {
+    let node = pa_node(p, "struct")
+    pa_skip_seps_after(p) # past struct
+    if pa_tt(pa_cur(p)) == "ident" {
+        node["name"] = pa_tv(pa_cur(p))
+    } else {
+        node["name"] = "unknown"
+        pa_expected(p, "struct name")
+    }
+    node["fields"] = null
+    if pa_is_op(pa_peek(p), "{") {
+        pa_advance_pos(p) # cur = {
+        node["fields"] = pa_parse_block(p)
+    }
+    return node
+}
+
+fn pa_parse_enum(p) {
+    let node = pa_node(p, "enum")
+    pa_skip_seps_after(p) # past enum
+    if pa_tt(pa_cur(p)) == "ident" {
+        node["name"] = pa_tv(pa_cur(p))
+    } else {
+        node["name"] = "unknown"
+    }
+    node["variants"] = null
+    if pa_is_op(pa_peek(p), "{") {
+        pa_advance_pos(p)
+        node["variants"] = pa_parse_block(p)
+    }
+    return node
+}
+
+fn pa_parse_trait(p) {
+    let node = pa_node(p, "trait")
+    pa_skip_seps_after(p) # past trait
+    if pa_tt(pa_cur(p)) == "ident" {
+        node["name"] = pa_tv(pa_cur(p))
+    } else {
+        node["name"] = "unknown"
+    }
+    node["methods"] = null
+    if pa_is_op(pa_peek(p), "{") {
+        pa_advance_pos(p)
+        node["methods"] = pa_parse_block(p)
+    }
+    return node
+}
+
+fn pa_parse_impl(p) {
+    let node = pa_node(p, "impl")
+    pa_skip_seps_after(p) # past impl
+    if pa_tt(pa_cur(p)) == "ident" {
+        node["trait"] = pa_tv(pa_cur(p))
+    } else {
+        node["trait"] = "unknown"
+    }
+    # NOTE: the impl target is "impl_type" (production field type_name); the
+    # node's "type" discriminator stays "impl"
+    node["impl_type"] = "unknown"
+    if pa_is_kw(pa_peek(p), "for") {
+        pa_advance_pos(p) # cur = for
+        if pa_tt(pa_peek(p)) == "ident" {
+            pa_advance_pos(p) # cur = type name
+            node["impl_type"] = pa_tv(pa_cur(p))
+        }
+    }
+    node["methods"] = null
+    if pa_is_op(pa_peek(p), "{") {
+        pa_advance_pos(p)
+        node["methods"] = pa_parse_block(p)
+    }
+    return node
+}
+
+fn pa_parse_try(p) {
+    let node = pa_node(p, "try")
+    pa_advance_pos(p) # past try
+    node["try_body"] = pa_parse_block(p)
+    node["catch_body"] = null
+    node["error_var"] = null
+    if pa_is_kw(pa_cur(p), "catch") {
+        pa_advance_pos(p) # past catch
+        if pa_tt(pa_cur(p)) == "ident" {
+            node["error_var"] = pa_tv(pa_cur(p))
+        }
+        node["catch_body"] = pa_parse_block(p)
+    }
+    return node
+}
+
+fn pa_parse_defer(p) {
+    let node = pa_node(p, "defer")
+    pa_advance_pos(p) # past defer
+    node["body"] = pa_parse_block(p)
+    return node
+}
+
+# --- return -------------------------------------------------------------------------
+
+fn pa_parse_return(p) {
+    let node = pa_node(p, "return")
+    node["value"] = null
+    # bare return when only a block boundary follows. Production checks
+    # } / eof / ; — the SHF parser treats separator runs the same way, so
+    # `return` with its value on the following line still binds the value
+    # (production is newline-blind and accepts that form).
+    let nx = pa_peek(p)
+    if pa_is_op(nx, "}") or pa_tt(nx) == "eof" or pa_is_op(nx, ";") {
+        return node
+    }
+    if pa_tt(nx) == "newline" {
+        let sig = pa_next_sig(p)
+        if pa_is_op(sig[0], "}") or pa_tt(sig[0]) == "eof" {
+            return node
+        }
+    }
+    pa_skip_seps_after(p) # cur = value start
+    node["value"] = pa_parse_expr(p, pa_p_lowest())
+    return node
+}
+
+# --- statement dispatcher --------------------------------------------------------------
+
+fn pa_parse_stmt(p) {
+    let t = pa_cur(p)
+    let k = pa_tt(t)
+    let v = pa_tv(t)
+
+    if k == "keyword" {
+        if v == "let" or v == "const" { return pa_parse_const(p) }
+        if v == "fn" { return pa_parse_func_decl(p) }
+        if v == "if" { return pa_parse_if(p) }
+        if v == "while" { return pa_parse_while(p) }
+        if v == "for" { return pa_parse_for(p) }
+        if v == "match" { return pa_parse_match(p) }
+        if v == "return" { return pa_parse_return(p) }
+        if v == "break" {
+            return pa_node(p, "break")
+        }
+        if v == "continue" {
+            return pa_node(p, "continue")
+        }
+        if v == "import" { return pa_parse_import(p) }
+        if v == "from" {
+            # from <pkg> import ... commits only when a package name follows;
+            # a bare `from` stays an (invalid) expression start
+            if pa_tt(pa_peek(p)) == "ident" {
+                return pa_parse_from_import(p)
+            }
+            return pa_parse_expr_stmt(p)
+        }
+        if v == "pub" or v == "public" {
+            return pa_parse_modifier(p, true)
+        }
+        if v == "private" {
+            return pa_parse_modifier(p, false)
+        }
+        if v == "struct" { return pa_parse_struct(p) }
+        if v == "enum" { return pa_parse_enum(p) }
+        if v == "trait" { return pa_parse_trait(p) }
+        if v == "impl" { return pa_parse_impl(p) }
+        if v == "try" { return pa_parse_try(p) }
+        if v == "defer" { return pa_parse_defer(p) }
+        return pa_parse_expr_stmt(p)
+    }
+    if k == "ident" {
+        return pa_parse_expr_stmt(p)
+    }
+    if k == "op" and v == ";" {
+        return null
+    }
+    return pa_parse_expr_stmt(p)
+}
+
+# `pub`/`public`/`private` followed by a statement: production records
+# is_public on function declarations; other statements accept and ignore it.
+fn pa_parse_modifier(p, was_public) {
+    pa_advance_pos(p) # past the modifier
+    let stmt = pa_parse_stmt(p)
+    if was_public and stmt != null and stmt["type"] == "func" {
+        stmt["public"] = true
+    }
+    return stmt
+}
+
+fn pa_parse_expr_stmt(p) {
+    let node = pa_node(p, "expression")
+    node["expr"] = pa_parse_expr(p, pa_p_lowest())
+    if node["expr"] == null {
+        return null
+    }
+    return node
+}
+
+# --- program entry ------------------------------------------------------------------------
+
+# pa_parse(toks) -> [program_node, errors]
+fn pa_parse(toks) {
+    let p = pa_new(toks)
+    let stmts = []
+    while true {
+        pa_skip_seps(p)
+        if pa_tt(pa_cur(p)) == "eof" {
+            break
+        }
+        let s = pa_parse_stmt(p)
+        if s != null {
+            push(stmts, s)
+        }
+        if pa_tt(pa_cur(p)) != "eof" {
+            pa_advance_pos(p)
+        }
+    }
+    let prog = {"type": "program", "stmts": stmts}
+    return [prog, p["errs"]]
+}

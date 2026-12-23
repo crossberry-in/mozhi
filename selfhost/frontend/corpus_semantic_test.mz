@@ -1,0 +1,138 @@
+# SHF stage 4 — corpus differential test: semantic analysis of the real code.
+#
+# Run (from the selfhost/frontend directory):
+#   interpreter/build/mozhi corpus_semantic_test.mz
+#
+# Every native/*.mz and std/*.mz file of the repository (the inventory drives
+# the list) is parsed with the SHF frontend and analyzed with semantic.mz.
+# The corpus is known-good code: the analyzer must report ZERO errors on all
+# of it (warnings are recorded and counted, not asserted away — the corpus
+# does contain runtime-permitted duplicate declarations).
+#
+# Cross-file calls (asm_formatter calling asm_instruction's functions after
+# `import asm_instruction`) are modeled through an extern map built from the
+# frozen inventory: the interpreter binds a plain import's exported functions
+# directly into the importer's scope, so a corpus-wide name table is the
+# faithful static model. std/regex/regex.mz fails to parse (pinned in the
+# parse tests) and is skipped here for the same reason.
+#
+# Split from the lowering classification (corpus_lower_test.mz) to keep each
+# interpreter process inside its memory budget.
+
+import lexer
+import parser
+import semantic
+import native_inventory
+
+let root = "../../"
+
+# extern map: every top-level function of every corpus file
+let extern = {}
+let k = 0
+while k < len(native_inventory) {
+    let funcs = native_inventory[k]["funcs"]
+    let j = 0
+    while j < len(funcs) {
+        extern[funcs[j][0]] = 1
+        j = j + 1
+    }
+    k = k + 1
+}
+
+let nchecked = 0
+let nwarn = 0
+let nsem_ok = 0
+let warn_files = []
+k = 0
+while k < len(native_inventory) {
+    let f = native_inventory[k]["file"]
+    if slice(f, 0, 7) == "native/" or slice(f, 0, 4) == "std/" {
+        let inv = native_inventory[k]
+        if inv["lex_clean"] == false {
+            # std/regex/regex.mz: production parser also fails; skipped here
+            # (the failure class is pinned in the parse tests)
+            k = k + 1
+            continue
+        }
+        let src = read_file(root + f)
+        let r = lx_lex(src)
+        assert_eq(len(r[1]), 0, f + ": lex clean")
+        let pr = pa_parse(r[0])
+        assert_eq(len(pr[1]), 0, f + ": parse clean")
+        let sem = se_check_with(pr[0], extern)
+        assert_eq(sem["ok"], true, f + ": semantic ok (zero errors)")
+        if len(sem["errors"]) > 0 {
+            echo("UNEXPECTED " + f + ": " + sem["errors"][0][1])
+        }
+        assert_eq(len(sem["errors"]), 0, f + ": zero error records")
+        if len(sem["warnings"]) > 0 {
+            nwarn = nwarn + len(sem["warnings"])
+            push(warn_files, f + " (" + string(len(sem["warnings"])) + " warnings)")
+        }
+        nsem_ok = nsem_ok + 1
+        nchecked = nchecked + 1
+    }
+    k = k + 1
+}
+
+assert_eq(nchecked > 30, true, "corpus: checked a meaningful file count")
+assert_eq(nsem_ok == nchecked, true, "corpus: every checked file analyzed clean")
+
+# the analyzer must ALSO hold up on its own package (the four components +
+# the stage 4 test files, this file included) with the corpus extern in place
+# stage 5 cross-module frontend functions: the frozen inventory predates the
+# stage 5 files, so the plain-import bindings they rely on are modeled here
+# exactly like the corpus extern above
+# stage 6 cross-module frontend functions (same modeling as the stage 5
+# names: the frozen inventory predates the loan checker's modules)
+let s6_names = ["rg_max_regions", "rg_region_ok", "rg_ref_parts", "rg_is_ref",
+                "rg_ref_kind", "rg_ref_inner", "rg_ref_name",
+                "ln_facts", "ln_all", "ln_copy", "ln_intersect", "ln_union",
+                "ln_eq", "ln_term_edges", "ln_is_refs", "ln_registry",
+                "ln_has_loan_ops", "ln_validity_solve", "ln_relevance_solve",
+                "ln_relevance_snaps",
+                "bc_at", "bc_slot_facts", "bc_live_loan_on", "bc_check"]
+let s5_names = ["lx_lex", "pa_parse", "se_check", "ml_lower", "ml_to_interchange",
+                "oft_run", "ocp_module", "msf_verify", "msf_elaborate_drops", "drv_compile_source", "drv_build_file", "drv_verify_text", "drv_render"]
+let s5i = 0
+while s5i < len(s5_names) {
+    extern[s5_names[s5i]] = 1
+    s5i = s5i + 1
+}
+let s6i = 0
+while s6i < len(s6_names) {
+    extern[s6_names[s6i]] = 1
+    s6i = s6i + 1
+}
+
+let self_files = ["selfhost/frontend/lexer.mz", "selfhost/frontend/parser.mz",
+                  "selfhost/frontend/semantic.mz", "selfhost/frontend/mir.mz",
+                  "selfhost/frontend/mir_check.mz",
+                  "selfhost/frontend/mir_model.mz", "selfhost/frontend/util.mz",
+                  "selfhost/frontend/opt_copy_prop.mz", "selfhost/frontend/opt.mz",
+                  "selfhost/frontend/mir_interp.mz", "selfhost/frontend/mir_safety.mz",
+                  "selfhost/frontend/region.mz", "selfhost/frontend/loan.mz",
+                  "selfhost/frontend/borrow_check.mz",
+                  "selfhost/frontend/driver.mz", "selfhost/frontend/mzc.mz",
+                  "selfhost/frontend/safety_corpus_run.mz"]
+let si = 0
+while si < len(self_files) {
+    let src = read_file(root + self_files[si])
+    let r = lx_lex(src)
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, self_files[si] + ": parse clean")
+    let sem = se_check_with(pr[0], extern)
+    assert_eq(sem["ok"], true, self_files[si] + ": semantic ok")
+    assert_eq(len(sem["errors"]), 0, self_files[si] + ": zero errors")
+    si = si + 1
+}
+
+echo("corpus_semantic_test: " + string(nchecked) + " corpus files clean, " + string(nwarn) + " warnings total")
+if len(warn_files) > 0 {
+    let wi = 0
+    while wi < len(warn_files) {
+        echo("  warnings: " + warn_files[wi])
+        wi = wi + 1
+    }
+}
+echo("corpus_semantic_test: all assertions passed")

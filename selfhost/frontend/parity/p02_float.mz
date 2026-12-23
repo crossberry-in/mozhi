@@ -1,0 +1,6 @@
+let x = 2.5
+let y = 0.1
+let z = 1e10
+echo(x + y)
+echo(z)
+echo(3.14159)

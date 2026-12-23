@@ -1,0 +1,953 @@
+# SHF — Self-Hosting Frontend, stage 4: the semantic analyzer, written in Mozhi.
+#
+# Third Mozhi-core compiler component per docs/SELFHOST_POLICY.md §1 (semantic
+# analyzer / type checker must never be reimplemented in Rust/C/C++). It runs
+# on the production interpreter today; once the driver bootstraps, it compiles
+# under Mozhi itself.
+#
+# Scope (SHF stage 4):
+#   - symbol table with scoped environments and lexical scope resolution
+#   - variable declarations and duplicate-declaration checks
+#   - undefined variable detection (reads and compound-assignment targets)
+#   - function declaration / call validation with arity and rest-parameter
+#     accounting (mirrors production RUNTIME010 semantics)
+#   - conservative static type checking on the Mozhi type lattice
+#     (Number String Bool Null Array Map Function Unknown), firing only when
+#     both operand types are definitely known: runtime-rejected combinations
+#     produce errors, runtime-permitted-but-suspicious patterns warnings
+#   - declared-annotation enforcement: `: type` initializers, parameter
+#     annotations and `-> type` return contracts (annotations recorded
+#     additively by the stage 4 parser)
+#   - return / break / continue placement validation
+#   - semantic diagnostic infrastructure (SHS namespace)
+#
+# Scope model (mirrors the production interpreter's environments):
+#   - functions, C-style `for` loops and `for-in` loops introduce scopes;
+#     plain blocks, if/while bodies and match arms do NOT (a `let` inside an
+#     `if` binds in the enclosing function scope, exactly like the runtime)
+#   - identifier resolution walks the scope chain inward-out, then the builtin
+#     table (user names shadow builtins, like the runtime)
+#   - plain assignment may CREATE a variable (runtime env_assign semantics);
+#     reads and compound assignments require an existing binding
+#   - collection pass: top-level functions and top-level let/const NAMES are
+#     pre-bound before checking, so forward references and self-recursion
+#     resolve exactly like the runtime's late binding (calling `f()` before
+#     `fn f` is declared fails only when the call executes first; the checker
+#     accepts the program)
+#
+# Diagnostics (SHS namespace, owned by this module); records are
+# [code, message, line, col], errors and warnings in separate lists:
+#   SHS001 error   Undefined variable: '<name>'        (runtime NAME001)
+#   SHS002 warning duplicate declaration of '<name>' in this scope
+#                  (runtime overwrites silently)
+#   SHS003 warning assignment to constant '<name>'     (runtime permits)
+#   SHS004 error   unknown function '<name>'           (call of an unbound name)
+#   SHS005 error   '<name>' is not a function
+#   SHS006 error   function '<name>' expects at least/at most N arguments, got M
+#                  (runtime RUNTIME010 wording)
+#   SHS007 warning duplicate parameter '<name>' in '<fn>'
+#   SHS008 error   return outside function
+#   SHS009 error   break/continue outside loop
+#   SHS010 error   type mismatch: <detail>             (category "type mismatch",
+#                  messages mirror the production RUNTIME001 texts)
+#   SHS011 warning variable '<name>' changes type (<t1> -> <t2>)
+#                  (language-permitted dynamic retype; the scalar MIR profile
+#                  rejects it, see mir.mz)
+#   SHS012 warning argument <k> of '<name>' is declared '<ann>' but gets '<vt>'
+#
+# Public API:
+#   se_check(prog) -> {"ok": bool, "errors": [...], "warnings": [...],
+#                      "funcs": {name: [idx, params, rest, min_args, line]},
+#                      "fnorder": [name, ...], "fnodes": [func_node, ...],
+#                      "stats": {...}}
+#   "ok" is false when at least one error was emitted; warnings do not block
+#   lowering. "fnorder"/"fnodes" list the top-level functions in program order
+#   and are consumed by the MIR lowering; "funcs" is the lookup table.
+
+# --- type lattice -----------------------------------------------------------
+
+fn se_t_number() { return "Number" }
+fn se_t_string() { return "String" }
+fn se_t_bool() { return "Bool" }
+fn se_t_null() { return "Null" }
+fn se_t_array() { return "Array" }
+fn se_t_map() { return "Map" }
+fn se_t_function() { return "Function" }
+fn se_t_unknown() { return "Unknown" }
+
+# a type participates in static conflict checks when it is concrete
+fn se_t_known(t) {
+    return t != se_t_unknown() and t != null
+}
+
+# map a source annotation (`: int`, `-> std.io.File`) to the lattice
+fn se_ann_type(name) {
+    if name == null {
+        return se_t_unknown()
+    }
+    if name == "int" or name == "long" or name == "number" or name == "float" or name == "double" or name == "real" {
+        return se_t_number()
+    }
+    if name == "string" or name == "str" or name == "char" {
+        return se_t_string()
+    }
+    if name == "bool" or name == "boolean" {
+        return se_t_bool()
+    }
+    if name == "array" or name == "list" or name == "vec" {
+        return se_t_array()
+    }
+    if name == "map" or name == "dict" or name == "object" or name == "record" {
+        return se_t_map()
+    }
+    # any / var / unknown / dotted names stay Unknown
+    return se_t_unknown()
+}
+
+# --- builtin surface (mirrors the production interpreter's builtin table) ----
+#
+# Arity validation is intentionally skipped for builtins: several accept
+# optional arguments, and overload shapes are resolved dynamically at runtime.
+# The table exists so reads of builtin names resolve instead of reporting
+# SHS001, and so call sites targeting builtins are not flagged as unknown.
+
+fn se_builtins() {
+    let names = ["len", "args", "char", "ord", "echo", "print", "input",
+                 "typeof", "int", "float", "string", "push", "pop", "join",
+                 "slice", "index", "sqrt", "abs", "floor", "ceil", "round",
+                 "min", "max", "clamp", "sin", "cos", "tan", "asin", "acos",
+                 "atan", "atan2", "pow", "exp", "log", "ln", "log10",
+                 "http_get", "server_listen", "server_accept", "socket_recv",
+                 "socket_send", "socket_close", "sleep", "read_file",
+                 "write_file", "file_exists", "list_dir", "run", "shell",
+                 "run_mz", "run_c", "run_cpp", "run_py", "run_sh", "time",
+                 "time_ms", "clock_ms", "env", "fail", "exit", "assert",
+                 "assert_eq", "assert_ne", "assert_null",
+                 # MZ-Safe source intrinsics (stage 7): resolved so call sites
+                 # are not flagged unknown; they are compiler constructs, not
+                 # runtime builtins — a program that calls them runs only
+                 # through the compiled pipeline (mir_interp / future backend)
+                 "alloc_owned", "move_from", "drop_owned",
+                 "borrow_shared", "borrow_mut", "read_ref", "end_borrow"]
+    let m = {}
+    let m = {}
+    let i = 0
+    while i < len(names) {
+        m[names[i]] = {"kind": "builtin", "type": se_t_unknown()}
+        i = i + 1
+    }
+    # built-in module namespaces (math, json, fs, ...): bare identifiers
+    # resolve like any builtin; member access is dynamic
+    let mods = ["math", "json", "web", "http", "fs", "db", "template"]
+    let k2 = 0
+    while k2 < len(mods) {
+        m[mods[k2]] = {"kind": "builtin", "type": se_t_unknown()}
+        k2 = k2 + 1
+    }
+    return m
+}
+
+# --- state --------------------------------------------------------------------
+#
+# NOTE (Mozhi value semantics): maps stored in ARRAY elements are copied on
+# read; maps stored as MAP values are references. All mutable state therefore
+# lives in maps keyed by strings ("scopes" keyed by depth, "funcs" by name),
+# mirroring the parser's state design (see parser.mz).
+
+fn se_new(prog) {
+    return {"prog": prog, "scopes": {}, "sn": 0, "funcs": {}, "fnstack": [],
+            "loopdepth": 0, "errs": [], "warns": [], "builtins": se_builtins(),
+            "extern": {}, "nsym": 0, "fnorder": [], "fnodes": [], "curfn": null}
+}
+
+fn se_error(st, code, msg, line, col) {
+    push(st["errs"], [code, msg, line, col])
+}
+
+fn se_warn(st, code, msg, line, col) {
+    push(st["warns"], [code, msg, line, col])
+}
+
+# plural "s" for argument-count messages
+fn se_pl(n) {
+    if n == 1 {
+        return ""
+    }
+    return "s"
+}
+
+# --- scope operations -----------------------------------------------------------
+
+fn se_push_scope(st) {
+    let d = string(st["sn"])
+    st["scopes"][d] = {}
+    st["sn"] = st["sn"] + 1
+    return d
+}
+
+fn se_pop_scope(st) {
+    st["sn"] = st["sn"] - 1
+}
+
+# IMPORTANT (Mozhi value semantics): a map obtained as a function RETURN
+# value is a deep copy, while reads through chained indexes and parameter
+# passing are references (verified: probes in the stage 4 report). Every
+# function that MUTATES scope state therefore inlines
+#   let sc = st["scopes"][string(st["sn"] - 1)]
+# on its st parameter instead of calling a scope-accessor helper.
+
+# resolve a name through the scope chain (innermost first), then builtins
+fn se_lookup(st, name) {
+    let i = st["sn"] - 1
+    while i >= 0 {
+        let sc = st["scopes"][string(i)]
+        if sc.has(name) {
+            return sc[name]
+        }
+        i = i - 1
+    }
+    let b = st["builtins"]
+    if b.has(name) {
+        return b[name]
+    }
+    let ext = st["extern"]
+    if ext.has(name) {
+        return {"kind": "ext", "type": se_t_unknown()}
+    }
+    return null
+}
+
+# bind a name in the current scope; returns the previous same-scope symbol
+# (or null). A pre-bound ("pre") symbol — created by the collection pass for
+# forward references — is UPDATED in place instead of counting as a duplicate.
+fn se_bind(st, name, kind, ty, mutable, line) {
+    let sc = st["scopes"][string(st["sn"] - 1)]
+    let prev = null
+    if sc.has(name) {
+        prev = sc[name]
+        if prev["kind"] == "pre" {
+            prev["kind"] = kind
+            prev["type"] = ty
+            prev["mutable"] = mutable
+            st["nsym"] = st["nsym"] + 1
+            return null # not a duplicate: the collection pass created it
+        }
+    }
+    sc[name] = {"kind": kind, "type": ty, "mutable": mutable, "line": line}
+    st["nsym"] = st["nsym"] + 1
+    return prev
+}
+
+# pre-bind during collection (silent; genuine duplicates still warn later
+# because the second pre-bind sees the first)
+fn se_prebind(st, name, line) {
+    let sc = st["scopes"]["0"]
+    if sc.has(name) {
+        return sc[name]
+    }
+    let sym = {"kind": "pre", "type": se_t_unknown(), "mutable": true, "line": line}
+    sc[name] = sym
+    st["nsym"] = st["nsym"] + 1
+    return null
+}
+
+# --- expressions ----------------------------------------------------------------------
+#
+# se_expr(st, node) -> type string; emits diagnostics as a side effect.
+
+fn se_expr(st, node) {
+    if node == null {
+        return se_t_unknown()
+    }
+    let t = node["type"]
+    if t == "integer" or t == "float" {
+        return se_t_number()
+    }
+    if t == "string" {
+        return se_t_string()
+    }
+    if t == "boolean" {
+        return se_t_bool()
+    }
+    if t == "null" {
+        return se_t_null()
+    }
+    if t == "array" {
+        let els = node["elements"]
+        let i = 0
+        while i < len(els) {
+            se_expr(st, els[i])
+            i = i + 1
+        }
+        return se_t_array()
+    }
+    if t == "map" {
+        let vals = node["values"]
+        let i = 0
+        while i < len(vals) {
+            se_expr(st, vals[i])
+            i = i + 1
+        }
+        return se_t_map()
+    }
+    if t == "function" {
+        return se_fn_literal(st, node)
+    }
+    if t == "identifier" {
+        return se_ident(st, node)
+    }
+    if t == "prefix" {
+        return se_prefix(st, node)
+    }
+    if t == "infix" {
+        return se_infix(st, node)
+    }
+    if t == "power" {
+        let lt = se_expr(st, node["left"])
+        let rt = se_expr(st, node["right"])
+        se_arith_check(st, "**", lt, rt, node["line"], node["col"])
+        return se_t_number()
+    }
+    if t == "assign" {
+        return se_assign(st, node)
+    }
+    if t == "compound_assign" {
+        return se_compound(st, node)
+    }
+    if t == "call" {
+        return se_call(st, node)
+    }
+    if t == "index" {
+        se_expr(st, node["left"])
+        se_expr(st, node["index"])
+        return se_t_unknown()
+    }
+    if t == "method_call" {
+        se_expr(st, node["object"])
+        let args = node["args"]
+        let i = 0
+        while i < len(args) {
+            se_expr(st, args[i])
+            i = i + 1
+        }
+        return se_t_unknown()
+    }
+    return se_t_unknown()
+}
+
+fn se_ident(st, node) {
+    let name = node["name"]
+    let sym = se_lookup(st, name)
+    if sym == null {
+        se_error(st, "SHS001", "Undefined variable: '" + name + "'", node["line"], node["col"])
+        return se_t_unknown()
+    }
+    return sym["type"]
+}
+
+fn se_fn_literal(st, node) {
+    # a function literal: params scope + body; the body sees the enclosing
+    # scope chain (closures), matching the runtime's environment chain
+    let fname = "<fn>"
+    if node["name"] != null {
+        fname = node["name"]
+    }
+    push(st["fnstack"], fname)
+    let saved = st["curfn"]
+    st["curfn"] = node
+    se_push_scope(st)
+    se_bind_params(st, node, fname)
+    se_walk_block(st, node["body"])
+    se_pop_scope(st)
+    st["curfn"] = saved
+    st["fnstack"].pop()
+    return se_t_function()
+}
+
+# bind the parameters of a func/function node in the current scope
+fn se_bind_params(st, node, fname) {
+    let names = node["params"]
+    let anns = node["param_types"]
+    let i = 0
+    while i < len(names) {
+        let prev = se_bind(st, names[i], "param", se_t_unknown(), true, node["line"])
+        if prev != null {
+            se_warn(st, "SHS007", "duplicate parameter '" + names[i] + "' in '" + fname + "'", node["line"], node["col"])
+        }
+        let ty = se_ann_type(anns[i])
+        if se_t_known(ty) {
+            let sc = st["scopes"][string(st["sn"] - 1)]
+            sc[names[i]]["type"] = ty
+        }
+        i = i + 1
+    }
+}
+
+fn se_prefix(st, node) {
+    let ot = se_expr(st, node["operand"])
+    let op = node["op"]
+    let line = node["line"]
+    let col = node["col"]
+    if op == "-" {
+        if se_t_known(ot) and ot != se_t_number() {
+            se_error(st, "SHS010", "type mismatch: Cannot negate non-number", line, col)
+            return se_t_unknown()
+        }
+        return se_t_number()
+    }
+    # "!" / "not": runtime accepts Number/Bool/Null, rejects String/Array/Map
+    if op == "!" or op == "not" {
+        if se_t_known(ot) and ot != se_t_bool() and ot != se_t_number() and ot != se_t_null() {
+            se_error(st, "SHS010", "type mismatch: Cannot apply '!' to non-boolean", line, col)
+            return se_t_unknown()
+        }
+        return se_t_bool()
+    }
+    return se_t_unknown()
+}
+
+# arithmetic / ordering conflict checks shared by infix, power, compound assign.
+# Messages mirror the runtime's check order (left operand first):
+#   "Cannot perform arithmetic on non-numbers"   (left operand non-number)
+#   "Cannot compare numbers with non-numbers"    (left number, right not)
+#   "Cannot order boolean values" / "Cannot order null values"
+fn se_arith_check(st, op, lt, rt, line, col) {
+    if op == "==" or op == "!=" {
+        return # equality across types is false, never an error (runtime)
+    }
+    let num = se_t_number()
+    let str_ = se_t_string()
+    let is_cmp = op == "<" or op == "<=" or op == ">" or op == ">="
+    if is_cmp {
+        if lt == se_t_bool() and rt == se_t_bool() {
+            se_error(st, "SHS010", "type mismatch: Cannot order boolean values", line, col)
+            return
+        }
+        if lt == se_t_null() or rt == se_t_null() {
+            se_error(st, "SHS010", "type mismatch: Cannot order null values", line, col)
+            return
+        }
+    }
+    if lt == num and rt == num {
+        return
+    }
+    if lt == str_ and rt == str_ and (op == "+" or is_cmp) {
+        return
+    }
+    if se_t_known(lt) and se_t_known(rt) {
+        if lt != num {
+            se_error(st, "SHS010", "type mismatch: Cannot perform arithmetic on non-numbers", line, col)
+        } else {
+            se_error(st, "SHS010", "type mismatch: Cannot compare numbers with non-numbers", line, col)
+        }
+    }
+}
+
+fn se_infix(st, node) {
+    let op = node["op"]
+    let lt = se_expr(st, node["left"])
+    let rt = se_expr(st, node["right"])
+    if op == "and" or op == "or" {
+        return se_t_bool()
+    }
+    let line = node["line"]
+    let col = node["col"]
+    if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" {
+        se_arith_check(st, op, lt, rt, line, col)
+        if op == "+" {
+            if se_t_known(lt) and lt == se_t_string() and se_t_known(rt) and rt == se_t_string() {
+                return se_t_string()
+            }
+            if se_t_known(lt) and lt == se_t_number() and se_t_known(rt) and rt == se_t_number() {
+                return se_t_number()
+            }
+            # either side Unknown: the runtime resolves concat vs arithmetic
+            return se_t_unknown()
+        }
+        return se_t_number()
+    }
+    if op == "<" or op == "<=" or op == ">" or op == ">=" or op == "==" or op == "!=" {
+        se_arith_check(st, op, lt, rt, line, col)
+        return se_t_bool()
+    }
+    return se_t_unknown()
+}
+
+# plain assignment `target = value` (runtime env_assign: creates in the
+# current scope when unbound)
+fn se_assign(st, node) {
+    let vt = se_expr(st, node["value"])
+    let target = node["left"]
+    if target == null or target["type"] != "identifier" {
+        # index/method targets are dynamic (obj.field = v, a[i] = v)
+        return vt
+    }
+    let name = target["name"]
+    let sym = se_lookup(st, name)
+    if sym == null or sym["kind"] == "builtin" or sym["kind"] == "ext" {
+        # a new local shadows builtins/namespaces, like env_assign
+        se_bind(st, name, "var", vt, true, target["line"])
+        return vt
+    }
+    if sym["kind"] == "const" {
+        se_warn(st, "SHS003", "assignment to constant '" + name + "'", node["line"], node["col"])
+        return vt
+    }
+    # existing variable: function literals overwrite the binding as callable
+    if node["value"] != null and node["value"]["type"] == "function" {
+        let sc = st["scopes"][string(st["sn"] - 1)]
+        if sc.has(name) {
+            sc[name]["kind"] = "func"
+            sc[name]["type"] = se_t_function()
+        }
+        return vt
+    }
+    let old = sym["type"]
+    if se_t_known(old) and se_t_known(vt) and old != vt {
+        se_warn(st, "SHS011", "variable '" + name + "' changes type (" + old + " -> " + vt + ")", node["line"], node["col"])
+    }
+    # always track the newest value type: a known type refines the symbol,
+    # an Unknown value WIDENS it (e.g. `let x = null` then `x = <dynamic>`
+    # must not keep the Null type for later conflict checks)
+    let sc = st["scopes"][string(st["sn"] - 1)]
+    if sc.has(name) {
+        sc[name]["type"] = vt
+    }
+    return vt
+}
+
+# compound assignment `target op= value` (runtime: target must exist)
+fn se_compound(st, node) {
+    let target = node["target"]
+    let vt = se_expr(st, node["value"])
+    let line = node["line"]
+    let col = node["col"]
+    if target == null or target["type"] != "identifier" {
+        return se_t_unknown()
+    }
+    let name = target["name"]
+    let sym = se_lookup(st, name)
+    if sym == null {
+        se_error(st, "SHS001", "Undefined variable: '" + name + "'", line, col)
+        return se_t_unknown()
+    }
+    if sym["kind"] == "const" {
+        se_warn(st, "SHS003", "assignment to constant '" + name + "'", line, col)
+    }
+    let tt = sym["type"]
+    # compound ops desugar to their base operator for type checks
+    let base = slice(node["op"], 0, 1)
+    se_arith_check(st, base, tt, vt, line, col)
+    if base == "+" and se_t_known(tt) and tt == se_t_string() and se_t_known(vt) and vt == se_t_string() {
+        return se_t_string()
+    }
+    return se_t_number()
+}
+
+# required argument count for a func node (production semantics: the number
+# of parameters before the first defaulted one; defaults are trailing)
+fn se_min_args(fnnode) {
+    let defaults = fnnode["defaults"]
+    let req = 0
+    let i = 0
+    while i < len(defaults) {
+        if defaults[i] == null {
+            req = i + 1
+        }
+        i = i + 1
+    }
+    return req
+}
+
+# call validation: callee resolution, arity (RUNTIME010 semantics), argument
+# annotation checks. Returns the static result type.
+fn se_call(st, node) {
+    let callee = node["function"]
+    let args = node["args"]
+    let line = node["line"]
+    let col = node["col"]
+    let callee_name = null
+    let callee_sym = null
+    let has_anns = false
+
+    if callee != null and callee["type"] == "identifier" {
+        callee_name = callee["name"]
+        callee_sym = se_lookup(st, callee_name)
+        if callee_sym == null {
+            se_error(st, "SHS004", "unknown function '" + callee_name + "'", line, col)
+        } else if callee_sym["kind"] == "func" {
+            let arity = callee_sym["arity"]
+            se_call_arity(st, callee_name, arity[0], arity[1], arity[2], args, line, col)
+            if callee_sym.has("anns") and callee_sym["anns"] != null {
+                has_anns = true
+            }
+        } else if callee_sym["kind"] == "builtin" or callee_sym["kind"] == "ext" {
+            # builtins: dynamic arity; external symbols: unknown signature
+        } else if se_t_known(callee_sym["type"]) and callee_sym["type"] != se_t_function() {
+            se_error(st, "SHS005", "'" + callee_name + "' is not a function", line, col)
+        }
+    } else if callee != null and callee["type"] == "function" {
+        # calling a function literal directly: (fn(x){...})(1)
+        se_call_arity(st, "<fn>", len(callee["params"]), callee["rest"] != null, se_min_args(callee), args, line, col)
+        se_fn_literal(st, callee)
+    } else {
+        # callee is an arbitrary expression (index/method results): dynamic
+        se_expr(st, callee)
+    }
+
+    let i = 0
+    while i < len(args) {
+        let at = se_expr(st, args[i])
+        if has_anns and args[i] != null {
+            se_check_arg_ann(st, callee_name, callee_sym["anns"], i, at, args[i])
+        }
+        i = i + 1
+    }
+    return se_t_unknown()
+}
+
+# mirrors RUNTIME010 wording
+fn se_call_arity(st, name, params, has_rest, min_args, args, line, col) {
+    let n = len(args)
+    if n < min_args {
+        let what = ""
+        if min_args < params {
+            what = "at least "
+        }
+        se_error(st, "SHS006", "function '" + name + "' expects " + what + string(min_args) + " argument" + se_pl(min_args) + ", got " + string(n), line, col)
+        return
+    }
+    if has_rest == false and n > params {
+        se_error(st, "SHS006", "function '" + name + "' expects at most " + string(params) + " argument" + se_pl(params) + ", got " + string(n), line, col)
+    }
+}
+
+fn se_check_arg_ann(st, fname, anns, idx, at, argnode) {
+    if idx >= len(anns) {
+        return
+    }
+    let want = se_ann_type(anns[idx])
+    if se_t_known(want) and se_t_known(at) and want != at {
+        se_warn(st, "SHS012", "argument " + string(idx + 1) + " of '" + fname + "' is declared '" + anns[idx] + "' but gets '" + at + "'", argnode["line"], argnode["col"])
+    }
+}
+
+# --- statements ----------------------------------------------------------------------
+
+fn se_stmt(st, node) {
+    if node == null {
+        return
+    }
+    let t = node["type"]
+    if t == "const" {
+        se_stmt_const(st, node)
+        return
+    }
+    if t == "func" {
+        se_stmt_func(st, node)
+        return
+    }
+    if t == "expression" {
+        se_expr(st, node["expr"])
+        return
+    }
+    if t == "if" {
+        se_expr(st, node["condition"])
+        se_walk_block(st, node["then"])
+        let els = node["else"]
+        if els != null {
+            if els["type"] == "if" {
+                se_stmt(st, els)
+            } else {
+                se_walk_block(st, els)
+            }
+        }
+        return
+    }
+    if t == "while" {
+        se_expr(st, node["condition"])
+        st["loopdepth"] = st["loopdepth"] + 1
+        se_walk_block(st, node["body"])
+        st["loopdepth"] = st["loopdepth"] - 1
+        return
+    }
+    if t == "for" {
+        se_push_scope(st)
+        se_expr(st, node["init"])
+        se_expr(st, node["condition"])
+        se_expr(st, node["increment"])
+        st["loopdepth"] = st["loopdepth"] + 1
+        se_walk_block(st, node["body"])
+        st["loopdepth"] = st["loopdepth"] - 1
+        se_pop_scope(st)
+        return
+    }
+    if t == "for_in" {
+        se_push_scope(st)
+        se_expr(st, node["iterable"])
+        se_bind(st, node["variable"], "var", se_t_unknown(), true, node["line"])
+        st["loopdepth"] = st["loopdepth"] + 1
+        se_walk_block(st, node["body"])
+        st["loopdepth"] = st["loopdepth"] - 1
+        se_pop_scope(st)
+        return
+    }
+    if t == "return" {
+        if len(st["fnstack"]) == 0 {
+            se_error(st, "SHS008", "return outside function", node["line"], node["col"])
+        } else {
+            let vt = se_expr(st, node["value"])
+            let fname = st["fnstack"][len(st["fnstack"]) - 1]
+            let fnode = st["curfn"]
+            if fnode != null and fnode.has("ret_ann") and fnode["ret_ann"] != null {
+                let want = se_ann_type(fnode["ret_ann"])
+                if se_t_known(want) and se_t_known(vt) and want != vt {
+                    se_error(st, "SHS010", "type mismatch: '" + fname + "' is declared to return '" + fnode["ret_ann"] + "' but returns '" + vt + "'", node["line"], node["col"])
+                }
+            }
+        }
+        return
+    }
+    if t == "break" {
+        if st["loopdepth"] == 0 {
+            se_error(st, "SHS009", "break outside loop", node["line"], node["col"])
+        }
+        return
+    }
+    if t == "continue" {
+        if st["loopdepth"] == 0 {
+            se_error(st, "SHS009", "continue outside loop", node["line"], node["col"])
+        }
+        return
+    }
+    if t == "match" {
+        se_expr(st, node["value"])
+        let cases = node["cases"]
+        let i = 0
+        while i < len(cases) {
+            se_expr(st, cases[i]["pattern"])
+            let body = cases[i]["body"]
+            if body != null and body["type"] == "block" {
+                se_walk_block(st, body)
+            } else {
+                se_expr(st, body)
+            }
+            i = i + 1
+        }
+        let dflt = node["default"]
+        if dflt != null and dflt["type"] == "block" {
+            se_walk_block(st, dflt)
+        } else {
+            se_expr(st, dflt)
+        }
+        return
+    }
+    if t == "import" {
+        return # names bound during collection
+    }
+    if t == "try" {
+        se_walk_block(st, node["try_body"])
+        if node["error_var"] != null {
+            se_bind(st, node["error_var"], "var", se_t_unknown(), true, node["line"])
+        }
+        se_walk_block(st, node["catch_body"])
+        return
+    }
+    if t == "defer" {
+        se_walk_block(st, node["body"])
+        return
+    }
+    if t == "struct" or t == "enum" or t == "trait" or t == "impl" {
+        # reserved-inert declarations: production parses but never executes
+        # them, and their bodies are field/variant syntax, not statements
+        # (an enum variant name is not a variable read). Nothing to check.
+        return
+    }
+    return
+}
+
+# let / const declarations
+fn se_stmt_const(st, node) {
+    let name = node["name"]
+    let line = node["line"]
+    let col = node["col"]
+    let want = se_ann_type(node["type_ann"])
+    let is_const = node["decl_kw"] == "const"
+    let v = node["value"]
+    let vt = se_t_unknown()
+    if v != null and v["type"] == "function" {
+        # a function literal initializer: bind the name first (with arity, so
+        # call sites are validated) so its body can recurse through it
+        # (runtime late-binding semantics)
+        let arity = [len(v["params"]), v["rest"] != null, se_min_args(v)]
+        let prev = se_bind(st, name, "func", se_t_function(), false, line)
+        let sc = st["scopes"][string(st["sn"] - 1)]
+        if sc.has(name) {
+            sc[name]["arity"] = arity
+            sc[name]["anns"] = v["param_types"]
+        }
+        se_dup_check(st, name, prev, line, col)
+        se_fn_literal(st, v)
+        vt = se_t_function()
+    } else {
+        vt = se_expr(st, v)
+    }
+    # declared annotation enforcement (error: a static contradiction)
+    if se_t_known(want) and se_t_known(vt) and want != vt {
+        se_error(st, "SHS010", "type mismatch: '" + name + "' is declared '" + node["type_ann"] + "' but initialized with '" + vt + "'", line, col)
+    }
+    let eff = vt
+    if se_t_known(want) {
+        eff = want
+    }
+    if v != null and v["type"] == "function" {
+        # keep the pre-bound callable; annotation enforcement does not apply
+        let sc = st["scopes"][string(st["sn"] - 1)]
+        sc[name]["mutable"] = false
+        return
+    }
+    let kind = "var"
+    if is_const {
+        kind = "const"
+    }
+    let prev = se_bind(st, name, kind, eff, kind != "const", line)
+    se_dup_check(st, name, prev, line, col)
+}
+
+fn se_dup_check(st, name, prev, line, col) {
+    if prev != null {
+        se_warn(st, "SHS002", "duplicate declaration of '" + name + "' in this scope", line, col)
+    }
+}
+
+# `fn` declarations. Top-level declarations were pre-bound and registered by
+# the collection pass; the checking pass updates their binding and walks the
+# body. Nested declarations bind in the current scope (runtime supports them;
+# the scalar MIR profile rejects them, see mir.mz).
+fn se_stmt_func(st, node) {
+    let name = node["name"]
+    let line = node["line"]
+    let col = node["col"]
+    let top_level = len(st["fnstack"]) == 0
+    if top_level {
+        let sc = st["scopes"]["0"]
+        let sym = sc[name]
+        if sym != null {
+            sym["kind"] = "func"
+            sym["type"] = se_t_function()
+            sym["mutable"] = false
+            sym["arity"] = [len(node["params"]), node["rest"] != null, se_min_args(node)]
+            sym["anns"] = node["param_types"]
+        } else {
+            # unreachable via se_check (collection pre-binds), kept for
+            # direct single-pass use
+            sc[name] = {"kind": "func", "type": se_t_function(), "mutable": false,
+                        "arity": [len(node["params"]), node["rest"] != null, se_min_args(node)],
+                        "anns": node["param_types"], "line": line}
+        }
+    } else {
+        let prev = se_bind(st, name, "func", se_t_function(), false, line)
+        se_dup_check(st, name, prev, line, col)
+    }
+    push(st["fnstack"], name)
+    let saved = st["curfn"]
+    st["curfn"] = node
+    se_push_scope(st)
+    se_bind_params(st, node, name)
+    se_walk_block(st, node["body"])
+    se_pop_scope(st)
+    st["curfn"] = saved
+    st["fnstack"].pop()
+}
+
+fn se_walk_block(st, block) {
+    if block == null or block["type"] != "block" {
+        return
+    }
+    let stmts = block["stmts"]
+    let i = 0
+    while i < len(stmts) {
+        se_stmt(st, stmts[i])
+        i = i + 1
+    }
+}
+
+# --- collection pass ------------------------------------------------------------------
+
+# Register every top-level function and pre-bind every top-level declaration
+# name so forward references resolve like the runtime's late binding. Also
+# binds import names.
+fn se_collect(st) {
+    let stmts = st["prog"]["stmts"]
+    let i = 0
+    while i < len(stmts) {
+        let s = stmts[i]
+        if s["type"] == "func" {
+            let name = s["name"]
+            let idx = len(st["fnorder"])
+            push(st["fnorder"], name)
+            push(st["fnodes"], s)
+            st["funcs"][name] = [idx, len(s["params"]), se_one_or_zero(s["rest"] != null), se_min_args(s), s["line"]]
+            let prev = se_prebind(st, name, s["line"])
+            if prev != null {
+                se_warn(st, "SHS002", "duplicate declaration of '" + name + "' in this scope", s["line"], s["col"])
+            }
+        } else if s["type"] == "const" {
+            se_prebind(st, s["name"], s["line"])
+        } else if s["type"] == "import" {
+            if s["alias"] != null {
+                se_prebind(st, s["alias"], s["line"])
+            } else if s["module"] != null and s["select"] == null {
+                # plain `import a.b.c` and `import alias from "pkg"`: binds the
+                # leading name as an external namespace
+                let head = s["module"].split("|")[0]
+                let dotted = head.split(".")
+                se_prebind(st, dotted[0], s["line"])
+            } else if s["select"] != null {
+                # from-import: each selected symbol is external
+                let j = 0
+                while j < len(s["select"]) {
+                    se_prebind(st, s["select"][j], s["line"])
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn se_one_or_zero(b) {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+# --- entry -------------------------------------------------------------------------------
+
+# se_check(prog) -> {"ok", "errors", "warnings", "funcs", "fnorder", "fnodes",
+#                    "stats"}
+fn se_check(prog) {
+    return se_check_with(prog, {})
+}
+
+# se_check_with(prog, extern): extern maps names (typically the top-level
+# functions of imported corpus modules) to anything; they resolve as external
+# functions with unknown signatures.
+fn se_check_with(prog, extern) {
+    let st = se_new(prog)
+    st["extern"] = extern
+    se_push_scope(st) # global scope
+    se_collect(st)
+    let stmts = prog["stmts"]
+    let i = 0
+    while i < len(stmts) {
+        se_stmt(st, stmts[i])
+        i = i + 1
+    }
+    se_pop_scope(st)
+    let stats = {"functions": len(st["fnorder"]), "symbols": st["nsym"], "scopes": st["sn"]}
+    return {"ok": len(st["errs"]) == 0, "errors": st["errs"], "warnings": st["warns"],
+            "funcs": st["funcs"], "fnorder": st["fnorder"], "fnodes": st["fnodes"],
+            "stats": stats}
+}

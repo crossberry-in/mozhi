@@ -1,0 +1,182 @@
+# SHF stage 5/6 tests — MZ-Safe ownership (Phase 1) + loans (Phase 2)
+# verifiers (mir_safety.mz + loan.mz + region.mz + borrow_check.mz).
+#
+# Frozen differential: parity/safety/*.mir.json holds 41 interchange
+# documents (s01-s15 ownership, s16-s34 loans/regions, s35-s41 stage 7
+# loop-precision shapes: re-borrow per iteration, loop-carried loans,
+# nested loops, multi-exit breaks, back-edge ends, post-loop uses, join
+# conflicts);
+# parity/safety/expected.txt holds the NORMATIVE Rust verdicts
+# (tools/safety_oracle over compiler/mir's Phase 1+2 verifier, captured on
+# this machine). This suite asserts the Mozhi port reproduces every
+# verdict byte-for-byte without needing cargo. The live differential
+# (Rust vs Mozhi, both executed) is tools/run_safety_differential.py.
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi safe_test.mz
+
+import json
+import mir
+import parser
+import lexer
+import semantic
+import mir_safety
+
+# --- 1. frozen corpus differential ----------------------------------------------
+
+fn read_lines(path) {
+    let text = read_file(path)
+    let lines = []
+    let i = 0
+    let start = 0
+    while i < text.len() {
+        if ord(text, i) == 10 {
+            push(lines, slice(text, start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return lines
+}
+
+let expected_lines = read_lines("parity/safety/expected.txt")
+
+let corpus_ok = 0
+let corpus_rej = 0
+let ei = 0
+while ei < expected_lines.len() {
+    let line = expected_lines[ei]
+    # "<name>: accept" | "<name>: reject: <message>"
+    let colon = 0
+    let ci = 0
+    while ci < line.len() {
+        if ord(line, ci) == 58 {
+            colon = ci
+            ci = line.len()
+        }
+        ci = ci + 1
+    }
+    let name = slice(line, 0, colon)
+    let verdict = slice(line, colon + 2, line.len())
+    let doc = json.parse(read_file("parity/safety/" + name))
+    let r = msf_verify(doc)
+    if slice(verdict, 0, 6) == "accept" {
+        corpus_ok = corpus_ok + 1
+        assert_eq(r.ok, true, "corpus " + name + ": expected accept")
+        if r.error != "" {
+            fail("corpus " + name + ": accept carries an error: " + r.error)
+        }
+    } else {
+        corpus_rej = corpus_rej + 1
+        assert_eq(r.ok, false, "corpus " + name + ": expected reject")
+        let msg = slice(verdict, 8, verdict.len())
+        assert_eq(r.error, msg, "corpus " + name + ": exact normative message")
+    }
+    ei = ei + 1
+}
+assert_eq(corpus_ok + corpus_rej, 41, "corpus: all 41 documents checked")
+assert_eq(corpus_ok, 15, "corpus: fifteen accepts (2 ownership + 9 loan forms + 4 stage 7 loop shapes)")
+assert_eq(corpus_rej, 26, "corpus: twenty-six rejections (13 ownership + 13 loan/conflict forms incl. 3 stage 7 loop shapes)")
+
+# --- 2. the accept/reject matrix, in-memory -------------------------------------
+
+fn doc_with(version, slots, insts, term) {
+    return {"format": "mozhi-mir-interchange", "version": version, "entry": 0,
+            "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": slots,
+         "blocks": [{"instructions": insts, "term": term}]}]}
+}
+
+# scalar fast path: a v1 scalar module verifies with no ownership dataflow
+let scalar = doc_with(1, ["Number"], [
+    {"op": "const", "dst": 0, "value": {"int": 1}},
+    {"op": "neg", "dst": 0, "src": 0}],
+    {"op": "return", "slot": 0})
+assert_eq(msf_verify(scalar).ok, true, "matrix: scalar fast path accepts")
+
+# a lowered frontend module (no version field -> v1 semantics) verifies
+let lr = lx_lex("fn f(n) { return n + 1 }\necho(f(2))\n")
+let pr = pa_parse(lr[0])
+let sem = se_check(pr[0])
+let low = ml_lower(pr[0], sem)
+assert_eq(low.ok, true, "matrix: parity-style module lowers")
+assert_eq(msf_verify(low.module).ok, true, "matrix: lowered module verifies")
+
+# move transfers: after the move the source must not drop again (s03 family)
+let moved = doc_with(2, ["Owned:Number", "Owned:Number", "Number"], [
+    {"op": "alloc_owned", "dst": 0, "type": "Number"},
+    {"op": "move", "dst": 1, "src": 0},
+    {"op": "drop", "slot": 1},
+    {"op": "const", "dst": 2, "value": {"int": 0}}],
+    {"op": "return", "slot": 2})
+assert_eq(msf_verify(moved).ok, true, "matrix: move+drop of the destination accepts")
+
+# drop at a join where BOTH paths keep the value: accept
+let both_keep = {"format": "mozhi-mir-interchange", "version": 2, "entry": 0, "strings": [], "functions": [
+    {"name": "__entry", "params": 0, "slots": ["Owned:Number", "Bool", "Number"],
+     "blocks": [
+       {"instructions": [
+           {"op": "alloc_owned", "dst": 0, "type": "Number"},
+           {"op": "const", "dst": 1, "value": {"bool": true}},
+           {"op": "const", "dst": 2, "value": {"int": 0}}],
+         "term": {"op": "branch", "cond": 1, "yes": 1, "no": 2}},
+       {"instructions": [], "term": {"op": "jump", "block": 3}},
+       {"instructions": [], "term": {"op": "jump", "block": 3}},
+       {"instructions": [{"op": "drop", "slot": 0}], "term": {"op": "return", "slot": 2}}]}]}
+assert_eq(msf_verify(both_keep).ok, true, "matrix: drop at join with both paths live accepts")
+
+# drop at a join where ONE path moved the value: MZS005 with location
+let rjoin = msf_verify({
+    "format": "mozhi-mir-interchange", "version": 2, "entry": 0, "strings": [], "functions": [
+        {"name": "__entry", "params": 0, "slots": ["Owned:Number", "Bool", "Number", "Owned:Number"],
+         "blocks": [
+           {"instructions": [
+               {"op": "alloc_owned", "dst": 0, "type": "Number"},
+               {"op": "const", "dst": 1, "value": {"bool": true}},
+               {"op": "const", "dst": 2, "value": {"int": 0}}],
+             "term": {"op": "branch", "cond": 1, "yes": 1, "no": 2}},
+           {"instructions": [{"op": "move", "dst": 3, "src": 0}], "term": {"op": "jump", "block": 3}},
+           {"instructions": [], "term": {"op": "jump", "block": 3}},
+           {"instructions": [{"op": "drop", "slot": 0}], "term": {"op": "return", "slot": 2}}]}]})
+assert_eq(rjoin.ok, false, "matrix: drop at join after one-path move rejects")
+assert_eq(rjoin.error, "MZS005: drop of moved value (function '__entry', block 3, instruction 0)", "matrix: join rejection carries MZS005 and location")
+
+# --- 3. version gates -------------------------------------------------------------
+
+let owned_tag = "Owned:Number"
+let v1doc = doc_with(1, [owned_tag, "Number"], [
+    {"op": "const", "dst": 1, "value": {"int": 0}}],
+    {"op": "return", "slot": 1})
+let rv1 = msf_verify(v1doc)
+assert_eq(rv1.ok, false, "gates: v1 rejects Owned tags")
+assert_eq(rv1.error, "MIR002: interchange: unknown type 'Owned:Number'", "gates: v1 rejection is the decode-class error")
+
+let v2doc = doc_with(2, [owned_tag, "Number"], [
+    {"op": "const", "dst": 1, "value": {"int": 0}}],
+    {"op": "return", "slot": 1})
+assert_eq(msf_verify(v2doc).ok, true, "gates: v2 accepts the Owned tag (no memory ops yet)")
+
+# --- 4. drop elaboration ------------------------------------------------------------
+
+let leak = doc_with(2, ["Owned:Number", "Number"], [
+    {"op": "alloc_owned", "dst": 0, "type": "Number"},
+    {"op": "const", "dst": 1, "value": {"int": 0}}],
+    {"op": "return", "slot": 1})
+assert_eq(msf_verify(leak).ok, true, "elab: raw leaking module verifies (drops are runtime-elaborated)")
+let elab = msf_elaborate_drops(leak)
+assert_eq(elab.dropped, 1, "elab: exactly one drop inserted")
+let insts = elab.prog.functions[0].blocks[0].instructions
+assert_eq(insts[insts.len() - 1].op, "drop", "elab: drop inserted before the return")
+assert_eq(insts[insts.len() - 1].slot, 0, "elab: drop targets the owned slot")
+assert_eq(msf_verify(elab.prog).ok, true, "elab: elaborated module still verifies")
+
+# elaborated flow: alloc -> move -> return; drop lands on the DESTINATION
+let flow = doc_with(2, ["Owned:Number", "Owned:Number", "Number"], [
+    {"op": "alloc_owned", "dst": 0, "type": "Number"},
+    {"op": "move", "dst": 1, "src": 0},
+    {"op": "const", "dst": 2, "value": {"int": 0}}],
+    {"op": "return", "slot": 2})
+let elab2 = msf_elaborate_drops(flow)
+assert_eq(elab2.dropped, 1, "elab: ownership followed through the move")
+assert_eq(elab2.prog.functions[0].blocks[0].instructions[3].slot, 1, "elab: drop targets the moved-to slot")
+
+echo("safe_test: all assertions passed")

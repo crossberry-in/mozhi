@@ -1,0 +1,1200 @@
+# SHF stage 5/6 — MZ-Safe ownership (Phase 1) + loans/regions (Phase 2)
+# verifiers, ported to Mozhi.
+#
+# This is a faithful port of the normative Rust verifier
+# (compiler/mir/src/safety/ownership.rs + safety/loans.rs + the verify()
+# pipeline in compiler/mir/src/lib.rs) so the Mozhi side can accept and
+# judge interchange v2 documents instead of rejecting them by
+# construction.
+#
+# What this module verifies, in the Rust pipeline's exact order:
+#   1. budgets, function count/entry, string/name budgets
+#   2. per function: shape, parameter typing, per-instruction reads/bounds,
+#      the full v2 typing table (incl. copy-of-Owned -> MZS008, ref-handle
+#      misuse -> MZS003/MZS004, one-borrow-per-ref-slot, region budget),
+#      edges, return/branch typing, reachability, greatest-fixed-point
+#      must-init
+#   3. ownership: whole-local states Uninit/Init/Moved/Dropped per Owned
+#      slot, solved as three greatest-fixed-point fact sets (the language
+#      has no 256-bit integers, so facts are boolean arrays indexed by
+#      tracked slot), then the walk-with-checks emitting MZS-coded errors
+#   4. loans (stage 6, borrow_check.mz + loan.mz + region.mz): NLL-style
+#      loan validity and conflict relevance over Ref slots, reusing the
+#      ownership fact sets for owner initialization
+#
+# Error strings mirror the Rust ones byte-for-byte (same wording, same
+# `CODE: message (function 'f', block b, instruction i)` shape) so the
+# differential against the Rust oracle is textual.
+#
+# Phase-2 boundary: Ref slots are function-local loan handles — they cannot
+# be parameters (typing), call arguments or returns (MZS004), and a ref
+# slot holds at most one loan. Owned values still cannot be parameters,
+# call arguments, or return values. Scalar-only modules take the fast path
+# (no dataflow).
+#
+# Prefix: `msf_`.
+
+import mir_check
+import borrow_check
+import region
+
+# --- budgets (mirror compiler/mir/src/lib.rs MAX_*) ---------------------------
+
+fn msf_max_functions() { return 256 }
+fn msf_max_slots() { return 256 }
+fn msf_max_params() { return 32 }
+fn msf_max_blocks() { return 4096 }
+fn msf_max_insts() { return 100000 }
+fn msf_max_strings() { return 1024 }
+fn msf_max_string() { return 65536 }
+fn msf_max_string_bytes() { return 1048576 }
+
+# --- type tags (interchange.rs ty_of_name) -------------------------------------
+
+fn msf_scalar_ok(inner) {
+    return inner == "Number" or inner == "Bool" or inner == "String"
+}
+
+# Slot type tag validity for the given interchange version. Version 1
+# rejects the Owned and Ref families exactly like the v1 decoder.
+fn msf_type_ok(name, version) {
+    if name == "Number" { return true }
+    if name == "Bool" { return true }
+    if name == "String" { return true }
+    if version >= 2 and name.len() > 6 {
+        let prefix = slice(name, 0, 6)
+        if prefix == "Owned:" {
+            return msf_scalar_ok(slice(name, 6, name.len()))
+        }
+    }
+    if version >= 2 {
+        return rg_ref_parts(name) != ""
+    }
+    return false
+}
+
+fn msf_is_owned(name) {
+    return name.len() > 6 and slice(name, 0, 6) == "Owned:"
+}
+
+fn msf_is_ref(name) {
+    return rg_is_ref(name)
+}
+
+# --- structural queries (v2 opcode set; superset of mir_model) -----------------
+
+# dst slot of an instruction; -1 when the opcode writes nothing.
+fn msf_dst(inst) {
+    let op = inst.op
+    if op == "print" { return -1 }
+    if op == "drop" { return -1 }
+    if op == "end_borrow" { return -1 }
+    return inst.dst
+}
+
+# Slots read by the instruction (Move reads its source; Drop consumes;
+# borrow ops consume their owner through the loan pass instead).
+fn msf_uses(inst) {
+    let op = inst.op
+    if op == "copy" or op == "truthy" or op == "not" or op == "neg" or op == "print" {
+        return [inst.src]
+    }
+    if op == "move" { return [inst.src] }
+    if op == "drop" { return [] }
+    if op == "alloc_owned" { return [] }
+    if op == "borrow_shared" or op == "borrow_mut" { return [] }
+    if op == "read_ref" { return [inst["ref"]] }
+    if op == "end_borrow" { return [inst["ref"]] }
+    if mc_is_bin(op) { return [inst.lhs, inst.rhs] }
+    if op == "call" { return inst.args }
+    return []
+}
+
+fn msf_term_uses(term) {
+    if term.op == "return" { return [term.slot] }
+    if term.op == "branch" { return [term.cond] }
+    return []
+}
+
+fn msf_term_edges(term) {
+    if term.op == "jump" { return [term.block] }
+    if term.op == "branch" { return [term.yes, term.no] }
+    return []
+}
+
+# MZS diagnostic with location, byte-identical to Mzs::at in diagnostics.rs.
+fn msf_at(code, msg, f, bi, ii) {
+    return code + ": " + msg + " (function '" + f["name"] + "', block " + string(bi) + ", instruction " + string(ii) + ")"
+}
+
+# --- fact sets (boolean arrays over tracked slot indexes) ----------------------
+
+fn msf_facts(n) {
+    let v = []
+    let i = 0
+    while i < n {
+        push(v, false)
+        i = i + 1
+    }
+    return v
+}
+
+fn msf_all(n) {
+    let v = []
+    let i = 0
+    while i < n {
+        push(v, true)
+        i = i + 1
+    }
+    return v
+}
+
+fn msf_copy(v) {
+    let out = []
+    let i = 0
+    while i < v.len() {
+        push(out, v[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn msf_intersect(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() {
+        if a[i] and b[i] {
+            push(out, true)
+        } else {
+            push(out, false)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn msf_eq(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# tracked-slot index of slot id s, or -1
+fn msf_tidx(tracked, s) {
+    let i = 0
+    while i < tracked.len() {
+        if tracked[i] == s {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+# --- net transfer per block (in tracked-index space) ---------------------------
+# ops entries: {"k": "set1"|"set2"|"set4"|"clear1"|"clear4", "s": tracked_idx}
+
+fn msf_net(f, tracked) {
+    let ops = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        let list = []
+        let ii = 0
+        let insts = f.blocks[bi].instructions
+        while ii < insts.len() {
+            let inst = insts[ii]
+            let op = inst.op
+            if op == "move" {
+                let dt = msf_tidx(tracked, inst.dst)
+                let st = msf_tidx(tracked, inst.src)
+                if st >= 0 {
+                    push(list, {"k": "set1", "s": st})
+                    push(list, {"k": "set2", "s": st})
+                    push(list, {"k": "clear4", "s": st})
+                    push(list, {"k": "clear1", "s": st})
+                    push(list, {"k": "clear4", "s": st})
+                }
+                if dt >= 0 {
+                    push(list, {"k": "set1", "s": dt})
+                    push(list, {"k": "set2", "s": dt})
+                    push(list, {"k": "clear4", "s": dt})
+                }
+            } else if op == "drop" {
+                let st = msf_tidx(tracked, inst.slot)
+                if st >= 0 {
+                    push(list, {"k": "clear1", "s": st})
+                    push(list, {"k": "set4", "s": st})
+                }
+            } else if op == "alloc_owned" {
+                let dt = msf_tidx(tracked, inst.dst)
+                if dt >= 0 {
+                    push(list, {"k": "set1", "s": dt})
+                    push(list, {"k": "set2", "s": dt})
+                    push(list, {"k": "clear4", "s": dt})
+                }
+            }
+            ii = ii + 1
+        }
+        push(ops, list)
+        bi = bi + 1
+    }
+    return ops
+}
+
+fn msf_apply(ops, f1, f2, f4) {
+    let o1 = msf_copy(f1)
+    let o2 = msf_copy(f2)
+    let o4 = msf_copy(f4)
+    let i = 0
+    while i < ops.len() {
+        let e = ops[i]
+        let s = e.s
+        if e.k == "set1" { o1[s] = true }
+        if e.k == "set2" { o2[s] = true }
+        if e.k == "set4" { o4[s] = true }
+        if e.k == "clear1" { o1[s] = false }
+        if e.k == "clear4" { o4[s] = false }
+        i = i + 1
+    }
+    return [o1, o2, o4]
+}
+
+# Greatest-fixed-point solve over F1 (Init), F2 (moved-history), F4 (Dropped).
+# Entry facts are all-false: Owned parameters do not exist in Phase 1.
+# Returns ins-facts per block: {"i1": [...], "i2": [...], "i4": [...]} arrays.
+fn msf_solve(f, tracked) {
+    let n = f.blocks.len()
+    let ops = msf_net(f, tracked)
+    let preds = []
+    let bi = 0
+    while bi < n {
+        push(preds, [])
+        bi = bi + 1
+    }
+    bi = 0
+    while bi < n {
+        let edges = msf_term_edges(f.blocks[bi].term)
+        let ei = 0
+        while ei < edges.len() {
+            # array elements copy on read: mutate a copy and write it back
+            let p = preds[edges[ei]]
+            push(p, bi)
+            preds[edges[ei]] = p
+            ei = ei + 1
+        }
+        bi = bi + 1
+    }
+    let outs1 = []
+    let outs2 = []
+    let outs4 = []
+    bi = 0
+    while bi < n {
+        push(outs1, msf_all(tracked.len()))
+        push(outs2, msf_all(tracked.len()))
+        push(outs4, msf_all(tracked.len()))
+        bi = bi + 1
+    }
+    let queue = []
+    let queued = []
+    bi = 0
+    while bi < n {
+        push(queue, bi)
+        push(queued, true)
+        bi = bi + 1
+    }
+    # in-facts are indexed by BLOCK id (not processing order)
+    let i1 = []
+    let i2 = []
+    let i4 = []
+    bi = 0
+    while bi < n {
+        push(i1, msf_facts(tracked.len()))
+        push(i2, msf_facts(tracked.len()))
+        push(i4, msf_facts(tracked.len()))
+        bi = bi + 1
+    }
+    while queue.len() > 0 {
+        let b = pop(queue)
+        queued[b] = false
+        let f1 = []
+        let f2 = []
+        let f4 = []
+        if b == 0 {
+            f1 = msf_facts(tracked.len())
+            f2 = msf_facts(tracked.len())
+            f4 = msf_facts(tracked.len())
+        } else {
+            f1 = msf_all(tracked.len())
+            f2 = msf_all(tracked.len())
+            f4 = msf_all(tracked.len())
+            let pi = 0
+            while pi < preds[b].len() {
+                let p = preds[b][pi]
+                f1 = msf_intersect(f1, outs1[p])
+                f2 = msf_intersect(f2, outs2[p])
+                f4 = msf_intersect(f4, outs4[p])
+                pi = pi + 1
+            }
+        }
+        let out = msf_apply(ops[b], f1, f2, f4)
+        i1[b] = f1
+        i2[b] = f2
+        i4[b] = f4
+        if !msf_eq(out[0], outs1[b]) or !msf_eq(out[1], outs2[b]) or !msf_eq(out[2], outs4[b]) {
+            outs1[b] = out[0]
+            outs2[b] = out[1]
+            outs4[b] = out[2]
+            let edges = msf_term_edges(f.blocks[b].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if !queued[e] {
+                    queued[e] = true
+                    push(queue, e)
+                }
+                ei = ei + 1
+            }
+        }
+    }
+    return {"i1": i1, "i2": i2, "i4": i4}
+}
+
+# --- walk with checks (ownership.rs walk_with_checks) ---------------------------
+
+fn msf_walk(f, tracked, facts) {
+    let n = f.blocks.len()
+    let bi = 0
+    while bi < n {
+        let f1 = msf_copy(facts.i1[bi])
+        let f2 = msf_copy(facts.i2[bi])
+        let f4 = msf_copy(facts.i4[bi])
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            let inst = b.instructions[ii]
+            let op = inst.op
+            if op == "move" {
+                let dt = msf_tidx(tracked, inst.dst)
+                let st = msf_tidx(tracked, inst.src)
+                if st >= 0 {
+                    if !f1[st] {
+                        let msg = ""
+                        let code = ""
+                        if f4[st] {
+                            msg = "move of dropped value"
+                            code = "MZS005"
+                        } else if f2[st] {
+                            msg = "use of moved value"
+                            code = "MZS001"
+                        } else {
+                            msg = "move of uninitialized value"
+                            code = "MZS002"
+                        }
+                        return msf_at(code, msg, f, bi, ii)
+                    }
+                    if dt >= 0 {
+                        f1[dt] = true
+                        f2[dt] = true
+                        f4[dt] = false
+                    }
+                    f1[st] = false
+                    f4[st] = false
+                }
+            } else if op == "drop" {
+                let st = msf_tidx(tracked, inst.slot)
+                if st >= 0 {
+                    if !f1[st] {
+                        let msg = ""
+                        let code = ""
+                        if f4[st] {
+                            msg = "double drop"
+                            code = "MZS005"
+                        } else if f2[st] {
+                            msg = "drop of moved value"
+                            code = "MZS005"
+                        } else {
+                            msg = "drop of uninitialized value"
+                            code = "MZS002"
+                        }
+                        return msf_at(code, msg, f, bi, ii)
+                    }
+                    f1[st] = false
+                    f4[st] = true
+                }
+            } else if op == "alloc_owned" {
+                let dt = msf_tidx(tracked, inst.dst)
+                if dt >= 0 {
+                    f1[dt] = true
+                    f2[dt] = true
+                    f4[dt] = false
+                }
+            } else {
+                # any other read of a tracked slot is an implicit borrow:
+                # not available in Phase 1 (loans arrive in Phase 2)
+                let us = msf_uses(inst)
+                let ui = 0
+                while ui < us.len() {
+                    let ut = msf_tidx(tracked, us[ui])
+                    if ut >= 0 {
+                        return msf_at("MZS008", "Owned value used without an explicit move (implicit borrows arrive in a later phase)", f, bi, ii)
+                    }
+                    ui = ui + 1
+                }
+            }
+            ii = ii + 1
+        }
+        # fail-closed terminator guard (typing already rejects Owned returns
+        # and branch conditions; this defends against future regressions)
+        let tu = msf_term_uses(b.term)
+        let ti = 0
+        while ti < tu.len() {
+            let ut = msf_tidx(tracked, tu[ti])
+            if ut >= 0 {
+                return msf_at("MZS008", "Owned value used without an explicit move (implicit borrows arrive in a later phase)", f, bi, b.instructions.len())
+            }
+            ti = ti + 1
+        }
+        bi = bi + 1
+    }
+    return ""
+}
+
+# --- structural typing (lib.rs verify(), v2 opcode table) -----------------------
+
+fn msf_typecheck(prog, version, errors) {
+    let fns = prog.functions
+    if fns.len() == 0 or fns.len() > msf_max_functions() or prog.entry >= fns.len() {
+        push(errors, "MIR001: invalid function count/entry")
+        return false
+    }
+    if fns[prog.entry].params != 0 {
+        push(errors, "MIR001: entry must take no parameters")
+        return false
+    }
+    if prog.strings.len() > msf_max_strings() {
+        push(errors, "MIR001: too many strings")
+        return false
+    }
+    let string_bytes = 0
+    let si = 0
+    while si < prog.strings.len() {
+        string_bytes = string_bytes + prog.strings[si].len()
+        if prog.strings[si].len() > msf_max_string() or string_bytes > msf_max_string_bytes() {
+            push(errors, "MIR001: string budget exceeded")
+            return false
+        }
+        si = si + 1
+    }
+    let names = []
+    let blocks_total = 0
+    let fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        string_bytes = string_bytes + f.name.len()
+        if string_bytes > msf_max_string_bytes() {
+            push(errors, "MIR001: string/name budget exceeded")
+            return false
+        }
+        if f.name.len() == 0 or f.name.len() > msf_max_string() or mc_has(names, f.name) {
+            push(errors, "MIR001: empty, duplicate or oversized function name")
+            return false
+        }
+        push(names, f.name)
+        if f.slots.len() == 0 or f.slots.len() > msf_max_slots() or f.params > msf_max_params() or f.params > f.slots.len() or f.blocks.len() == 0 {
+            push(errors, "MIR001: invalid slots/parameters/blocks")
+            return false
+        }
+        # slot type tags are decode-equivalent checks (ty_of_name)
+        let sti = 0
+        while sti < f.slots.len() {
+            if !msf_type_ok(f.slots[sti], version) {
+                push(errors, "MIR002: interchange: unknown type '" + f.slots[sti] + "'")
+                return false
+            }
+            sti = sti + 1
+        }
+        if f.params <= f.slots.len() {
+            let pi = 0
+            while pi < f.params {
+                if f.slots[pi] != "Number" {
+                    push(errors, "MIR001: parameters must be Number")
+                    return false
+                }
+                pi = pi + 1
+            }
+        }
+        blocks_total = blocks_total + f.blocks.len()
+        if blocks_total > msf_max_blocks() {
+            push(errors, "MIR001: block budget exceeded")
+            return false
+        }
+        if !msf_function(prog, f, version, errors) {
+            return false
+        }
+        fi = fi + 1
+    }
+    let total_insts = 0
+    fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        let bi = 0
+        while bi < f.blocks.len() {
+            total_insts = total_insts + f.blocks[bi].instructions.len()
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    if total_insts > msf_max_insts() {
+        push(errors, "MIR001: instruction budget exceeded")
+        return false
+    }
+    return true
+}
+
+# Per-function typing + edges + terminator typing + reachability + must-init.
+# Returns true when the function passes; pushes the first error otherwise.
+fn msf_function(prog, f, version, errors) {
+    let ty_ok = f.slots.len() > 0
+    # Phase 2: a ref slot receives at most one loan for its whole lifetime
+    # (mirrors the `borrowed` HashSet in lib.rs verify()).
+    let borrowed = []
+    let bi = 0
+    let insts_total = 0
+    while bi < f.blocks.len() {
+        let b = f.blocks[bi]
+        let ii = 0
+        while ii < b.instructions.len() {
+            insts_total = insts_total + 1
+            let inst = b.instructions[ii]
+            let op = inst.op
+            # reads must be in bounds (Rust: for r in i.reads() { ty(r)? })
+            let us = msf_uses(inst)
+            let ui = 0
+            while ui < us.len() {
+                if us[ui] < 0 or us[ui] >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                ui = ui + 1
+            }
+            # dst must be in bounds (Rust: if let Some(d) = i.dst() { ty(d)? })
+            let dsti = msf_dst(inst)
+            if dsti >= 0 and (dsti < 0 or dsti >= f.slots.len()) {
+                push(errors, "MIR001: slot out of bounds")
+                return false
+            }
+            if op == "move" and inst.dst == inst.src {
+                push(errors, msf_at("MIR001", "move requires distinct destination and source slots", f, bi, ii))
+                return false
+            }
+            # MZ-Safe Phase 2: explicit reference-handle diagnostics, emitted
+            # before the generic signature check so misuse of a Ref slot never
+            # degrades to MIR001 boilerplate (mirror of the pre-pass in lib.rs).
+            if op == "copy" {
+                if msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "copy of a reference is not allowed", f, bi, ii))
+                    return false
+                }
+            } else if op == "move" {
+                if msf_is_ref(f.slots[inst.dst]) or msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "move of a reference is not allowed", f, bi, ii))
+                    return false
+                }
+            } else if op == "drop" {
+                if msf_is_ref(f.slots[inst.slot]) {
+                    push(errors, msf_at("MZS003", "drop of a reference is not allowed; use end_borrow", f, bi, ii))
+                    return false
+                }
+            } else if op == "print" or op == "truthy" or op == "not" or op == "neg" {
+                if msf_is_ref(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, ii))
+                    return false
+                }
+            } else if mc_is_bin(op) {
+                if msf_is_ref(f.slots[inst.lhs]) or msf_is_ref(f.slots[inst.rhs]) {
+                    push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, ii))
+                    return false
+                }
+            } else if op == "call" {
+                let ai = 0
+                while ai < inst.args.len() {
+                    if msf_is_ref(f.slots[inst.args[ai]]) {
+                        push(errors, msf_at("MZS004", "reference escapes into a call argument", f, bi, ii))
+                        return false
+                    }
+                    ai = ai + 1
+                }
+            }
+            if op == "move" {
+                if inst.dst == inst.src {
+                    push(errors, msf_at("MIR001", "move requires distinct destination and source slots", f, bi, ii))
+                    return false
+                }
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.dst] != f.slots[inst.src] or !msf_is_owned(f.slots[inst.src]) {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "drop" {
+                if inst.slot >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if !msf_is_owned(f.slots[inst.slot]) {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "alloc_owned" {
+                if inst.dst >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                let want = "Owned:" + inst.type
+                if !msf_scalar_ok(inst.type) or f.slots[inst.dst] != want {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "borrow_shared" or op == "borrow_mut" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if !rg_region_ok(inst.region) {
+                    push(errors, "MIR001: region id out of range")
+                    return false
+                }
+                if mc_has(borrowed, inst.dst) {
+                    push(errors, msf_at("MZS003", "a reference slot holds at most one borrow (use a fresh slot)", f, bi, ii))
+                    return false
+                }
+                push(borrowed, inst.dst)
+                # the inner scalar comes from the owner's Owned tag (the
+                # borrow opcode itself carries no type — mirror of the
+                # (Type::Ref(inner, kind), Type::Owned(owner)) match)
+                let src_ok = msf_is_owned(f.slots[inst.src])
+                let inner = ""
+                if src_ok {
+                    inner = slice(f.slots[inst.src], 6, f.slots[inst.src].len())
+                }
+                let want_kind = "Shared"
+                if op == "borrow_mut" {
+                    want_kind = "Mut"
+                }
+                let want = rg_ref_name(want_kind, inner)
+                if !src_ok or f.slots[inst.dst] != want {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "read_ref" {
+                if inst.dst >= f.slots.len() or inst["ref"] >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                let inner = rg_ref_inner(f.slots[inst["ref"]])
+                if inner == "" or f.slots[inst.dst] != inner {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "end_borrow" {
+                if inst["ref"] >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if !msf_is_ref(f.slots[inst["ref"]]) {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "copy" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.dst] == f.slots[inst.src] and msf_is_owned(f.slots[inst.src]) {
+                    push(errors, msf_at("MZS008", "copy of non-Copy (Owned) value; ownership transfers with Move", f, bi, ii))
+                    return false
+                }
+                if f.slots[inst.dst] != f.slots[inst.src] {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "const" {
+                if inst.dst >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                let tag = mc_const_tag(inst.value)
+                if tag == "unknown" {
+                    push(errors, "MIR001: bad constant tag")
+                    return false
+                }
+                if tag == "string" and inst.value.string >= prog.strings.len() {
+                    push(errors, "MIR001: bad string index")
+                    return false
+                }
+                if mc_const_type(inst.value) != f.slots[inst.dst] {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if mc_is_bin(op) {
+                if inst.dst >= f.slots.len() or inst.lhs >= f.slots.len() or inst.rhs >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.lhs] != "Number" or f.slots[inst.rhs] != "Number" {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+                let want = "Number"
+                if mc_bin_is_cmp2(op) {
+                    want = "Bool"
+                }
+                if f.slots[inst.dst] != want {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "truthy" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.dst] != "Bool" {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "not" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.dst] != "Bool" or f.slots[inst.src] != "Bool" {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "neg" {
+                if inst.dst >= f.slots.len() or inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if f.slots[inst.dst] != "Number" or f.slots[inst.src] != "Number" {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+            } else if op == "print" {
+                if inst.src >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+            } else if op == "call" {
+                if inst.dst >= f.slots.len() {
+                    push(errors, "MIR001: slot out of bounds")
+                    return false
+                }
+                if inst.function >= prog.functions.len() {
+                    push(errors, "MIR001: bad function ID")
+                    return false
+                }
+                let callee = prog.functions[inst.function]
+                if f.slots[inst.dst] != "Number" {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+                if inst.args.len() != callee.params {
+                    push(errors, "MIR001: instruction type/signature mismatch")
+                    return false
+                }
+                let ai = 0
+                while ai < inst.args.len() {
+                    if inst.args[ai] >= f.slots.len() or f.slots[inst.args[ai]] != "Number" {
+                        push(errors, "MIR001: instruction type/signature mismatch")
+                        return false
+                    }
+                    ai = ai + 1
+                }
+            } else {
+                push(errors, "MIR001: unknown instruction op '" + op + "'")
+                return false
+            }
+            ii = ii + 1
+        }
+        for_edge_check(b.term, f, errors)
+        if len(errors) > 0 {
+            return false
+        }
+        let term = b.term
+        if term.op == "return" {
+            if msf_is_ref(f.slots[term.slot]) {
+                push(errors, msf_at("MZS004", "reference escapes the function via return", f, bi, b.instructions.len()))
+                return false
+            }
+            if f.slots[term.slot] != "Number" {
+                push(errors, "MIR001: return must be Number")
+                return false
+            }
+        }
+        if term.op == "branch" {
+            if msf_is_ref(f.slots[term.cond]) {
+                push(errors, msf_at("MZS003", "reference used as a scalar operand", f, bi, b.instructions.len()))
+                return false
+            }
+            if f.slots[term.cond] != "Bool" {
+                push(errors, "MIR001: branch must be Bool")
+                return false
+            }
+        }
+        bi = bi + 1
+    }
+    msf_reachability(f, errors)
+    if len(errors) > 0 {
+        return false
+    }
+    msf_must_init(f, errors)
+    return len(errors) == 0
+}
+
+# edge bounds (shared shape with mc_module, v2 text)
+fn for_edge_check(term, f, errors) {
+    let edges = msf_term_edges(term)
+    let ei = 0
+    while ei < edges.len() {
+        if edges[ei] >= f.blocks.len() {
+            push(errors, "MIR001: branch outside function")
+        }
+        ei = ei + 1
+    }
+}
+
+# bounded worklist reachability (same contract as mc_module)
+fn msf_reachability(f, errors) {
+    let n = f.blocks.len()
+    let reach = []
+    let i = 0
+    while i < n {
+        push(reach, false)
+        i = i + 1
+    }
+    let queue = [0]
+    let qi = 0
+    while qi < queue.len() {
+        let b = queue[qi]
+        qi = qi + 1
+        if reach[b] {
+            continue
+        }
+        reach[b] = true
+        let edges = msf_term_edges(f.blocks[b].term)
+        let ei = 0
+        while ei < edges.len() {
+            if edges[ei] < n {
+                push(queue, edges[ei])
+            }
+            ei = ei + 1
+        }
+    }
+    i = 0
+    while i < n {
+        if reach[i] == false {
+            push(errors, "MIR001: unreachable block")
+            return
+        }
+        i = i + 1
+    }
+}
+
+# greatest fixed point of forward must-initialization over ALL slot defs
+# (lib.rs: gen-based, entry facts = parameters)
+fn msf_must_init(f, errors) {
+    let n = f.blocks.len()
+    let ns = f.slots.len()
+    let entry = msf_facts(ns)
+    let pi = 0
+    while pi < f.params {
+        entry[pi] = true
+        pi = pi + 1
+    }
+    let gens = []
+    let preds = []
+    let bi = 0
+    while bi < n {
+        let g = msf_facts(ns)
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let d = msf_dst(insts[ii])
+            if d >= 0 {
+                g[d] = true
+            }
+            ii = ii + 1
+        }
+        push(gens, g)
+        push(preds, [])
+        bi = bi + 1
+    }
+    # second pass: all pred lists must exist before edges are collected
+    bi = 0
+    while bi < n {
+        let edges = msf_term_edges(f.blocks[bi].term)
+        let ei = 0
+        while ei < edges.len() {
+            let p = preds[edges[ei]]
+            push(p, bi)
+            preds[edges[ei]] = p
+            ei = ei + 1
+        }
+        bi = bi + 1
+    }
+    let outs = []
+    bi = 0
+    while bi < n {
+        push(outs, msf_all(ns))
+        bi = bi + 1
+    }
+    let queue = []
+    let queued = []
+    bi = 0
+    while bi < n {
+        push(queue, bi)
+        push(queued, true)
+        bi = bi + 1
+    }
+    let ins = []
+    bi = 0
+    while bi < n {
+        push(ins, msf_facts(ns))
+        bi = bi + 1
+    }
+    while queue.len() > 0 {
+        let b = pop(queue)
+        queued[b] = false
+        let input = []
+        if b == 0 {
+            input = msf_copy(entry)
+        } else {
+            input = msf_all(ns)
+            let pidx = 0
+            while pidx < preds[b].len() {
+                input = msf_intersect(input, outs[preds[b][pidx]])
+                pidx = pidx + 1
+            }
+        }
+        let output = msf_copy(input)
+        let gi = 0
+        while gi < ns {
+            if gens[b][gi] {
+                output[gi] = true
+            }
+            gi = gi + 1
+        }
+        ins[b] = input
+        if !msf_eq(output, outs[b]) {
+            outs[b] = output
+            let edges = msf_term_edges(f.blocks[b].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if !queued[e] {
+                    queued[e] = true
+                    push(queue, e)
+                }
+                ei = ei + 1
+            }
+        }
+    }
+    # the walk: reads before def, then terminator reads
+    let bi = 0
+    while bi < n {
+        let defined = msf_copy(ins[bi])
+        let insts = f.blocks[bi].instructions
+        let ii = 0
+        while ii < insts.len() {
+            let us = msf_uses(insts[ii])
+            let ui = 0
+            while ui < us.len() {
+                if !defined[us[ui]] {
+                    push(errors, "MIR001: read before initialization")
+                    return
+                }
+                ui = ui + 1
+            }
+            let d = msf_dst(insts[ii])
+            if d >= 0 {
+                defined[d] = true
+            }
+            ii = ii + 1
+        }
+        let tu = msf_term_uses(f.blocks[bi].term)
+        let ti = 0
+        while ti < tu.len() {
+            if !defined[tu[ti]] {
+                push(errors, "MIR001: uninitialized terminator value")
+                return
+            }
+            ti = ti + 1
+        }
+        bi = bi + 1
+    }
+}
+
+# --- module-level entry points --------------------------------------------------
+
+# Verify a module map (interchange-shaped). Returns {"ok", "error"} where
+# "error" is the first violation's full text (Rust Result<(), String>
+# semantics) or "" when the module verifies.
+fn msf_verify(prog) {
+    # stage 7: the in-memory lowering map carries no version field —
+    # memory-bearing content implies v2 (the same auto-detection the
+    # structural verifier and the writer use; mc_version_of honors an
+    # explicit "version" field when one is present)
+    let version = mc_version_of(prog)
+    let errors = []
+    if !msf_typecheck(prog, version, errors) {
+        return {"ok": false, "error": errors[0]}
+    }
+    # per function: Phase 1 ownership pass, then Phase 2 loan pass. The
+    # loan pass reuses the ownership fact sets, so the two can never
+    # disagree about the state of an Owned slot; the first violation of
+    # the whole pipeline wins (Rust Result semantics).
+    let fi = 0
+    let fns = prog.functions
+    while fi < fns.len() {
+        let f = fns[fi]
+        let tracked = []
+        let si = 0
+        while si < f.slots.len() {
+            if msf_is_owned(f.slots[si]) {
+                push(tracked, si)
+            }
+            si = si + 1
+        }
+        let facts = msf_empty_facts(f)
+        if tracked.len() > 0 {
+            facts = msf_solve(f, tracked)
+            let err = msf_walk(f, tracked, facts)
+            if err != "" {
+                return {"ok": false, "error": err}
+            }
+        }
+        let lerr = bc_check(f, tracked, facts)
+        if lerr != "" {
+            return {"ok": false, "error": lerr}
+        }
+        fi = fi + 1
+    }
+    return {"ok": true, "error": ""}
+}
+
+# Empty per-block ownership fact sets (used when a function has no Owned
+# slots: the loan walk still needs fact-shaped input, and every slot is
+# trivially not-initialized in tracked-index space).
+fn msf_empty_facts(f) {
+    let i1 = []
+    let i2 = []
+    let i4 = []
+    let bi = 0
+    while bi < f.blocks.len() {
+        push(i1, [])
+        push(i2, [])
+        push(i4, [])
+        bi = bi + 1
+    }
+    return {"i1": i1, "i2": i2, "i4": i4}
+}
+
+# Conservative drop elaboration (ownership.rs elaborate_drops): inserts
+# Drop(s) before every return terminator for each tracked slot that is
+# definitely Init at that point, so a leaking function becomes
+# exactly-once-drop on every supported exit edge. Returns the elaborated
+# module and the number of inserted drops. Always re-verify the result.
+fn msf_elaborate_drops(prog) {
+    let fns = []
+    let dropped = 0
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let tracked = []
+        let si = 0
+        while si < f.slots.len() {
+            if msf_is_owned(f.slots[si]) {
+                push(tracked, si)
+            }
+            si = si + 1
+        }
+        if tracked.len() == 0 {
+            push(fns, f)
+            fi = fi + 1
+            continue
+        }
+        let facts = msf_solve(f, tracked)
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let st1 = msf_copy(facts.i1[bi])
+            let st2 = msf_copy(facts.i2[bi])
+            let st4 = msf_copy(facts.i4[bi])
+            let insts = []
+            let ii = 0
+            let binsts = f.blocks[bi].instructions
+            while ii < binsts.len() {
+                let inst = binsts[ii]
+                push(insts, inst)
+                let op = inst.op
+                if op == "move" {
+                    let dt = msf_tidx(tracked, inst.dst)
+                    let sidx = msf_tidx(tracked, inst.src)
+                    if sidx >= 0 {
+                        st1[sidx] = true
+                        st2[sidx] = true
+                        st4[sidx] = false
+                        st1[sidx] = false
+                        st4[sidx] = false
+                    }
+                    if dt >= 0 {
+                        st1[dt] = true
+                        st2[dt] = true
+                        st4[dt] = false
+                    }
+                } else if op == "drop" {
+                    let sidx = msf_tidx(tracked, inst.slot)
+                    if sidx >= 0 {
+                        st1[sidx] = false
+                        st4[sidx] = true
+                    }
+                } else if op == "alloc_owned" {
+                    let dt = msf_tidx(tracked, inst.dst)
+                    if dt >= 0 {
+                        st1[dt] = true
+                        st2[dt] = true
+                        st4[dt] = false
+                    }
+                }
+                ii = ii + 1
+            }
+            let term = f.blocks[bi].term
+            if term.op == "return" {
+                let ti = 0
+                while ti < tracked.len() {
+                    if st1[ti] {
+                        push(insts, {"op": "drop", "slot": tracked[ti]})
+                        dropped = dropped + 1
+                    }
+                    ti = ti + 1
+                }
+            }
+            push(blocks, {"instructions": insts, "term": term})
+            bi = bi + 1
+        }
+        push(fns, {"name": f.name, "params": f.params, "slots": f.slots, "blocks": blocks})
+        fi = fi + 1
+    }
+    let out = {"entry": prog.entry, "strings": prog.strings, "functions": fns}
+    if prog.has("version") {
+        out["version"] = prog.version
+    }
+    return {"prog": out, "dropped": dropped}
+}

@@ -1,0 +1,117 @@
+# SHF stage 5 tests — compiler driver + CLI (driver.mz, mzc.mz).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi driver_test.mz
+
+import mir
+import mir_check
+import mir_interp
+import driver
+
+# mzc.mz is a program (it prints and exits at top level), so the CLI surface
+# itself is exercised through the real binary; the assertions below drive the
+# same code paths in-process via the drv_* functions and the artifacts the
+# CLI writes (see the stage 5 report for the CLI invocation transcript).
+
+# --- 1. the stage matrix ------------------------------------------------------
+
+fn outs_eq(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+let good = drv_compile_source("let x = 2\necho(x)\n", "good.mz")
+assert_eq(good.ok, true, "stages: good source compiles")
+assert_eq(good.stage, "done", "stages: good source reaches done")
+assert_eq(good.errors.len(), 0, "stages: good source has no errors")
+assert_eq(good.stats.lines, 3, "stages: line count includes trailing newline")
+assert_eq(good.stats.functions, 1, "stages: entry function counted")
+assert_eq(good.stats.strings, 0, "stages: no strings")
+
+let badlex = drv_compile_source("let x = ~\n", "badlex.mz")
+assert_eq(badlex.ok, false, "stages: lex error fails")
+assert_eq(badlex.stage, "lex", "stages: stage is lex")
+assert_eq(badlex.errors[0][0], "SHX001", "stages: lexer diagnostic code")
+
+let badparse = drv_compile_source("let x\n", "badparse.mz")
+assert_eq(badparse.ok, false, "stages: parse error fails")
+assert_eq(badparse.stage, "parse", "stages: stage is parse")
+assert_eq(badparse.errors[0][0], "SHP001", "stages: parser diagnostic code")
+assert_eq(badparse.errors[0][2], 1, "stages: parser diagnostic line")
+
+let badsem = drv_compile_source("echo(undefined_thing)\n", "badsem.mz")
+assert_eq(badsem.ok, false, "stages: semantic error fails")
+assert_eq(badsem.stage, "semantic", "stages: stage is semantic")
+assert_eq(badsem.errors[0][0], "SHS001", "stages: semantic diagnostic code")
+assert_eq(badsem.errors[0][2], 1, "stages: semantic diagnostic line")
+
+let badlower = drv_compile_source("let a = [1, 2]\n", "badlower.mz")
+assert_eq(badlower.ok, false, "stages: arrays exceed the scalar profile")
+assert_eq(badlower.stage, "lower", "stages: stage is lower")
+assert_eq(badlower.errors[0][0], "SHM001", "stages: lowering diagnostic code")
+
+# Duplicate declarations: the semantic layer warns (SHS002, the runtime
+# permits them) while the scalar-profile lowering rejects (SHM006, like the
+# production scalar frontend). Both facts surface in one result.
+let warned = drv_compile_source("let x = 1\nlet x = 2\n", "warned.mz")
+assert_eq(warned.ok, false, "stages: duplicate declaration rejected at lowering")
+assert_eq(warned.stage, "lower", "stages: rejection stage is lower")
+assert_eq(warned.errors[0][0], "SHM006", "stages: SHM006 for the duplicate")
+assert_eq(warned.warnings.len(), 1, "stages: SHS002 warning carried alongside")
+assert_eq(warned.warnings[0][0], "SHS002", "stages: warning code preserved")
+
+# --- 2. build: artifact bytes are the in-process interchange ------------------
+
+write_file("/tmp/s5drv_good.mz", "fn double(n) { return n * 2 }\necho(double(21))\n")
+let b0 = drv_build_file("/tmp/s5drv_good.mz", {})
+assert_eq(b0.ok, true, "build: compiles")
+assert_eq(b0.artifact, "/tmp/s5drv_good.mz.mir.json", "build: default artifact path")
+let inproc = ml_to_interchange(b0.module)
+assert_eq(read_file(b0.artifact), inproc, "build: artifact is byte-identical interchange")
+assert_eq(b0.bytes, inproc.len(), "build: byte count matches artifact")
+let v0 = drv_verify_text(read_file(b0.artifact))
+assert_eq(v0.ok, true, "build: artifact verifies")
+assert_eq(v0.stats.functions, 2, "build: artifact stats (entry + double)")
+
+# --- 3. build -O2: artifact verifies and behaves identically ------------------
+
+let b2 = drv_build_file("/tmp/s5drv_good.mz", {"level": "O2"})
+assert_eq(b2.ok, true, "build O2: compiles")
+let v2 = drv_verify_text(read_file(b2.artifact))
+assert_eq(v2.ok, true, "build O2: artifact verifies")
+let r0 = msi_run(b0.module, {})
+let r2 = msi_run(b2.module, {})
+assert_eq(outs_eq(r0.output, r2.output), true, "build O2: same observable output")
+assert_eq(r2.output[0], "42", "build: double(21) is 42")
+
+# --- 4. verify failure modes ---------------------------------------------------
+
+let badj = drv_verify_text("{not json")
+assert_eq(badj.ok, false, "verify: invalid JSON refused")
+assert_eq(badj.errors[0][0], "DRV001", "verify: DRV001 for invalid JSON")
+
+let wrongver = drv_verify_text("{\"format\":\"mozhi-mir-interchange\",\"version\":99,\"entry\":0,\"strings\":[],\"functions\":[]}")
+assert_eq(wrongver.ok, false, "verify: wrong version refused")
+assert_eq(wrongver.errors[0][0], "DRV002", "verify: DRV002 for wrong version")
+
+let notdoc = drv_verify_text("{\"format\":\"something-else\"}")
+assert_eq(notdoc.ok, false, "verify: wrong format refused")
+assert_eq(notdoc.errors[0][0], "DRV003", "verify: DRV003 for wrong format")
+
+# --- 5. build failure surfaces the stage ---------------------------------------
+
+let bio = drv_build_file("/tmp/s5drv_missing.mz", {})
+assert_eq(bio.ok, false, "build: missing input fails")
+assert_eq(bio.stage, "io", "build: io stage for missing input")
+assert_eq(bio.errors[0][0], "CLI001", "build: CLI001 for missing input")
+
+write_file("/tmp/s5drv_bad.mz", "echo(nope)\n")
+let bsem = drv_build_file("/tmp/s5drv_bad.mz", {})
+assert_eq(bsem.ok, false, "build: semantic failure propagates")
+assert_eq(bsem.stage, "semantic", "build: semantic stage named")
+
+echo("driver_test: all assertions passed")

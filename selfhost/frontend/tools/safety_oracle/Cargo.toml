@@ -1,0 +1,13 @@
+[package]
+name = "safety_oracle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Differential oracle only (test tooling, never compiler infrastructure).
+[dependencies]
+mozhi-mir = { path = "../../../../compiler/mir" }
+
+# Detached from the repository workspace: the oracle builds standalone.
+[workspace]

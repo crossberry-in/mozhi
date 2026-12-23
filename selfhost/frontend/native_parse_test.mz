@@ -1,0 +1,115 @@
+# SHF stage 3 — native-parse differential test (native/*.mz).
+#
+# Run: interpreter/build/mozhi selfhost/frontend/native_parse_test.mz
+# (from the selfhost/frontend directory)
+#
+# Parses every file of the Mozhi-implemented compiler backend (native/*.mz)
+# with the SHF lexer + parser and compares the top-level inventory against
+# native_inventory.mz — a frozen snapshot produced by the PRODUCTION C++
+# parser (interpreter/src/parser.cpp, dumped via a local oracle). This is the
+# differential check that the Mozhi frontend agrees with the production
+# parser, function by function and field by field.
+#
+# Ground truth was captured with production ERRORS = 0 on every native file.
+# (std/* and the selfhost sources are covered by selfhost_parse_test.mz; the
+# two-file split keeps each interpreter process inside its memory budget.)
+
+import lexer
+import parser
+import native_inventory
+
+# repo root relative to the run directory (selfhost/frontend)
+let root = "../../"
+
+fn pi_count_defaults(defaults) {
+    let n = 0
+    let i = 0
+    while i < len(defaults) {
+        if defaults[i] != null {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn pi_check_file(inv) {
+    let path = inv["file"]
+    let src = read_file(root + path)
+    let r = lx_lex(src)
+    if inv["lex_clean"] {
+        assert_eq(len(r[1]), 0, path + ": lex clean")
+    }
+    let pr = pa_parse(r[0])
+    if inv["lex_clean"] == false {
+        # std/regex/regex.mz declares `fn match(...)` — `match` is a keyword,
+        # the production parser fails on it; SHF must reproduce the failure
+        assert_eq(len(pr[1]) >= 1, true, path + ": parse errors reproduced")
+        assert_eq(pr[1][0][0], "SHP001", path + ": first error class matches production")
+        return
+    }
+    assert_eq(len(pr[1]), 0, path + ": parse clean")
+    assert_eq(len(pr[0]["stmts"]), inv["stmts"], path + ": top-level statement count")
+
+    let funcs = []
+    let consts = []
+    let imports = []
+    let i = 0
+    while i < len(pr[0]["stmts"]) {
+        let s = pr[0]["stmts"][i]
+        if s["type"] == "func" {
+            push(funcs, s)
+        } else if s["type"] == "const" {
+            push(consts, s)
+        } else if s["type"] == "import" {
+            push(imports, s)
+        }
+        i = i + 1
+    }
+    assert_eq(len(funcs), inv["nfuncs"], path + ": function count")
+    assert_eq(len(consts), inv["nconsts"], path + ": const count")
+    assert_eq(len(imports), inv["nimports"], path + ": import count")
+
+    let j = 0
+    while j < len(funcs) {
+        let f = funcs[j]
+        let exp = inv["funcs"][j]
+        assert_eq(f["name"], exp[0], path + " fn" + string(j) + ": name")
+        assert_eq(len(f["params"]), exp[1], path + " fn" + string(j) + " " + exp[0] + ": param count")
+        if exp[2] == "-" {
+            assert_eq(f["rest"], null, path + " fn" + string(j) + " " + exp[0] + ": no rest param")
+        } else {
+            assert_eq(f["rest"], exp[2], path + " fn" + string(j) + " " + exp[0] + ": rest param name")
+        }
+        assert_eq(pi_count_defaults(f["defaults"]), exp[3], path + " fn" + string(j) + " " + exp[0] + ": default count")
+        if exp[4] == 1 {
+            assert_eq(f["public"], true, path + " fn" + string(j) + " " + exp[0] + ": public")
+        } else {
+            assert_eq(f["public"], false, path + " fn" + string(j) + " " + exp[0] + ": not public")
+        }
+        assert_eq(f["line"], exp[5], path + " fn" + string(j) + " " + exp[0] + ": line")
+        assert_eq(f["body"]["type"], "block", path + " fn" + string(j) + " " + exp[0] + ": body is block")
+        j = j + 1
+    }
+
+    let c = 0
+    while c < len(consts) {
+        assert_eq(consts[c]["name"], inv["consts"][c], path + " const" + string(c) + ": name")
+        c = c + 1
+    }
+    let m = 0
+    while m < len(imports) {
+        assert_eq(imports[m]["module"], inv["imports"][m], path + " import" + string(m) + ": module")
+        m = m + 1
+    }
+}
+
+let k = 0
+while k < len(native_inventory) {
+    if slice(native_inventory[k]["file"], 0, 7) == "native/" {
+        pi_check_file(native_inventory[k])
+    }
+    k = k + 1
+}
+
+echo("native_parse_test: all assertions passed")

@@ -1,0 +1,376 @@
+# SHF stage 4 tests — the semantic analyzer (semantic.mz), tested in Mozhi.
+#
+# Run: interpreter/build/mozhi selfhost/frontend/semantic_test.mz
+# (from the selfhost/frontend directory)
+#
+# Helper ck(src) lexes+parses src with the SHF frontend (zero parse errors
+# expected) and runs the semantic checker. Negative tests assert the exact
+# SHS codes and, where the message mirrors a production runtime text, the
+# message itself.
+
+import lexer
+import parser
+import semantic
+
+fn ck(src) {
+    let r = lx_lex(src)
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, "parse clean: " + src)
+    return se_check(pr[0])
+}
+
+fn codes(r, kind) {
+    let out = []
+    let list = r[kind]
+    let i = 0
+    while i < len(list) {
+        push(out, list[i][0])
+        i = i + 1
+    }
+    return out
+}
+
+fn eq_arr(a, b) {
+    if len(a) != len(b) {
+        return false
+    }
+    let i = 0
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn first_msg(r) {
+    return r["errors"][0][1]
+}
+
+fn first_warn(r) {
+    return r["warnings"][0][1]
+}
+
+# --- 1. lexical scopes and resolution ----------------------------------------------
+
+let r = ck("let g = 10\nfn add(a, b) {\n  let s = a + b + g\n  return s\n}\nlet t = add(1, 2)")
+assert_eq(r["ok"], true, "scope: clean program")
+assert_eq(len(r["warnings"]), 0, "scope: no warnings")
+assert_eq(r["stats"]["functions"], 1, "scope: one top-level function")
+assert_eq(r["stats"]["symbols"] > 0, true, "scope: symbols bound")
+
+# undefined read
+r = ck("echo(nope)")
+assert_eq(r["ok"], false, "scope: undefined read errors")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS001"]), true, "scope: SHS001 code")
+assert_eq(first_msg(r), "Undefined variable: 'nope'", "scope: SHS001 message mirrors NAME001")
+
+# undefined compound-assign target
+r = ck("q += 1")
+assert_eq(r["ok"], false, "scope: undefined compound target")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS001"]), true, "scope: compound target SHS001")
+
+# plain assignment creates a binding (runtime env_assign semantics)
+r = ck("x = 5\necho(x)")
+assert_eq(r["ok"], true, "scope: assignment creates variable")
+
+# if-blocks do NOT introduce scopes (a let inside an if binds outside)
+r = ck("if true {\n  let t = 1\n}\necho(t)")
+assert_eq(r["ok"], true, "scope: if-block let leaks to enclosing scope")
+
+# for loops DO introduce scopes: the loop variable dies with the loop
+r = ck("for i = 0; i < 3; i += 1 {\n  echo(i)\n}\necho(i)")
+assert_eq(r["ok"], false, "scope: C-for variable is scoped to the loop")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS001"]), true, "scope: for variable SHS001")
+
+r = ck("for v in [1, 2] {\n  echo(v)\n}\necho(v)")
+assert_eq(r["ok"], false, "scope: for-in variable is scoped to the loop")
+
+# shadowing: inner scope redeclaration is idiomatic, no diagnostic
+r = ck("let x = 1\nfn f() {\n  let x = 2\n  return x\n}\nlet y = f()")
+assert_eq(r["ok"], true, "scope: shadowing in nested fn is clean")
+assert_eq(len(r["warnings"]), 0, "scope: no shadowing warning")
+
+r = ck("let i = 0\nfor i = 0; i < 3; i += 1 {\n  echo(i)\n}")
+assert_eq(r["ok"], true, "scope: loop var shadowing an outer let is clean")
+
+# forward reference: function called before its declaration (late binding)
+r = ck("let n = later(2)\nfn later(k) {\n  return k + 1\n}")
+assert_eq(r["ok"], true, "scope: forward call resolves via pre-binding")
+
+# global read from inside a function declared before the global
+r = ck("fn readg() {\n  return gv\n}\nlet gv = 7\nlet used = readg()")
+assert_eq(r["ok"], true, "scope: late global read resolves")
+
+# --- 2. duplicate declarations --------------------------------------------------------
+
+r = ck("let a = 1\nlet a = 2\necho(a)")
+assert_eq(r["ok"], true, "dup: duplicate let is not an error (runtime overwrites)")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS002"]), true, "dup: SHS002 warning")
+
+r = ck("const c = 1\nconst c = 2")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS002"]), true, "dup: duplicate const warned")
+
+r = ck("fn f() {}\nfn f() { return 1 }")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS002"]), true, "dup: duplicate top-level fn warned")
+
+r = ck("fn f(a, a) {\n  return a\n}")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS007"]), true, "dup: duplicate parameter SHS007")
+
+r = ck("fn f(x) {\n  let x = 1\n  return x\n}")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS002"]), true, "dup: re-declaring a parameter in the fn scope warns")
+
+r = ck("fn f(x) {\n  let y = x\n  return y\n}\nlet q = f(1)")
+assert_eq(len(r["warnings"]), 0, "dup: reading parameters is clean")
+
+# --- 3. constants -----------------------------------------------------------------------
+
+r = ck("const k = 1\nk = 2")
+assert_eq(r["ok"], true, "const: reassignment permitted at runtime")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS003"]), true, "const: SHS003 warning")
+assert_eq(first_warn(r), "assignment to constant 'k'", "const: message")
+
+r = ck("const k = 1\nk += 1")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS003"]), true, "const: compound assign to const warned")
+
+r = ck("const k = 1\nlet m = k + 1")
+assert_eq(len(r["warnings"]), 0, "const: reading a const is clean")
+
+# let (not const) reassignment is silent
+r = ck("let v = 1\nv = 2")
+assert_eq(len(r["warnings"]), 0, "const: plain let reassignment is clean")
+
+# --- 4. functions and calls ----------------------------------------------------------------
+
+r = ck("nosuchfn(1)")
+assert_eq(r["ok"], false, "call: unknown function errors")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS004"]), true, "call: SHS004 code")
+assert_eq(first_msg(r), "unknown function 'nosuchfn'", "call: SHS004 message")
+
+r = ck("fn f(a, b) {\n  return a\n}\nf(1)")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS006"]), true, "call: too few arguments SHS006")
+assert_eq(first_msg(r), "function 'f' expects 2 arguments, got 1", "call: exact-count wording")
+
+r = ck("fn f(a, b = 2) {\n  return a\n}\nf(1)")
+assert_eq(r["ok"], true, "call: defaulted parameter satisfies minimum")
+
+r = ck("fn f(a, b = 2) {\n  return a\n}\nf()")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS006"]), true, "call: below minimum with defaults")
+assert_eq(first_msg(r), "function 'f' expects at least 1 argument, got 0", "call: at-least wording")
+
+r = ck("fn f(a, b) {\n  return a\n}\nf(1, 2, 3)")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS006"]), true, "call: too many arguments")
+assert_eq(first_msg(r), "function 'f' expects at most 2 arguments, got 3", "call: at-most wording")
+
+r = ck("fn pick(v, ...rest) {\n  return v\n}\npick(1)\npick(1, 2, 3)")
+assert_eq(r["ok"], true, "call: rest parameter absorbs extra arguments")
+
+r = ck("fn pick(v = 0, ...rest) {\n  return v\n}\npick()")
+assert_eq(r["ok"], true, "call: defaulted + rest combination")
+
+r = ck("let n = 1\nn(2)")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS005"]), true, "call: calling a number SHS005")
+assert_eq(first_msg(r), "'n' is not a function", "call: SHS005 message")
+
+r = ck("fn fact(n) {\n  if n <= 1 { return 1 }\n  return n * fact(n - 1)\n}\nlet f6 = fact(6)")
+assert_eq(r["ok"], true, "call: recursion resolves cleanly")
+
+r = ck("fn outer() {\n  return inner()\n}\nfn inner() {\n  return 4\n}\nlet v = outer()")
+assert_eq(r["ok"], true, "call: mutual forward reference resolves")
+
+# function literals: direct call, bound call, arity, recursion via binding
+r = ck("let sq = fn(x) {\n  return x * x\n}\nlet s9 = sq(9)")
+assert_eq(r["ok"], true, "call: fn literal bound and called")
+
+r = ck("let sq = fn(x) {\n  return x * x\n}\nsq(1, 2)")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS006"]), true, "call: fn literal arity checked")
+
+r = ck("let f = fn(n) {\n  if n <= 0 { return 0 }\n  return f(n - 1)\n}\nlet z = f(3)")
+assert_eq(r["ok"], true, "call: fn literal recursion through its own binding")
+
+# closure: a literal reads the enclosing function's local
+r = ck("fn mk(k) {\n  return fn(x) {\n    return x + k\n  }\n}\nlet g = mk(10)")
+assert_eq(r["ok"], true, "call: closures read enclosing scope")
+
+# builtins resolve; user functions shadow builtins
+r = ck("let l = len(\"abc\")\nlet a = push([], 1)")
+assert_eq(r["ok"], true, "call: builtin names resolve")
+
+r = ck("fn len(s) {\n  return 42\n}\nlet l = len(\"x\")")
+assert_eq(r["ok"], true, "call: user fn shadows a builtin")
+
+# --- 5. type checking -----------------------------------------------------------------------
+
+# annotated initializer mismatch (declared contract, error)
+r = ck("let x: int = \"s\"")
+assert_eq(r["ok"], false, "type: annotated init mismatch errors")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS010"]), true, "type: SHS010 code")
+assert_eq(first_msg(r), "type mismatch: 'x' is declared 'int' but initialized with 'String'", "type: init message")
+
+r = ck("let x: int = 1\nlet s: string = \"a\"\nlet b: bool = true")
+assert_eq(r["ok"], true, "type: matching annotations are clean")
+
+# arithmetic on non-numbers (mirrors RUNTIME001 texts)
+r = ck("\"a\" - \"b\"")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS010"]), true, "type: string minus string")
+assert_eq(first_msg(r), "type mismatch: Cannot perform arithmetic on non-numbers", "type: arithmetic message")
+
+r = ck("\"a\" + 1")
+assert_eq(first_msg(r), "type mismatch: Cannot perform arithmetic on non-numbers", "type: string plus number")
+
+r = ck("1 + \"s\"")
+assert_eq(first_msg(r), "type mismatch: Cannot compare numbers with non-numbers", "type: number plus string (left-number message)")
+
+r = ck("1.5 * [1]")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS010"]), true, "type: float times array")
+
+r = ck("\"a\" + \"b\"")
+assert_eq(r["ok"], true, "type: string concatenation is clean")
+
+r = ck("\"a\" < \"b\"")
+assert_eq(r["ok"], true, "type: string ordering is clean")
+
+r = ck("1 < \"s\"")
+assert_eq(first_msg(r), "type mismatch: Cannot compare numbers with non-numbers", "type: number vs string ordering")
+
+r = ck("true < false")
+assert_eq(first_msg(r), "type mismatch: Cannot order boolean values", "type: bool ordering mirrors runtime")
+
+r = ck("null < 1")
+assert_eq(first_msg(r), "type mismatch: Cannot order null values", "type: null ordering mirrors runtime")
+
+r = ck("1 == \"s\"\n\"a\" != 2")
+assert_eq(r["ok"], true, "type: cross-type equality is never an error")
+
+# power is arithmetic
+r = ck("\"s\" ** 2")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS010"]), true, "type: string power")
+
+# unary operators
+r = ck("-\"s\"")
+assert_eq(first_msg(r), "type mismatch: Cannot negate non-number", "type: negate message mirrors runtime")
+
+r = ck("-1\n-2.5")
+assert_eq(r["ok"], true, "type: numeric negation clean")
+
+r = ck("!\"s\"")
+assert_eq(first_msg(r), "type mismatch: Cannot apply '!' to non-boolean", "type: bang message mirrors runtime")
+
+r = ck("!true\nnot false\n!0\n!null")
+assert_eq(r["ok"], true, "type: bang on bool/number/null is accepted")
+
+# not has the same rules
+r = ck("not \"s\"")
+assert_eq(first_msg(r), "type mismatch: Cannot apply '!' to non-boolean", "type: not message")
+
+# variable type change: warning (runtime permits)
+r = ck("let x = 1\nx = \"s\"")
+assert_eq(r["ok"], true, "type: dynamic retype is not an error")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS011"]), true, "type: retype SHS011 warning")
+
+r = ck("let x = 1\nx = 2")
+assert_eq(len(r["warnings"]), 0, "type: same-type reassignment is clean")
+
+# declared return contract
+r = ck("fn f() -> int {\n  return \"s\"\n}")
+assert_eq(r["ok"], false, "type: return annotation mismatch errors")
+assert_eq(first_msg(r), "type mismatch: 'f' is declared to return 'int' but returns 'String'", "type: return message")
+
+r = ck("fn f() -> int {\n  return 3\n}\nfn g() {\n  return null\n}")
+assert_eq(r["ok"], true, "type: matching return and unannotated return are clean")
+
+# declared parameter annotations at call sites (warning: dynamic at runtime)
+r = ck("fn f(x: int) {\n  return x\n}\nf(\"s\")")
+assert_eq(r["ok"], true, "type: argument annotation mismatch warns only")
+assert_eq(eq_arr(codes(r, "warnings"), ["SHS012"]), true, "type: SHS012 code")
+
+r = ck("fn f(x: int) {\n  return x\n}\nf(5)")
+assert_eq(len(r["warnings"]), 0, "type: matching argument annotation is clean")
+
+# condition contexts accept any truthable type (no false positives)
+r = ck("if \"s\" {\n  echo(1)\n}\nwhile 1 {\n  break\n}\nif null {\n  echo(2)\n}")
+assert_eq(r["ok"], true, "type: truthiness conditions are not type errors")
+
+# and/or return bools and accept any operands
+r = ck("let a = 1 < 2 and \"s\"\nlet b = false or 3")
+assert_eq(r["ok"], true, "type: and/or operands unrestricted")
+
+# --- 6. return / break / continue placement ---------------------------------------------
+
+r = ck("return 1")
+assert_eq(r["ok"], false, "flow: top-level return errors")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS008"]), true, "flow: SHS008 code")
+
+r = ck("break")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS009"]), true, "flow: break outside loop SHS009")
+assert_eq(first_msg(r), "break outside loop", "flow: break message")
+
+r = ck("continue")
+assert_eq(first_msg(r), "continue outside loop", "flow: continue message")
+
+r = ck("fn f() {\n  return 1\n}\nlet v = f()")
+assert_eq(r["ok"], true, "flow: return inside fn is clean")
+
+r = ck("fn f() {\n  return\n}")
+assert_eq(r["ok"], true, "flow: bare return inside fn is clean")
+
+r = ck("while true {\n  break\n}\nfor i = 0; i < 3; i += 1 {\n  continue\n}\nfor x in [1] {\n  break\n}")
+assert_eq(r["ok"], true, "flow: break/continue inside loops are clean")
+
+r = ck("fn f() {\n  while true {\n    return 1\n  }\n}")
+assert_eq(r["ok"], true, "flow: return through loop inside fn")
+
+# --- 7. match statements ------------------------------------------------------------------
+
+r = ck("fn cls(v) {\n  match v {\n    1 => \"one\"\n    2 => \"two\"\n    _ => \"other\"\n  }\n}\nlet c = cls(1)")
+assert_eq(r["ok"], true, "match: arms and default checked cleanly")
+
+r = ck("fn cls(v) {\n  match v {\n    1 => nope\n    _ => \"o\"\n  }\n}")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS001"]), true, "match: undefined name inside an arm body")
+
+r = ck("fn cls(v) {\n  match v {\n    1 => {\n      let t = 1\n      return t\n    }\n    _ => 0\n  }\n}")
+assert_eq(r["ok"], true, "match: block arm bodies walk cleanly")
+
+# --- 8. imports ------------------------------------------------------------------------------
+
+r = ck("import math\nlet r2 = math.sqrt(2)")
+assert_eq(r["ok"], true, "import: module namespace binds the head name")
+
+r = ck("from math import sqrt, floor\nlet r3 = sqrt(4)")
+assert_eq(r["ok"], true, "import: from-import binds selected names")
+
+r = ck("import json as j\nlet r4 = j.parse(\"{}\")")
+assert_eq(r["ok"], true, "import: alias import binds the alias")
+
+r = ck("import helper from \"some-package\"\nlet v = helper()")
+assert_eq(r["ok"], true, "import: package import binds the alias")
+
+# --- 9. reserved-inert declarations -----------------------------------------------------------
+
+r = ck("struct P {\n  x = 1\n}\nenum E {\n  A\n}\ntrait T {\n  base = 1\n}\nimpl T for P {\n  fn m() {\n    return 1\n  }\n}")
+assert_eq(r["ok"], true, "inert: struct/enum/trait/impl bodies walk cleanly")
+
+r = ck("try {\n  echo(1)\n}\ndefer {\n  echo(2)\n}")
+assert_eq(r["ok"], true, "inert: bare try and defer walk cleanly")
+
+r = ck("try {\n  echo(missing)\n}")
+assert_eq(eq_arr(codes(r, "errors"), ["SHS001"]), true, "inert: undefined name inside try body")
+
+# --- 10. result shape --------------------------------------------------------------------------
+
+r = ck("fn alpha() {\n  return 1\n}\nfn beta(q, ...more) {\n  return q\n}\nfn gamma(a, b = 1, c = 2) {\n  return a\n}")
+assert_eq(r["ok"], true, "shape: multi-function program is clean")
+assert_eq(eq_arr(r["fnorder"], ["alpha", "beta", "gamma"]), true, "shape: program-order function list")
+assert_eq(r["funcs"]["alpha"][0], 0, "shape: alpha index 0")
+assert_eq(r["funcs"]["beta"][1], 1, "shape: beta named-param count (rest is separate)")
+assert_eq(r["funcs"]["beta"][2], 1, "shape: beta has rest")
+assert_eq(r["funcs"]["gamma"][3], 1, "shape: gamma min args 1")
+assert_eq(r["funcs"]["gamma"][4] > 0, true, "shape: gamma line recorded")
+
+r = ck("let x = 1\nx = \"s\"\nlet y = nope()")
+assert_eq(len(r["errors"]), 1, "shape: one error")
+assert_eq(len(r["warnings"]), 1, "shape: one warning")
+assert_eq(r["ok"], false, "shape: ok is false with errors")
+
+echo("semantic_test: all assertions passed")

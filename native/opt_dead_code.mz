@@ -30,6 +30,17 @@ fn odc_module(prog) {
         let bi = 0
         while bi < f.blocks.len() {
             let b = f.blocks[bi]
+            # The terminator's reads belong to the BLOCK, not to any one
+            # instruction: collecting them inside the instruction loop used
+            # to skip empty blocks entirely, so a value whose only reads were
+            # `return s` / `branch c` terminators of empty blocks counted as
+            # dead and was deleted (found by the stage 5 equivalence tests).
+            let tu = mop_term_uses(b.term)
+            let ti = 0
+            while ti < tu.len() {
+                if !odc_has(used, tu[ti]) { used.push(tu[ti]) }
+                ti = ti + 1
+            }
             let ii = 0
             while ii < b.instructions.len() {
                 let us = mop_uses(b.instructions[ii])
@@ -37,12 +48,6 @@ fn odc_module(prog) {
                 while ui < us.len() {
                     if !odc_has(used, us[ui]) { used.push(us[ui]) }
                     ui = ui + 1
-                }
-                let tu = mop_term_uses(b.term)
-                let ti = 0
-                while ti < tu.len() {
-                    if !odc_has(used, tu[ti]) { used.push(tu[ti]) }
-                    ti = ti + 1
                 }
                 ii = ii + 1
             }

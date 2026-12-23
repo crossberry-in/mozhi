@@ -1,0 +1,242 @@
+# SHF stage 1 tests — lexer written in Mozhi, tested in Mozhi.
+#
+# Run: interpreter/build/mozhi selfhost/frontend/lexer_test.mz
+# Convention follows tests/*.test.mz: assert_eq(actual, expected, msg).
+
+import lexer
+
+# --- 1. keywords vs identifiers ----------------------------------------------
+
+let r = lx_lex("fn let if while struct enum foobar _x9")
+assert_eq(len(r[1]), 0, "kw: no errors")
+assert_eq(r[0][0][0], "keyword", "kw: fn is keyword")
+assert_eq(r[0][0][1], "fn", "kw: fn value")
+assert_eq(r[0][3][0], "keyword", "kw: while is keyword")
+assert_eq(r[0][4][0], "keyword", "kw: struct reserved-inert keyword")
+assert_eq(r[0][5][1], "enum", "kw: enum value")
+assert_eq(r[0][6][0], "ident", "kw: foobar is ident")
+assert_eq(r[0][7][1], "_x9", "kw: underscore ident")
+assert_eq(r[0][8][0], "eof", "kw: eof terminates")
+
+# --- 2. numbers --------------------------------------------------------------
+
+r = lx_lex("42 2.5 2e3 2E3 2e+3 1.5e-2 2e 1. x")
+assert_eq(len(r[1]), 0, "num: no errors")
+assert_eq(r[0][0][0], "int", "num: 42 int")
+assert_eq(r[0][0][1], "42", "num: 42 value")
+assert_eq(r[0][1][0], "float", "num: 2.5 float")
+assert_eq(r[0][1][1], "2.5", "num: 2.5 value")
+assert_eq(r[0][2][0], "float", "num: 2e3 float")
+assert_eq(r[0][2][1], "2e3", "num: 2e3 value")
+assert_eq(r[0][4][1], "2e+3", "num: signed exponent value")
+assert_eq(r[0][5][1], "1.5e-2", "num: frac exponent value")
+assert_eq(r[0][6][0], "int", "num: 2e without digits is int 2")
+assert_eq(r[0][6][1], "2", "num: 2e int value")
+assert_eq(r[0][7][0], "ident", "num: trailing e is ident")
+assert_eq(r[0][8][0], "int", "num: 1. without digit is int 1")
+assert_eq(r[0][9][0], "op", "num: lone dot is op")
+assert_eq(r[0][9][1], ".", "num: lone dot value")
+
+# --- 3. strings and escapes (built with char() to avoid double escapes) ------
+
+let q = char(34)
+let bs = char(92)
+let raw = q + "a" + bs + "n" + q
+r = lx_lex(raw)
+assert_eq(len(r[1]), 0, "str: escape lexes clean")
+assert_eq(r[0][0][0], "string", "str: type")
+assert_eq(r[0][0][1], "a" + "\n", "str: backslash-n becomes newline")
+
+let raw2 = q + "x" + bs + bs + "y" + q
+r = lx_lex(raw2)
+assert_eq(r[0][0][1], "x" + bs + "y", "str: backslash-backslash keeps one")
+
+let raw3 = q + "m" + bs + "q" + q
+r = lx_lex(raw3)
+assert_eq(len(r[1]), 1, "str: unknown escape errors")
+assert_eq(r[1][0][0], "SHX004", "str: unknown escape code")
+assert_eq(r[0][0][1], "mq", "str: unknown escape recovered verbatim")
+
+let raw4 = q + "abc"
+r = lx_lex(raw4)
+assert_eq(len(r[1]), 1, "str: unterminated errors")
+assert_eq(r[1][0][0], "SHX002", "str: unterminated code")
+assert_eq(r[1][0][2], 1, "str: unterminated line")
+
+# --- 4. operators, longest match ---------------------------------------------
+
+r = lx_lex("a ** b c <= d p?.q n??m x+=1 y->z e&&f g||h a!=b")
+assert_eq(len(r[1]), 0, "op: no errors")
+assert_eq(r[0][1][1], "**", "op: power two-char")
+assert_eq(r[0][4][1], "<=", "op: le two-char")
+assert_eq(r[0][7][1], "?.", "op: safe nav")
+assert_eq(r[0][10][1], "??", "op: coalesce")
+assert_eq(r[0][13][1], "+=", "op: compound assign")
+assert_eq(r[0][16][1], "->", "op: arrow")
+assert_eq(r[0][19][1], "&&", "op: and amp")
+assert_eq(r[0][22][1], "||", "op: or pipe")
+assert_eq(r[0][25][1], "!=", "op: ne")
+
+# --- 5. comments --------------------------------------------------------------
+
+r = lx_lex("# line comment\nx // trailing\ny")
+assert_eq(len(r[1]), 0, "cmt: no errors")
+assert_eq(r[0][0][0], "ident", "cmt: x is ident")
+assert_eq(r[0][0][1], "x", "cmt: x after line comment")
+assert_eq(r[0][2][1], "y", "cmt: y after trailing comment")
+
+r = lx_lex("/* a /* b */ c */ x")
+assert_eq(len(r[1]), 0, "cmt: nested block clean")
+assert_eq(len(r[0]), 2, "cmt: only x and eof")
+assert_eq(r[0][0][1], "x", "cmt: x survives nested comment")
+
+r = lx_lex("/* never closed")
+assert_eq(len(r[1]), 1, "cmt: unterminated block errors")
+assert_eq(r[1][0][0], "SHX003", "cmt: unterminated code")
+
+# --- 6. unexpected character --------------------------------------------------
+
+r = lx_lex("a @ b")
+assert_eq(len(r[1]), 1, "err: at sign errors")
+assert_eq(r[1][0][0], "SHX001", "err: unexpected char code")
+assert_eq(r[1][0][2], 1, "err: line recorded")
+assert_eq(r[1][0][3], 3, "err: col recorded")
+assert_eq(r[0][0][1], "a", "err: recovery keeps a")
+assert_eq(r[0][1][1], "b", "err: recovery keeps b")
+
+# --- 7. positions across lines ------------------------------------------------
+
+r = lx_lex("fn main() {\n  let x = 42\n}")
+assert_eq(r[0][0][0], "keyword", "pos: fn first")
+assert_eq(r[0][0][2], 1, "pos: fn line 1")
+assert_eq(r[0][0][3], 1, "pos: fn col 1")
+assert_eq(r[0][1][1], "main", "pos: main value")
+assert_eq(r[0][1][3], 4, "pos: main col 4")
+assert_eq(r[0][6][0], "keyword", "pos: let on line 2")
+assert_eq(r[0][6][2], 2, "pos: let line 2")
+assert_eq(r[0][6][3], 3, "pos: let col 3")
+assert_eq(r[0][9][0], "int", "pos: 42 token")
+assert_eq(r[0][9][3], 11, "pos: 42 col 11")
+assert_eq(r[0][11][1], "}", "pos: close brace line 3")
+assert_eq(r[0][11][2], 3, "pos: brace line 3")
+
+# --- 8. newline collapsing ------------------------------------------------------
+
+r = lx_lex("a\n\n\nb")
+assert_eq(len(r[0]), 4, "nl: a, one newline, b, eof")
+assert_eq(r[0][1][0], "newline", "nl: single collapsed newline")
+assert_eq(r[0][2][1], "b", "nl: b after blank lines")
+
+# --- 9. realistic program end-to-end -------------------------------------------
+
+let prog = "# sample\nfn add(a, b) {\n  return a + b\n}\nlet r = add(2, 3) * 1.5\n"
+r = lx_lex(prog)
+assert_eq(len(r[1]), 0, "prog: no errors")
+assert_eq(r[0][0][0], "keyword", "prog: fn")
+assert_eq(r[0][2][0], "op", "prog: lparen")
+assert_eq(r[0][3][1], "a", "prog: param a")
+assert_eq(r[0][8][0], "newline", "prog: newline after brace")
+assert_eq(r[0][9][0], "keyword", "prog: return")
+assert_eq(r[0][14][1], "}", "prog: close brace")
+assert_eq(r[0][24][1], ")", "prog: rparen of call")
+assert_eq(r[0][26][0], "float", "prog: 1.5 float")
+assert_eq(r[0][27][0], "newline", "prog: final newline")
+assert_eq(r[0][28][0], "eof", "prog: eof last")
+
+# --- 10. fat arrow => (SHF stage 3) --------------------------------------------
+
+r = lx_lex("x => y")
+assert_eq(len(r[1]), 0, "fa: no errors")
+assert_eq(r[0][1][0], "op", "fa: => is op")
+assert_eq(r[0][1][1], "=>", "fa: => value")
+assert_eq(r[0][1][2], 1, "fa: => line")
+assert_eq(r[0][1][3], 3, "fa: => col")
+assert_eq(len(r[0]), 4, "fa: x, =>, y, eof")
+
+r = lx_lex("a == b >= c = d -> e")
+assert_eq(len(r[1]), 0, "fa: neighbours no errors")
+assert_eq(r[0][1][1], "==", "fa: == unaffected")
+assert_eq(r[0][3][1], ">=", "fa: >= unaffected")
+assert_eq(r[0][5][1], "=", "fa: lone = unaffected")
+assert_eq(r[0][7][1], "->", "fa: -> unaffected")
+
+r = lx_lex("match v {\n  1 => \"one\"\n}")
+assert_eq(len(r[1]), 0, "fa: match-shaped source clean")
+assert_eq(r[0][5][1], "=>", "fa: => inside match")
+assert_eq(r[0][5][2], 2, "fa: => on arm line")
+
+# --- 11. ellipsis ... and bare .. (SHF stage 3) ---------------------------------
+
+r = lx_lex("fn f(a, ...rest) { }")
+assert_eq(len(r[1]), 0, "rest: param list clean")
+assert_eq(r[0][5][0], "op", "rest: ellipsis is op")
+assert_eq(r[0][5][1], "...", "rest: ellipsis value")
+assert_eq(r[0][5][3], 9, "rest: ellipsis col")
+assert_eq(r[0][6][1], "rest", "rest: name follows ellipsis")
+
+r = lx_lex("a .. b")
+assert_eq(len(r[1]), 1, "rest: bare .. errors")
+assert_eq(r[1][0][0], "SHX001", "rest: bare .. code")
+assert_eq(r[1][0][2], 1, "rest: bare .. line")
+assert_eq(r[1][0][3], 3, "rest: bare .. col")
+assert_eq(r[0][0][1], "a", "rest: recovery keeps a")
+assert_eq(r[0][1][1], "b", "rest: recovery keeps b")
+
+r = lx_lex("1..2")
+assert_eq(len(r[1]), 1, "rest: 1..2 errors")
+assert_eq(r[0][0][0], "int", "rest: 1 stays int")
+assert_eq(r[0][0][1], "1", "rest: 1 value")
+assert_eq(r[0][1][0], "int", "rest: 2 stays int")
+assert_eq(r[0][1][1], "2", "rest: 2 value")
+
+r = lx_lex("a.b")
+assert_eq(len(r[1]), 0, "rest: single dot clean")
+assert_eq(r[0][1][1], ".", "rest: single dot stays dot")
+
+r = lx_lex("...")
+assert_eq(len(r[1]), 0, "rest: lone ellipsis clean")
+assert_eq(r[0][0][1], "...", "rest: lone ellipsis value")
+assert_eq(r[0][1][0], "eof", "rest: eof after ellipsis")
+
+# --- 12. UTF-8 byte preservation (SHF stage 3) ----------------------------------
+
+let utf_src = "let s = " + q + "héllo wörld" + q
+r = lx_lex(utf_src)
+assert_eq(len(r[1]), 0, "utf: string bytes preserved, no errors")
+assert_eq(r[0][3][0], "string", "utf: string token")
+assert_eq(r[0][3][1], "héllo wörld", "utf: value verbatim")
+assert_eq(r[0][3][3], 9, "utf: byte column tracking")
+
+r = lx_lex("héllo")
+assert_eq(len(r[1]), 2, "utf: one diagnostic per non-ASCII byte")
+assert_eq(r[1][0][0], "SHX001", "utf: non-ASCII byte code")
+assert_eq(r[1][0][2], 1, "utf: diagnostic line")
+assert_eq(r[0][0][1], "h", "utf: ident stops at byte")
+assert_eq(r[0][1][1], "llo", "utf: rest ident recovers")
+
+r = lx_lex("# é\nx")
+assert_eq(len(r[1]), 0, "utf: non-ASCII in comment ignored")
+assert_eq(r[0][0][1], "x", "utf: token after comment")
+
+let raw5 = q + "m" + bs + "é" + q
+r = lx_lex(raw5)
+assert_eq(len(r[1]), 1, "utf: unknown escape with multibyte char errors")
+assert_eq(r[1][0][0], "SHX004", "utf: SHX004 preserved")
+assert_eq(r[0][0][1], "m" + "é", "utf: multibyte escape recovered verbatim")
+
+# --- 13. realistic match/rest program end-to-end ---------------------------------
+
+let prog2 = "fn pick(v, ...rest) {\n  match v {\n    1 => \"one\"\n    2 => { return 2 }\n    _ => \"other\"\n  }\n}\n"
+r = lx_lex(prog2)
+assert_eq(len(r[1]), 0, "prog2: no errors")
+assert_eq(r[0][0][0], "keyword", "prog2: fn keyword")
+assert_eq(r[0][4][1], ",", "prog2: comma before rest")
+assert_eq(r[0][5][1], "...", "prog2: ellipsis in params")
+assert_eq(r[0][10][0], "keyword", "prog2: match keyword")
+assert_eq(r[0][15][1], "=>", "prog2: first arm arrow")
+assert_eq(r[0][20][1], "{", "prog2: block body opens")
+assert_eq(r[0][25][1], "_", "prog2: default arm underscore")
+assert_eq(r[0][26][1], "=>", "prog2: default arm arrow")
+assert_eq(r[0][33][0], "eof", "prog2: eof last")
+
+echo("lexer_test: all assertions passed")

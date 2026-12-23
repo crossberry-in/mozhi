@@ -1,0 +1,237 @@
+# SHF stage 3/4 — dogfooding parse test (selfhost/frontend/*), in three parts.
+#
+# Run (from the selfhost/frontend directory):
+#   interpreter/build/mozhi selfhost_dogfood_test.mz lexparse
+#   interpreter/build/mozhi selfhost_dogfood_test.mz semir
+#   interpreter/build/mozhi selfhost_dogfood_test.mz t1
+#   interpreter/build/mozhi selfhost_dogfood_test.mz t2
+#
+# The Mozhi frontend parses its OWN sources and the resulting top-level
+# inventory is compared against native_inventory.mz (the frozen
+# production-parser snapshot). A parse of parser.mz by parser.mz with zero
+# errors is the self-hosting milestone check for the frontend; since stage 4
+# the semantic analyzer and the MIR lowering parse themselves the same way.
+#
+# The three parts exist because the interpreter does not free per-file ASTs
+# until exit and the package has outgrown one process's memory budget:
+#   lexparse: lexer.mz + parser.mz (+ parser.mz parses itself)
+#   semir:    semantic.mz + mir.mz + mir_check.mz (+ each parses itself)
+#   t1:       lexer_test.mz, parser_test.mz, native_parse_test.mz,
+#             selfhost_parse_test.mz (+ this file parses itself)
+#   t2:       semantic_test.mz, mir_test.mz, corpus_semantic_test.mz,
+#             corpus_lower_test.mz, parity_test.mz
+#   s5:       stage 5 modules + tests self-parse and self-analyze
+#             (driver.mz, mzc.mz, opt.mz, opt_copy_prop.mz, mir_interp.mz,
+#             mir_safety.mz, the two adapter shims; zero semantic errors)
+# (test-file imports are only token streams here — the test files are
+# parsed, not executed, in this harness)
+# std/* is covered by selfhost_parse_test.mz.
+
+import lexer
+import parser
+import native_inventory
+import mir
+import semantic
+
+let root = "../../"
+let part = ""
+let argv = args()
+if len(argv) > 0 {
+    part = argv[0]
+}
+if part != "lexparse" and part != "semir" and part != "t1" and part != "t2" and part != "s5" {
+    echo("usage: mozhi selfhost_dogfood_test.mz <lexparse|semir|t1|t2|s5>")
+    exit(1)
+}
+
+fn part_wants(p, file) {
+    let f = slice(file, len("selfhost/frontend/"), len(file))
+    if p == "lexparse" {
+        return f == "lexer.mz" or f == "parser.mz"
+    }
+    if p == "semir" {
+        return f == "semantic.mz" or f == "mir.mz" or f == "mir_check.mz"
+    }
+    if p == "t1" {
+        return f == "lexer_test.mz" or f == "parser_test.mz" or f == "native_parse_test.mz" or f == "selfhost_parse_test.mz"
+    }
+    # t2: the stage 4 test files (the generated native_inventory.mz is
+    # exercised by the import above)
+    if p == "t2" {
+        return f == "semantic_test.mz" or f == "mir_test.mz" or f == "corpus_semantic_test.mz" or f == "corpus_lower_test.mz" or f == "parity_test.mz"
+    }
+    # s5: the stage 5 modules and their test files
+    return f == "mir_model.mz" or f == "util.mz" or f == "opt_copy_prop.mz" or f == "opt.mz" or f == "mir_interp.mz" or f == "mir_safety.mz" or f == "region.mz" or f == "loan.mz" or f == "borrow_check.mz" or f == "driver.mz" or f == "mzc.mz" or f == "safety_corpus_run.mz" or f == "opt_adapters_test.mz" or f == "opt_test.mz" or f == "opt_equiv_test.mz" or f == "driver_test.mz" or f == "safe_test.mz" or f == "borrow_test.mz" or f == "v2_test.mz" or f == "borrow_src_test.mz" or f == "import_test.mz" or f == "selfhost_pipeline_test.mz" or f == "selfhost_dogfood_test.mz"
+}
+
+fn pi_count_defaults(defaults) {
+    let n = 0
+    let i = 0
+    while i < len(defaults) {
+        if defaults[i] != null {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn pi_check_file(inv) {
+    let path = inv["file"]
+    let src = read_file(root + path)
+    let r = lx_lex(src)
+    assert_eq(len(r[1]), 0, path + ": lex clean")
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, path + ": parse clean")
+    assert_eq(len(pr[0]["stmts"]), inv["stmts"], path + ": top-level statement count")
+
+    let funcs = []
+    let consts = []
+    let imports = []
+    let i = 0
+    while i < len(pr[0]["stmts"]) {
+        let s = pr[0]["stmts"][i]
+        if s["type"] == "func" {
+            push(funcs, s)
+        } else if s["type"] == "const" {
+            push(consts, s)
+        } else if s["type"] == "import" {
+            push(imports, s)
+        }
+        i = i + 1
+    }
+    assert_eq(len(funcs), inv["nfuncs"], path + ": function count")
+    assert_eq(len(consts), inv["nconsts"], path + ": const count")
+    assert_eq(len(imports), inv["nimports"], path + ": import count")
+
+    let j = 0
+    while j < len(funcs) {
+        let f = funcs[j]
+        let exp = inv["funcs"][j]
+        assert_eq(f["name"], exp[0], path + " fn" + string(j) + ": name")
+        assert_eq(len(f["params"]), exp[1], path + " fn" + string(j) + " " + exp[0] + ": param count")
+        if exp[2] == "-" {
+            assert_eq(f["rest"], null, path + " fn" + string(j) + " " + exp[0] + ": no rest param")
+        } else {
+            assert_eq(f["rest"], exp[2], path + " fn" + string(j) + " " + exp[0] + ": rest param name")
+        }
+        assert_eq(pi_count_defaults(f["defaults"]), exp[3], path + " fn" + string(j) + " " + exp[0] + ": default count")
+        if exp[4] == 1 {
+            assert_eq(f["public"], true, path + " fn" + string(j) + " " + exp[0] + ": public")
+        } else {
+            assert_eq(f["public"], false, path + " fn" + string(j) + " " + exp[0] + ": not public")
+        }
+        assert_eq(f["line"], exp[5], path + " fn" + string(j) + " " + exp[0] + ": line")
+        assert_eq(f["body"]["type"], "block", path + " fn" + string(j) + " " + exp[0] + ": body is block")
+        j = j + 1
+    }
+
+    let c = 0
+    while c < len(consts) {
+        assert_eq(consts[c]["name"], inv["consts"][c], path + " const" + string(c) + ": name")
+        c = c + 1
+    }
+    let m = 0
+    while m < len(imports) {
+        assert_eq(imports[m]["module"], inv["imports"][m], path + " import" + string(m) + ": module")
+        m = m + 1
+    }
+}
+
+let k = 0
+let checked = 0
+while k < len(native_inventory) {
+    let f = native_inventory[k]["file"]
+    if slice(f, 0, 9) == "selfhost/" and part_wants(part, f) {
+        pi_check_file(native_inventory[k])
+        checked = checked + 1
+    }
+    k = k + 1
+}
+assert_eq(checked > 0, true, "dogfood: part " + part + " checked some files")
+
+# --- explicit self-hosting spot checks --------------------------------------------
+
+if part == "lexparse" {
+    let self_src = read_file("parser.mz")
+    let self_pr = pa_parse(lx_lex(self_src)[0])
+    assert_eq(len(self_pr[1]), 0, "dogfood: parser.mz parses clean under itself")
+
+    let lexer_pr = pa_parse(lx_lex(read_file("lexer.mz"))[0])
+    assert_eq(len(lexer_pr[1]), 0, "dogfood: lexer.mz parses clean")
+}
+
+if part == "semir" {
+    let sem_pr = pa_parse(lx_lex(read_file("semantic.mz"))[0])
+    assert_eq(len(sem_pr[1]), 0, "dogfood: semantic.mz parses clean under itself")
+
+    let mir_pr = pa_parse(lx_lex(read_file("mir.mz"))[0])
+    assert_eq(len(mir_pr[1]), 0, "dogfood: mir.mz parses clean under itself")
+
+    let mchk_pr = pa_parse(lx_lex(read_file("mir_check.mz"))[0])
+    assert_eq(len(mchk_pr[1]), 0, "dogfood: mir_check.mz parses clean under itself")
+}
+
+if part == "t1" {
+    let test_src = read_file("selfhost_dogfood_test.mz")
+    let test_pr = pa_parse(lx_lex(test_src)[0])
+    assert_eq(len(test_pr[1]), 0, "dogfood: this test file parses clean")
+    assert_eq(test_pr[0]["stmts"][0]["type"], "import", "dogfood: import is first statement")
+}
+
+if part == "s5" {
+    # the stage 5 modules must analyze their own sources with zero errors;
+    # cross-module calls resolve through the inventory-derived extern (the
+    # same corpus-wide model the corpus test uses) plus the stage 5 names
+    let extern = {}
+    let ii2 = 0
+    while ii2 < len(native_inventory) {
+        let inv_funcs = native_inventory[ii2]["funcs"]
+        let fj = 0
+        while fj < len(inv_funcs) {
+            extern[inv_funcs[fj][0]] = 1
+            fj = fj + 1
+        }
+        ii2 = ii2 + 1
+    }
+    let s5names = ["lx_lex", "pa_parse", "se_check", "ml_lower", "ml_to_interchange",
+                   "oft_run", "ocp_module", "msf_verify", "msf_elaborate_drops",
+                   "rg_max_regions", "rg_region_ok", "rg_ref_parts", "rg_is_ref",
+                   "rg_ref_kind", "rg_ref_inner", "rg_ref_name",
+                   "ln_facts", "ln_all", "ln_copy", "ln_intersect", "ln_union",
+                   "ln_eq", "ln_term_edges", "ln_is_refs", "ln_registry",
+                   "ln_has_loan_ops", "ln_validity_solve", "ln_relevance_solve",
+                   "ln_relevance_snaps",
+                   "bc_at", "bc_slot_facts", "bc_live_loan_on", "bc_check",
+                   "drv_compile_source", "drv_build_file", "drv_verify_text", "drv_render"]
+    let ni = 0
+    while ni < len(s5names) {
+        extern[s5names[ni]] = 1
+        ni = ni + 1
+    }
+    let s5files = ["mir_model.mz", "util.mz", "opt_copy_prop.mz", "opt.mz",
+                   "mir_interp.mz", "mir_safety.mz", "region.mz", "loan.mz",
+                   "borrow_check.mz", "driver.mz", "mzc.mz",
+                   "safety_corpus_run.mz"]
+    let fi = 0
+    while fi < len(s5files) {
+        let src = read_file(s5files[fi])
+        let pr = pa_parse(lx_lex(src)[0])
+        assert_eq(len(pr[1]), 0, "dogfood s5: " + s5files[fi] + " parses clean")
+        let sem = se_check_with(pr[0], extern)
+        assert_eq(sem["ok"], true, "dogfood s5: " + s5files[fi] + " semantic ok")
+        assert_eq(len(sem["errors"]), 0, "dogfood s5: " + s5files[fi] + " zero errors")
+        fi = fi + 1
+    }
+    # driver.mz lowering classification: the driver imports modules, which the
+    # scalar interchange profile rejects (SHM001) — the same classification
+    # the production scalar frontend gives every importing program
+    let dsrc = read_file("driver.mz")
+    let dpr = pa_parse(lx_lex(dsrc)[0])
+    let dsem = se_check_with(dpr[0], extern)
+    let dlow = ml_lower(dpr[0], dsem)
+    assert_eq(dlow["ok"], false, "dogfood s5: driver.mz is outside the scalar profile")
+    assert_eq(dlow["errors"][0][0], "SHM001", "dogfood s5: driver.mz classified SHM001 (imports)")
+}
+
+echo("selfhost_dogfood_test (" + part + "): all assertions passed")

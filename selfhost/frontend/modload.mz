@@ -1,0 +1,181 @@
+# SHF stage 7 — whole-program module loader (workstream D.1: imports).
+#
+# Resolves the import graph of a program and merges every file-resolvable
+# module into ONE program AST, so semantic analysis and lowering see a
+# self-contained program — the compilation model the runtime's direct
+# binding of plain imports implies. Every merged module is lexed and
+# parsed here; nothing is bypassed (no cached inventories, no assumed
+# signatures).
+#
+# Import node shapes (parser.mz pa_parse_import / pa_parse_from_import):
+#   plain       {module: "a.b.c", alias: s|null, select: null}
+#   package     {module: "<alias>|<pkg-or-path>", select: null}
+#               — the runtime treats a |pkg ending in ".mz" as a file path
+#   from-select {module: "pkg", select: [names]}
+#   language    {lang: "...", path: "...", alias: "..."}
+#
+# Resolution order mirrors the runtime (interpreter/src/interpreter.cpp):
+#   plain x / from x      -> ./x.mz, then ./src/x.mz (project probes);
+#                            packages and the native stdlib are NOT
+#                            resolved here — those imports stay external
+#   alias | "path.mz"     -> the given file path, relative to the CWD
+#
+# Merge rules (runtime-faithful):
+#   - load order is depth-first over the import statements in declaration
+#     order — the runtime initializes a module's imports before its own
+#     body, so the merged statement order is: each imported module's
+#     statements first, then the importing module's own;
+#   - every import statement is KEPT in the merged program: semantic's
+#     collection pass pre-binds the imported names (namespaces), which the
+#     qualified calls (uu.u_slice, mm.mop_const) and the native bindings
+#     (json.parse) rely on;
+#   - function-name collisions: the LAST definition in load order wins
+#     (runtime shadowing); earlier definitions are dropped so the merged
+#     program keeps unique MIR function names;
+#   - cycles are safe: a module merges once per canonical path.
+#
+# Prefix: `mo_`.
+
+import lexer
+import parser
+
+fn mo_is_file_path(module_str) {
+    return len(module_str) >= 3 and slice(module_str, len(module_str) - 3, len(module_str)) == ".mz"
+}
+
+# Plain-import probe order, matching the runtime's local_probes.
+fn mo_resolve_plain(name) {
+    let p1 = "./" + name + ".mz"
+    if file_exists(p1) {
+        return p1
+    }
+    let p3 = "./src/" + name + ".mz"
+    if file_exists(p3) {
+        return p3
+    }
+    return ""
+}
+
+# One import record: {"external": bool, "path": resolved-file-or-""}.
+# node is an "import" statement with the parser's shape (see header).
+fn mo_classify_import(node) {
+    if node["lang"] != null {
+        return {"external": true, "path": ""}
+    }
+    if node["select"] != null {
+        # from <pkg> import a, b — resolve the package like a plain import
+        let head = node["module"].split("|")[0]
+        return {"external": mo_resolve_plain(head) == "", "path": mo_resolve_plain(head)}
+    }
+    let mod = node["module"]
+    let parts = mod.split("|")
+    if len(parts) == 1 {
+        # plain / dotted import
+        let r = mo_resolve_plain(mod)
+        return {"external": r == "", "path": r}
+    }
+    # alias|pkg form
+    let pkg = parts[1]
+    if mo_is_file_path(pkg) {
+        if file_exists(pkg) {
+            return {"external": false, "path": pkg}
+        }
+        return {"external": true, "path": ""}
+    }
+    return {"external": true, "path": ""}
+}
+
+# Depth-first module load. st carries: loaded (path->1), order [paths],
+# ms ([per-module stmt lists]), errs.
+# Returns true when the module merged cleanly.
+fn mo_load(st, path) {
+    if st.loaded.has(path) {
+        return true
+    }
+    st.loaded[path] = 1
+    push(st.order, path)
+    let src = read_file(path)
+    let r = lx_lex(src)
+    if len(r[1]) > 0 {
+        push(st.errs, "LEX " + path + ": " + r[1][0][1])
+        return false
+    }
+    let pr = pa_parse(r[0])
+    if len(pr[1]) > 0 {
+        push(st.errs, "PARSE " + path + ": " + pr[1][0][1])
+        return false
+    }
+    let prog = pr[0]
+    # imports of this module initialize first (depth-first, in order)
+    let own = []
+    let si = 0
+    while si < len(prog["stmts"]) {
+        let s = prog["stmts"][si]
+        if s["type"] == "import" {
+            let k = mo_classify_import(s)
+            if !k.external {
+                if !mo_load(st, k.path) {
+                    return false
+                }
+            }
+            # every import statement is kept (namespace pre-binding)
+            push(own, s)
+        } else {
+            push(own, s)
+        }
+        si = si + 1
+    }
+    push(st.ms, own)
+    return true
+}
+
+# Merge the import closure of main_path into one program AST.
+# Returns {"ok", "errors", "program", "modules", "nmerged", "nshadowed"}.
+fn mo_merge_program(main_path) {
+    let st = {"loaded": {}, "order": [], "ms": [], "errs": []}
+    if !file_exists(main_path) {
+        push(st.errs, "cannot read '" + main_path + "': no such file")
+        return {"ok": false, "errors": st.errs, "program": null, "modules": st.order,
+                "nmerged": len(st.order), "nshadowed": 0}
+    }
+    if !mo_load(st, main_path) {
+        return {"ok": false, "errors": st.errs, "program": null, "modules": st.order,
+                "nmerged": len(st.order), "nshadowed": 0}
+    }
+    # flatten in load order
+    let flat = []
+    let mi = 0
+    while mi < len(st.ms) {
+        let ms = st.ms[mi]
+        let sj = 0
+        while sj < len(ms) {
+            push(flat, ms[sj])
+            sj = sj + 1
+        }
+        mi = mi + 1
+    }
+    # last-definition-wins: keep only the last definition of each name
+    let last_idx = {}
+    let fi = 0
+    while fi < len(flat) {
+        let s = flat[fi]
+        if s["type"] == "func" {
+            last_idx[s["name"]] = fi
+        }
+        fi = fi + 1
+    }
+    let out = []
+    let fi = 0
+    let ndropped = 0
+    while fi < len(flat) {
+        let s = flat[fi]
+        if s["type"] == "func" and last_idx[s["name"]] != fi {
+            ndropped = ndropped + 1
+        } else {
+            push(out, s)
+        }
+        fi = fi + 1
+    }
+    return {"ok": true, "errors": st.errs, "program": {"type": "program", "stmts": out},
+            "modules": st.order, "nmerged": len(st.order), "nshadowed": ndropped}
+}

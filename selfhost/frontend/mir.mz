@@ -1,0 +1,2099 @@
+# SHF — Self-Hosting Frontend, stage 4: AST-to-MIR lowering, written in Mozhi.
+#
+# Fourth Mozhi-core compiler component per docs/SELFHOST_POLICY.md §1 (MIR
+# generation must never be reimplemented in Rust/C/C++). Runs on the
+# production interpreter today; once the driver bootstraps, it compiles under
+# Mozhi itself.
+#
+# Lowering rules mirror the production scalar frontend
+# (compiler/frontend/src/lib.rs, Lower) instruction for instruction so the
+# emitted MIR is slot-for-slot and block-for-block identical:
+#   - program = one `__entry` function (top-level statements) + the declared
+#     top-level functions, in program order
+#   - slots are typed Number/Bool/String; parameters are Number
+#   - binary operands snapshot: lhs is copied to a fresh slot before the rhs
+#     is lowered
+#   - and/or lower as short-circuit control flow (truthy + branch)
+#   - if/while/for build explicit CFG blocks; continue targets the for
+#     increment block, break targets the exit block
+#   - echo/print(x) lower to `print` (exactly one argument) + const 0 result
+#   - plain assignment creates the variable when unbound (runtime semantics);
+#     a type change is rejected (scalar profile)
+#   - functions must terminate every path with an explicit return (the entry
+#     function gets an implicit `return 0`); dead blocks are pruned and
+#     renumbered exactly like the production finish()
+#
+# The scalar profile deliberately covers the production scalar frontend's
+# grammar: literals, let/const, assignment (plain and compound), arithmetic
+# and comparisons, and/or, if/else, while, C-style for, break/continue,
+# return, calls (user functions and echo/print), strings. Everything else —
+# arrays, maps, indexing, method calls, for-in, match, fn literals, null,
+# defaults, rest params, imports — is reported as SHM001 with the construct
+# name (production: SRC002 "unsupported construct ...").
+#
+# Function scope model (mirrors the production scalar frontend): functions do
+# NOT see entry-level variables (no globals/closures in interchange MIR); a
+# function's scope contains only its parameters and locals. The semantic
+# layer models the full language (globals visible), so a program may check
+# clean and still be rejected at lowering — exactly the production
+# relationship between the interpreter and the scalar toolchain.
+#
+# Diagnostics (SHM namespace, owned by this module):
+#   SHM001 unsupported construct in the scalar MIR profile: '<what>'
+#   SHM002 function '<name>' must return a value on every path (scalar profile)
+#   SHM003 variable '<name>' changes type
+#   SHM004 <what> budget exceeded
+#   SHM005 assignment to constant '<name>'
+#   SHM006 duplicate/reserved function | duplicate parameter '<p>'
+#   SHM007 undefined variable '<name>' (globals/closures not supported)
+#   SHM008 lowering type violation: <detail>  (mirrors the production SRC002
+#          texts: "! requires Bool", "echo/print require one argument",
+#          "call arity mismatch", "unknown function 'x'", "native for
+#          condition requires Bool; use an explicit comparison",
+#          "nonfinite literal", "return requires a value in the scalar
+#          profile")
+#   SHM009 unreachable statement | break/continue outside loop
+#   SHM010 MIR verification failed: <message>   (mc_module, see mir_check.mz)
+#   SHM011 MZ-Safe intrinsic misuse: <detail>   (stage 7 borrow-source forms:
+#          wrong arity, non-owned borrow receiver, non-ref read/end receiver,
+#          unknown owned type name)
+#
+# In-memory MIR shape (identical to the interchange v1 JSON objects, so
+# ml_to_interchange serializes it directly and mir_check.mz verifies it):
+#   module   {"entry": u32, "strings": [str], "functions": [function]}
+#   function {"name": str, "params": u32, "slots": [type], "blocks": [block]}
+#   block    {"instructions": [inst], "term": term}
+#   inst     {"op":"const","dst":d,"value":{"int"|"int_str"|"float_bits"|
+#            "bool"|"string": v}} | {"op":"copy","dst","src"} |
+#            {"op":"add|sub|mul|div|rem|eq|ne|lt|le|gt|ge","dst","lhs","rhs"} |
+#            {"op":"truthy|not|neg","dst","src"} |
+#            {"op":"call","dst","function","args":[slot]} |
+#            {"op":"print","src"}
+#   term     {"op":"return","slot":s} | {"op":"jump","block":b} |
+#            {"op":"branch","cond":c,"yes":b1,"no":b2}
+#
+# Public API:
+#   ml_lower(prog, sem) -> {"ok": bool, "errors": [...], "module": module}
+#   ml_to_interchange(module) -> interchange JSON text (deterministic):
+#       version 1 for scalar modules (byte-identical to the production
+#       writer, frozen contract), version 2 for memory-bearing modules
+#       (Owned:/Ref: slot tags or any of the seven memory opcodes),
+#       matching the Rust writer's field order exactly
+#       (compiler/mir/src/interchange.rs, stage 7 v2 completion).
+#       An unknown instruction opcode is refused explicitly: the writer
+#       returns "" (never a silently-invented encoding).
+#   ml_from_interchange(text) -> {"ok", "errors", "module"} — the Mozhi
+#       interchange reader (v1 + v2). Validates the document explicitly:
+#       unknown versions, unknown opcodes, unknown slot tags and missing
+#       fields are rejected (no silent opcode omission). Field-order
+#       strictness stays normative in the Rust reader; this reader checks
+#       presence, types and bounds.
+#   ml_f64_bits(v) -> 16 lowercase hex digits of the IEEE-754 bit pattern
+
+import mir_check
+import json
+import json_native from "mozhi-json"
+
+# --- budgets (mirror compiler/mir/src/lib.rs MAX_*) --------------------------
+
+fn ml_max_functions() { return 256 }
+fn ml_max_slots() { return 256 }
+fn ml_max_params() { return 32 }
+fn ml_max_blocks() { return 4096 }
+fn ml_max_insts() { return 100000 }
+fn ml_max_strings() { return 1024 }
+
+# --- state ---------------------------------------------------------------------
+#
+# NOTE (Mozhi value semantics, verified by probes in the stage 4 report):
+# maps stored as MAP values are references; maps stored in ARRAY elements and
+# anything returned from a function are deep copies. The builder therefore
+# keeps blocks/slots/scopes as maps keyed by string indices inside the state
+# map, and every mutating helper operates on the state parameter directly.
+# Maps are converted to arrays when a function is finished.
+
+fn ml_new_state(funcs, fnorder, strings, errs) {
+    return {"funcs": funcs, "fnorder": fnorder, "strings": strings,
+            "errs": errs, "ninst": 0}
+}
+
+# per-function builder state
+fn ml_new_fn(st, name, nparams) {
+    return {"fst": st, "name": name, "nparams": nparams, "isentry": 0,
+            "slots": {}, "sn": 0, "blocks": {}, "bn": 0, "cur": -1,
+            "scopes": {}, "scn": 0, "loops": [], "rgn": 0}
+}
+
+fn ml_error(fst, code, msg) {
+    push(fst["errs"], [code, msg])
+}
+
+# --- slot / block / scope primitives (mirror Lower::slot/block/term) ----------
+
+fn ml_slot(f, ty) {
+    if f["sn"] >= ml_max_slots() {
+        ml_error(f["fst"], "SHM004", "slot budget exceeded")
+        return -1
+    }
+    let s = f["sn"]
+    f["slots"][string(s)] = ty
+    f["sn"] = s + 1
+    return s
+}
+
+fn ml_slot_type(f, s) {
+    return f["slots"][string(s)]
+}
+
+fn ml_new_block(f) {
+    if f["bn"] >= ml_max_blocks() {
+        ml_error(f["fst"], "SHM004", "block budget exceeded")
+        return -1
+    }
+    let n = f["bn"]
+    f["blocks"][string(n)] = {"ins": [], "term": {"op": "jump", "block": n}}
+    f["bn"] = n + 1
+    return n
+}
+
+fn ml_emit(f, inst) {
+    if f["cur"] < 0 {
+        return # terminated path: the instruction is discarded (production:
+               # emit panics on a dead block; sequence() guards before)
+    }
+    let b = f["blocks"][string(f["cur"])]
+    push(b["ins"], inst)
+    f["fst"]["ninst"] = f["fst"]["ninst"] + 1
+}
+
+# set the terminator of the current block (no-op when the path terminated)
+fn ml_term(f, t) {
+    if f["cur"] < 0 {
+        return
+    }
+    let b = f["blocks"][string(f["cur"])]
+    b["term"] = t
+    f["cur"] = -1
+}
+
+# --- scopes ----------------------------------------------------------------------
+
+fn ml_push_scope(f) {
+    let d = string(f["scn"])
+    f["scopes"][d] = {}
+    f["scn"] = f["scn"] + 1
+}
+
+fn ml_pop_scope(f) {
+    f["scn"] = f["scn"] - 1
+}
+
+# lookup: [slot, is_const] or null
+fn ml_lookup(f, name) {
+    let i = f["scn"] - 1
+    while i >= 0 {
+        let sc = f["scopes"][string(i)]
+        if sc.has(name) {
+            let sym = sc[name]
+            return [sym["slot"], sym["is_const"]]
+        }
+        i = i - 1
+    }
+    return null
+}
+
+# bind in the current scope; returns the previous same-scope symbol or null
+fn ml_bind(f, name, slot, is_const) {
+    let sc = f["scopes"][string(f["scn"] - 1)]
+    let prev = null
+    if sc.has(name) {
+        prev = sc[name]
+    }
+    sc[name] = {"slot": slot, "is_const": is_const}
+    return prev
+}
+
+# --- constants --------------------------------------------------------------------
+
+# integer literal -> constant value map (int within the f64-exact range,
+# int_str beyond; production interchange.rs INT_SAFE_LIMIT semantics)
+fn ml_int_const(f, node) {
+    let v = node["value"]
+    let raw = node["raw"]
+    let limit = 9007199254740992
+    let av = v
+    if av < 0 {
+        av = -av
+    }
+    if av < limit {
+        return {"int": v}
+    }
+    return {"int_str": raw}
+}
+
+# string literal -> interned index (first occurrence; budget checked)
+fn ml_string_idx(f, s) {
+    let strings = f["fst"]["strings"]
+    let i = 0
+    while i < len(strings) {
+        if strings[i] == s {
+            return i
+        }
+        i = i + 1
+    }
+    if len(strings) >= ml_max_strings() {
+        ml_error(f["fst"], "SHM004", "string budget exceeded")
+        return -1
+    }
+    push(strings, s)
+    return len(strings) - 1
+}
+
+fn ml_const_inst(f, value, ty) {
+    let d = ml_slot(f, ty)
+    if d < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "const", "dst": d, "value": value})
+    return d
+}
+
+fn ml_truthy(f, s) {
+    let d = ml_slot(f, "Bool")
+    if d < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "truthy", "dst": d, "src": s})
+    return d
+}
+
+# --- expressions ------------------------------------------------------------------
+#
+# ml_expr(f, node) -> slot or -1 on error.
+
+fn ml_expr(f, node) {
+    if node == null {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '<null>'")
+        return -1
+    }
+    let t = node["type"]
+    if t == "integer" {
+        return ml_const_inst(f, ml_int_const(f, node), "Number")
+    }
+    if t == "float" {
+        let v = node["value"]
+        if ml_is_finite(v) == false {
+            ml_error(f["fst"], "SHM008", "nonfinite literal")
+            return -1
+        }
+        return ml_const_inst(f, {"float_bits": ml_f64_bits(v)}, "Number")
+    }
+    if t == "boolean" {
+        return ml_const_inst(f, {"bool": node["value"]}, "Bool")
+    }
+    if t == "string" {
+        let idx = ml_string_idx(f, node["value"])
+        if idx < 0 {
+            return -1
+        }
+        return ml_const_inst(f, {"string": idx}, "String")
+    }
+    if t == "identifier" {
+        let hit = ml_lookup(f, node["name"])
+        if hit == null {
+            ml_error(f["fst"], "SHM007", "undefined variable '" + node["name"] + "' (globals/closures not supported)")
+            return -1
+        }
+        return hit[0]
+    }
+    if t == "prefix" {
+        return ml_prefix(f, node)
+    }
+    if t == "infix" {
+        return ml_infix(f, node)
+    }
+    if t == "power" {
+        return ml_power(f, node)
+    }
+    if t == "assign" {
+        return ml_assign(f, node, false)
+    }
+    if t == "compound_assign" {
+        return ml_assign(f, node, true)
+    }
+    if t == "call" {
+        return ml_call(f, node)
+    }
+    if t == "array" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'array literal'")
+        return -1
+    }
+    if t == "map" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'map literal'")
+        return -1
+    }
+    if t == "index" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'index expression'")
+        return -1
+    }
+    if t == "method_call" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'method call'")
+        return -1
+    }
+    if t == "function" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'fn literal'")
+        return -1
+    }
+    if t == "null" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'null'")
+        return -1
+    }
+    ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '" + t + "'")
+    return -1
+}
+
+fn ml_prefix(f, node) {
+    let op = node["op"]
+    let s = ml_expr(f, node["operand"])
+    if s < 0 {
+        return -1
+    }
+    if op == "!" or op == "not" {
+        if ml_slot_type(f, s) != "Bool" {
+            ml_error(f["fst"], "SHM008", "! requires Bool")
+            return -1
+        }
+        let d = ml_slot(f, "Bool")
+        if d < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "not", "dst": d, "src": s})
+        return d
+    }
+    # "-": neg (the verifier enforces Number)
+    let d = ml_slot(f, "Number")
+    if d < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "neg", "dst": d, "src": s})
+    return d
+}
+
+# binary op name for the interchange
+fn ml_bin_name(op) {
+    if op == "+" { return "add" }
+    if op == "-" { return "sub" }
+    if op == "*" { return "mul" }
+    if op == "/" { return "div" }
+    if op == "%" { return "rem" }
+    if op == "==" { return "eq" }
+    if op == "!=" { return "ne" }
+    if op == "<" { return "lt" }
+    if op == "<=" { return "le" }
+    if op == ">" { return "gt" }
+    if op == ">=" { return "ge" }
+    return ""
+}
+
+# DBL_MAX via string conversion (no bit tricks for the overflow guard)
+fn ml_dbl_max() {
+    return float("1.7976931348623157e308")
+}
+
+# finite check: NaN (v != v) and +/-inf (|v| > DBL_MAX)
+fn ml_is_finite(v) {
+    if v != v {
+        return false
+    }
+    let m = ml_dbl_max()
+    if v > m or v < -m {
+        return false
+    }
+    return true
+}
+
+fn ml_is_cmp_op(name) {
+    return name == "eq" or name == "ne" or name == "lt" or name == "le" or name == "gt" or name == "ge"
+}
+
+fn ml_infix(f, node) {
+    let op = node["op"]
+    if op == "and" or op == "or" {
+        return ml_logical(f, node, op == "and")
+    }
+    let name = ml_bin_name(op)
+    if name == "" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '" + op + "'")
+        return -1
+    }
+    # production order: lhs, snapshot, rhs, binary
+    let a = ml_expr(f, node["left"])
+    if a < 0 {
+        return -1
+    }
+    let saved = ml_slot(f, ml_slot_type(f, a))
+    if saved < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "copy", "dst": saved, "src": a})
+    let b = ml_expr(f, node["right"])
+    if b < 0 {
+        return -1
+    }
+    let ty = "Number"
+    if ml_is_cmp_op(name) {
+        ty = "Bool"
+    }
+    let d = ml_slot(f, ty)
+    if d < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": name, "dst": d, "lhs": saved, "rhs": b})
+    return d
+}
+
+fn ml_power(f, node) {
+    # ** lowers like an arithmetic binary (left-associative, production
+    # precedence ladder); the interchange has no pow opcode, so the scalar
+    # profile reports it as unsupported (production Rust frontend has no **
+    # either — same outcome, cleaner message)
+    ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '** power'")
+    return -1
+}
+
+# and/or as control flow (production Lower EK::Binary and/or)
+fn ml_logical(f, node, is_and) {
+    let a = ml_expr(f, node["left"])
+    if a < 0 {
+        return -1
+    }
+    let cond = ml_truthy(f, a)
+    if cond < 0 {
+        return -1
+    }
+    let d = ml_slot(f, "Bool")
+    if d < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "copy", "dst": d, "src": cond})
+    let rhs = ml_new_block(f)
+    if rhs < 0 {
+        return -1
+    }
+    let end = ml_new_block(f)
+    if end < 0 {
+        return -1
+    }
+    let yes = rhs
+    let no = end
+    if is_and {
+        yes = rhs
+        no = end
+    } else {
+        yes = end
+        no = rhs
+    }
+    ml_term(f, {"op": "branch", "cond": cond, "yes": yes, "no": no})
+    f["cur"] = rhs
+    let b = ml_expr(f, node["right"])
+    if b < 0 {
+        return -1
+    }
+    let bcond = ml_truthy(f, b)
+    if bcond < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "copy", "dst": d, "src": bcond})
+    ml_term(f, {"op": "jump", "block": end})
+    f["cur"] = end
+    return d
+}
+
+# plain and compound assignment share one path (production desugars compound
+# into `x = x <op> rhs` with the SAME evaluation order: read x, snapshot,
+# rhs, binary, copy back)
+fn ml_assign(f, node, compound) {
+    let target = node["left"]
+    if compound {
+        target = node["target"]
+    }
+    if target == null or target["type"] != "identifier" {
+        if compound {
+            ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'compound assignment to a non-name'")
+        } else {
+            ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'assignment to a non-name'")
+        }
+        return -1
+    }
+    let name = target["name"]
+    let d = -1
+    let v = -1
+    if compound {
+        # read x first (no emit), snapshot, lower rhs, binary, then the
+        # const/type checks and the copy back — production emit order
+        let hit = ml_lookup(f, name)
+        if hit == null {
+            ml_error(f["fst"], "SHM007", "undefined variable '" + name + "' (globals/closures not supported)")
+            return -1
+        }
+        let xslot = hit[0]
+        # compound ops desugar to their base operator (production: `x += v`
+        # is `x = x + v`)
+        let binname = ml_bin_name(slice(node["op"], 0, 1))
+        if binname == "" {
+            ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '" + node["op"] + "'")
+            return -1
+        }
+        # binname for += is "add" etc.; the desugared op is the single char
+        let saved = ml_slot(f, ml_slot_type(f, xslot))
+        if saved < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "copy", "dst": saved, "src": xslot})
+        v = ml_expr(f, node["value"])
+        if v < 0 {
+            return -1
+        }
+        let ty = "Number"
+        if ml_is_cmp_op(binname) {
+            ty = "Bool"
+        }
+        let rslt = ml_slot(f, ty)
+        if rslt < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": binname, "dst": rslt, "lhs": saved, "rhs": v})
+        v = rslt
+        let hit2 = ml_lookup(f, name)
+        if hit2[1] != 0 {
+            ml_error(f["fst"], "SHM005", "assignment to constant '" + name + "'")
+            return -1
+        }
+        d = hit2[0]
+    } else {
+        v = ml_expr(f, node["value"])
+        if v < 0 {
+            return -1
+        }
+        let hit = ml_lookup(f, name)
+        if hit == null {
+            d = ml_slot(f, ml_slot_type(f, v))
+            if d < 0 {
+                return -1
+            }
+            ml_bind(f, name, d, 0)
+        } else {
+            if hit[1] != 0 {
+                ml_error(f["fst"], "SHM005", "assignment to constant '" + name + "'")
+                return -1
+            }
+            d = hit[0]
+        }
+    }
+    if ml_slot_type(f, d) != ml_slot_type(f, v) {
+        ml_error(f["fst"], "SHM003", "variable '" + name + "' changes type")
+        return -1
+    }
+    ml_emit(f, {"op": "copy", "dst": d, "src": v})
+    return d
+}
+
+# --- MZ-Safe source intrinsics (stage 7, workstream A) -----------------------------
+#
+# The borrow/owned forms the lowering recognizes, parsed as ordinary calls:
+#   alloc_owned("Number"|"Bool"|"String")  -> alloc_owned {dst, type}   (zero-init)
+#   move_from(x)                            -> move {dst, src}
+#   drop_owned(x)                           -> drop {slot}
+#   borrow_shared(x) | borrow_mut(x)        -> borrow_shared|borrow_mut {dst, src, region}
+#   read_ref(r)                             -> read_ref {dst, ref}
+#   end_borrow(r)                           -> end_borrow {ref}
+# Region ids are allocated per function in borrow order. The normative
+# semantics is the MIR verifier's (MZ_SAFE.md §9/§10): owned slots are
+# zero-initialized, there is no in-place write through a &mut in this
+# profile (documented limitation), references cannot cross function
+# boundaries, and re-borrowing into the same variable is a type change
+# (fresh slots are the Phase 2 form).
+
+fn ml_mzs_is_intrinsic(name) {
+    if name == "borrow_shared" or name == "borrow_mut" { return true }
+    if name == "read_ref" or name == "end_borrow" { return true }
+    if name == "alloc_owned" or name == "move_from" or name == "drop_owned" { return true }
+    return false
+}
+
+fn ml_owned_inner_of(ty) {
+    if len(ty) >= 6 and slice(ty, 0, 6) == "Owned:" {
+        return slice(ty, 6, len(ty))
+    }
+    return ""
+}
+
+fn ml_ref_inner_of(ty) {
+    if len(ty) >= 4 and slice(ty, 0, 4) == "Ref:" {
+        let rest = slice(ty, 4, len(ty))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            return slice(rest, 7, len(rest))
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            return slice(rest, 4, len(rest))
+        }
+    }
+    return ""
+}
+
+# Lowers one MZ-Safe intrinsic call; returns the result slot or -1.
+fn ml_mzs_intrinsic(f, name, args) {
+    if name == "alloc_owned" {
+        if len(args) != 1 or args[0] == null or args[0]["type"] != "string" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: alloc_owned requires one string type-name argument")
+            return -1
+        }
+        let inner = args[0]["value"]
+        if inner != "Number" and inner != "Bool" and inner != "String" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: unknown owned type '" + inner + "'")
+            return -1
+        }
+        let dst = ml_slot(f, "Owned:" + inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "alloc_owned", "dst": dst, "type": inner})
+        return dst
+    }
+    if len(args) != 1 or args[0] == null or args[0]["type"] != "identifier" {
+        ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires one variable argument")
+        return -1
+    }
+    let src = ml_expr(f, args[0])
+    if src < 0 {
+        return -1
+    }
+    let sty = ml_slot_type(f, src)
+    if name == "move_from" {
+        let inner = ml_owned_inner_of(sty)
+        if inner == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: move_from requires an owned variable")
+            return -1
+        }
+        let dst = ml_slot(f, "Owned:" + inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "move", "dst": dst, "src": src})
+        return dst
+    }
+    if name == "drop_owned" {
+        if ml_owned_inner_of(sty) == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: drop_owned requires an owned variable")
+            return -1
+        }
+        ml_emit(f, {"op": "drop", "slot": src})
+        return ml_const_inst(f, {"int": 0}, "Number")
+    }
+    if name == "borrow_shared" or name == "borrow_mut" {
+        let inner = ml_owned_inner_of(sty)
+        if inner == "" {
+            ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires an owned variable")
+            return -1
+        }
+        let kind = "Shared"
+        if name == "borrow_mut" {
+            kind = "Mut"
+        }
+        let dst = ml_slot(f, "Ref:" + kind + ":" + inner)
+        if dst < 0 {
+            return -1
+        }
+        let region = f["rgn"]
+        f["rgn"] = region + 1
+        ml_emit(f, {"op": name, "dst": dst, "src": src, "region": region})
+        return dst
+    }
+    # read_ref / end_borrow
+    let inner = ml_ref_inner_of(sty)
+    if inner == "" {
+        ml_error(f["fst"], "SHM011", "MZ-Safe intrinsic misuse: '" + name + "' requires a reference variable")
+        return -1
+    }
+    if name == "read_ref" {
+        let dst = ml_slot(f, inner)
+        if dst < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "read_ref", "dst": dst, "ref": src})
+        return dst
+    }
+    ml_emit(f, {"op": "end_borrow", "ref": src})
+    return ml_const_inst(f, {"int": 0}, "Number")
+}
+
+# calls: echo/print -> print + const 0; user functions -> call;
+# MZ-Safe intrinsics -> the memory opcodes
+fn ml_call(f, node) {
+    let callee = node["function"]
+    if callee == null or callee["type"] != "identifier" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'non-name callee'")
+        return -1
+    }
+    let name = callee["name"]
+    let args = node["args"]
+    if name == "echo" or name == "print" {
+        if len(args) != 1 {
+            ml_error(f["fst"], "SHM008", "echo/print require one argument")
+            return -1
+        }
+        let a = ml_expr(f, args[0])
+        if a < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "print", "src": a})
+        return ml_const_inst(f, {"int": 0}, "Number")
+    }
+    if ml_mzs_is_intrinsic(name) {
+        return ml_mzs_intrinsic(f, name, args)
+    }
+    let funcs = f["fst"]["funcs"]
+    if funcs.has(name) == false {
+        ml_error(f["fst"], "SHM008", "unknown function '" + name + "'")
+        return -1
+    }
+    let entry = funcs[name]
+    let fid = entry[0] + 1 # module functions array: __entry at 0
+    let arity = entry[1]
+    let has_rest = entry[2] != 0
+    let min_args = entry[3]
+    if len(args) < min_args or (has_rest == false and len(args) > arity) {
+        ml_error(f["fst"], "SHM008", "call arity mismatch")
+        return -1
+    }
+    let values = []
+    let i = 0
+    while i < len(args) {
+        let s = ml_expr(f, args[i])
+        if s < 0 {
+            return -1
+        }
+        let snapshot = ml_slot(f, ml_slot_type(f, s))
+        if snapshot < 0 {
+            return -1
+        }
+        ml_emit(f, {"op": "copy", "dst": snapshot, "src": s})
+        push(values, snapshot)
+        i = i + 1
+    }
+    let dst = ml_slot(f, "Number")
+    if dst < 0 {
+        return -1
+    }
+    ml_emit(f, {"op": "call", "dst": dst, "function": fid, "args": values})
+    return dst
+}
+
+# --- statements --------------------------------------------------------------------
+
+fn ml_sequence(f, stmts, scope) {
+    if scope {
+        ml_push_scope(f)
+    }
+    let i = 0
+    while i < len(stmts) {
+        if f["cur"] < 0 {
+            ml_error(f["fst"], "SHM009", "unreachable statement")
+            if scope {
+                ml_pop_scope(f)
+            }
+            return false
+        }
+        if ml_stmt(f, stmts[i]) == false {
+            if scope {
+                ml_pop_scope(f)
+            }
+            return false
+        }
+        i = i + 1
+    }
+    if scope {
+        ml_pop_scope(f)
+    }
+    return true
+}
+
+fn ml_stmt(f, node) {
+    if node == null {
+        return true
+    }
+    let t = node["type"]
+    if t == "const" {
+        return ml_stmt_let(f, node, node["decl_kw"] == "const")
+    }
+    if t == "expression" {
+        return ml_expr(f, node["expr"]) >= 0
+    }
+    if t == "return" {
+        return ml_stmt_return(f, node)
+    }
+    if t == "if" {
+        return ml_stmt_if(f, node)
+    }
+    if t == "while" {
+        return ml_stmt_while(f, node)
+    }
+    if t == "for" {
+        return ml_stmt_for(f, node)
+    }
+    if t == "for_in" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'for-in loop'")
+        return false
+    }
+    if t == "break" or t == "continue" {
+        return ml_stmt_break(f, t == "break")
+    }
+    if t == "match" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'match'")
+        return false
+    }
+    if t == "import" {
+        # stage 7: import statements carry no MIR. File-resolvable imports
+        # are whole-program-merged by modload.mz before lowering (drv_compile_file);
+        # the statements that survive the merge are external bindings (native
+        # stdlib / packages), which contribute no instructions here. Calls
+        # into them still fail as unknown functions (SHM008) — nothing is
+        # lowered that was not merged and checked.
+        return true
+        return false
+    }
+    if t == "func" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'nested fn declaration'")
+        return false
+    }
+    if t == "try" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'try'")
+        return false
+    }
+    if t == "defer" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: 'defer'")
+        return false
+    }
+    if t == "struct" or t == "enum" or t == "trait" or t == "impl" {
+        ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '" + t + "'")
+        return false
+    }
+    ml_error(f["fst"], "SHM001", "unsupported construct in the scalar MIR profile: '" + t + "'")
+    return false
+}
+
+fn ml_stmt_let(f, node, is_const) {
+    let v = ml_expr(f, node["value"])
+    if v < 0 {
+        return false
+    }
+    let name = node["name"]
+    let sc = f["scopes"][string(f["scn"] - 1)]
+    if sc.has(name) {
+        ml_error(f["fst"], "SHM006", "duplicate variable")
+        return false
+    }
+    # Non-copyable values (allocations, moves, borrows) bind the produced
+    # slot directly: copying an Owned/Ref slot is a verifier rejection, and
+    # the intrinsic already materialized the value in a fresh slot. Scalar
+    # lets keep the exact production copy shape.
+    let bind_copy = true
+    if node["value"] != null and node["value"]["type"] == "call" and node["value"]["function"] != null and node["value"]["function"]["type"] == "identifier" {
+        let cname = node["value"]["function"]["name"]
+        if cname == "alloc_owned" or cname == "move_from" or cname == "borrow_shared" or cname == "borrow_mut" {
+            bind_copy = false
+        }
+    }
+    if bind_copy {
+        let d = ml_slot(f, ml_slot_type(f, v))
+        if d < 0 {
+            return false
+        }
+        let cv = 0
+        if is_const {
+            cv = 1
+        }
+        ml_bind(f, name, d, cv)
+        ml_emit(f, {"op": "copy", "dst": d, "src": v})
+        return true
+    }
+    let cv2 = 0
+    if is_const {
+        cv2 = 1
+    }
+    ml_bind(f, name, v, cv2)
+    return true
+}
+
+fn ml_stmt_return(f, node) {
+    if node["value"] == null {
+        ml_error(f["fst"], "SHM008", "return requires a value in the scalar profile")
+        return false
+    }
+    let v = ml_expr(f, node["value"])
+    if v < 0 {
+        return false
+    }
+    ml_term(f, {"op": "return", "slot": v})
+    return true
+}
+
+fn ml_stmt_if(f, node) {
+    let v = ml_expr(f, node["condition"])
+    if v < 0 {
+        return false
+    }
+    let cond = ml_truthy(f, v)
+    if cond < 0 {
+        return false
+    }
+    let yes = ml_new_block(f)
+    if yes < 0 {
+        return false
+    }
+    let no = ml_new_block(f)
+    if no < 0 {
+        return false
+    }
+    let end = ml_new_block(f)
+    if end < 0 {
+        return false
+    }
+    ml_term(f, {"op": "branch", "cond": cond, "yes": yes, "no": no})
+    f["cur"] = yes
+    # then-branch: statements (block) or an else-if chain node
+    let then_stmts = node["then"]["stmts"]
+    if ml_sequence(f, then_stmts, true) == false {
+        return false
+    }
+    let a_live = f["cur"] >= 0
+    ml_term(f, {"op": "jump", "block": end})
+    f["cur"] = no
+    # production lowers the else branch ALWAYS (an absent else is an empty
+    # sequence, which never terminates the path — b_live is true then)
+    let els = node["else"]
+    if els != null {
+        if els["type"] == "if" {
+            if ml_stmt(f, els) == false {
+                return false
+            }
+        } else {
+            if ml_sequence(f, els["stmts"], true) == false {
+                return false
+            }
+        }
+    }
+    let b_live = f["cur"] >= 0
+    ml_term(f, {"op": "jump", "block": end})
+    if a_live or b_live {
+        f["cur"] = end
+    } else {
+        f["cur"] = -1
+    }
+    return true
+}
+
+fn ml_stmt_while(f, node) {
+    let head = ml_new_block(f)
+    if head < 0 {
+        return false
+    }
+    let body = ml_new_block(f)
+    if body < 0 {
+        return false
+    }
+    let end = ml_new_block(f)
+    if end < 0 {
+        return false
+    }
+    ml_term(f, {"op": "jump", "block": head})
+    f["cur"] = head
+    let v = ml_expr(f, node["condition"])
+    if v < 0 {
+        return false
+    }
+    let cond = ml_truthy(f, v)
+    if cond < 0 {
+        return false
+    }
+    ml_term(f, {"op": "branch", "cond": cond, "yes": body, "no": end})
+    f["cur"] = body
+    push(f["loops"], [head, end])
+    let ok = ml_sequence(f, node["body"]["stmts"], true)
+    f["loops"].pop()
+    if ok == false {
+        return false
+    }
+    ml_term(f, {"op": "jump", "block": head})
+    f["cur"] = end
+    return true
+}
+
+fn ml_stmt_for(f, node) {
+    # like the production scalar frontend: the initializer shares the loop
+    # scope; continue targets the increment block, not the condition block
+    ml_push_scope(f)
+    if node["init"] != null {
+        if ml_expr(f, node["init"]) < 0 {
+            ml_pop_scope(f)
+            return false
+        }
+    }
+    let head = ml_new_block(f)
+    if head < 0 {
+        ml_pop_scope(f)
+        return false
+    }
+    let body = ml_new_block(f)
+    if body < 0 {
+        ml_pop_scope(f)
+        return false
+    }
+    let step = ml_new_block(f)
+    if step < 0 {
+        ml_pop_scope(f)
+        return false
+    }
+    let end = ml_new_block(f)
+    if end < 0 {
+        ml_pop_scope(f)
+        return false
+    }
+    ml_term(f, {"op": "jump", "block": head})
+    f["cur"] = head
+    let cond = -1
+    if node["condition"] != null {
+        let v = ml_expr(f, node["condition"])
+        if v < 0 {
+            ml_pop_scope(f)
+            return false
+        }
+        if ml_slot_type(f, v) != "Bool" {
+            ml_error(f["fst"], "SHM008", "native for condition requires Bool; use an explicit comparison")
+            ml_pop_scope(f)
+            return false
+        }
+        cond = v
+    } else {
+        cond = ml_const_inst(f, {"bool": true}, "Bool")
+        if cond < 0 {
+            ml_pop_scope(f)
+            return false
+        }
+    }
+    ml_term(f, {"op": "branch", "cond": cond, "yes": body, "no": end})
+    f["cur"] = body
+    push(f["loops"], [step, end])
+    let ok = ml_sequence(f, node["body"]["stmts"], true)
+    f["loops"].pop()
+    if ok == false {
+        ml_pop_scope(f)
+        return false
+    }
+    ml_term(f, {"op": "jump", "block": step})
+    f["cur"] = step
+    if node["increment"] != null {
+        if ml_expr(f, node["increment"]) < 0 {
+            ml_pop_scope(f)
+            return false
+        }
+    }
+    ml_term(f, {"op": "jump", "block": head})
+    f["cur"] = end
+    ml_pop_scope(f)
+    return true
+}
+
+fn ml_stmt_break(f, is_break) {
+    if len(f["loops"]) == 0 {
+        ml_error(f["fst"], "SHM009", "break/continue outside loop")
+        return false
+    }
+    let targets = f["loops"][len(f["loops"]) - 1]
+    let t = targets[1]
+    if is_break == false {
+        t = targets[0]
+    }
+    ml_term(f, {"op": "jump", "block": t})
+    return true
+}
+
+# --- function assembly ----------------------------------------------------------
+
+# finish(): implicit return for a live path, then prune unreachable blocks
+# and renumber (mirrors production Lower::finish)
+fn ml_finish(f) {
+    if f["cur"] >= 0 {
+        let zero = ml_const_inst(f, {"int": 0}, "Number")
+        if zero >= 0 {
+            ml_term(f, {"op": "return", "slot": zero})
+        }
+    }
+    let n = f["bn"]
+    let live = []
+    let i = 0
+    while i < n {
+        push(live, false)
+        i = i + 1
+    }
+    let queue = [0]
+    let qi = 0
+    while qi < len(queue) {
+        let b = queue[qi]
+        qi = qi + 1
+        if live[b] {
+            continue
+        }
+        live[b] = true
+        let edges = ml_term_edges(f["blocks"][string(b)]["term"])
+        let ei = 0
+        while ei < len(edges) {
+            push(queue, edges[ei])
+            ei = ei + 1
+        }
+    }
+    let ids = []
+    let i = 0
+    while i < n {
+        push(ids, -1)
+        i = i + 1
+    }
+    let nn = 0
+    let i = 0
+    while i < n {
+        if live[i] {
+            ids[i] = nn
+            nn = nn + 1
+        }
+        i = i + 1
+    }
+    let blocks = []
+    let i = 0
+    while i < n {
+        if live[i] == false {
+            i = i + 1
+            continue
+        }
+        let b = f["blocks"][string(i)]
+        let t = b["term"]
+        # NOTE: the rewritten term map must be pushed, not the pre-write `t`
+        # reference (b["term"] = {...} stores a NEW map; t keeps pointing at
+        # the old one)
+        if t["op"] == "jump" {
+            b["term"] = {"op": "jump", "block": ids[t["block"]]}
+        } else if t["op"] == "branch" {
+            b["term"] = {"op": "branch", "cond": t["cond"], "yes": ids[t["yes"]], "no": ids[t["no"]]}
+        }
+        push(blocks, {"instructions": b["ins"], "term": b["term"]})
+        i = i + 1
+    }
+    return blocks
+}
+
+fn ml_term_edges(t) {
+    if t["op"] == "jump" {
+        return [t["block"]]
+    }
+    if t["op"] == "branch" {
+        return [t["yes"], t["no"]]
+    }
+    return []
+}
+
+# lower one function; returns the function map or null on error
+fn ml_function(st, name, params, body_stmts, is_entry) {
+    let f = ml_new_fn(st, name, len(params))
+    # ml_new_fn returns a deep copy (function returns copy maps), so the
+    # nested "fst" reference is a copy of st — re-attach the real state
+    # (map-value stores are references)
+    f["fst"] = st
+    if is_entry {
+        f["isentry"] = 1
+    }
+    ml_push_scope(f) # scope 0: parameters (entry: empty — locals only)
+    let i = 0
+    while i < len(params) {
+        let s = ml_slot(f, "Number")
+        if s < 0 {
+            return null
+        }
+        let prev = ml_bind(f, params[i], s, 0)
+        if prev != null {
+            ml_error(st, "SHM006", "duplicate parameter")
+            return null
+        }
+        i = i + 1
+    }
+    let b0 = ml_new_block(f)
+    if b0 < 0 {
+        return null
+    }
+    f["cur"] = b0
+    if ml_sequence(f, body_stmts, false) == false {
+        return null
+    }
+    if is_entry == 0 and f["cur"] >= 0 {
+        ml_error(st, "SHM002", "function '" + name + "' must return a value on every path (scalar profile)")
+        return null
+    }
+    let blocks = ml_finish(f)
+    # convert the slots map to the array shape
+    let slots = []
+    let i = 0
+    while i < f["sn"] {
+        push(slots, f["slots"][string(i)])
+        i = i + 1
+    }
+    return {"name": name, "params": len(params), "slots": slots, "blocks": blocks}
+}
+
+# --- module lowering --------------------------------------------------------------
+
+# ml_lower(prog, sem) -> {"ok", "errors", "module"}
+# sem is the se_check() result; its fnorder/fnodes drive the function list and
+# its funcs table provides ids/arities. Requires sem["ok"] (errors first).
+fn ml_lower(prog, sem) {
+    let errs = []
+    let strings = []
+    let st = ml_new_state(sem["funcs"], sem["fnorder"], strings, errs)
+    # ml_new_state returns a deep copy (function returns copy maps); re-attach
+    # the shared arrays so errors/strings land in the caller's locals
+    # (map-value stores are references)
+    st["errs"] = errs
+    st["strings"] = strings
+    let functions = []
+    # reserved/duplicate function names (production: "duplicate/reserved
+    # function"); the entry name and echo/print are reserved
+    let seen = {}
+    let i = 0
+    while i < len(sem["fnorder"]) {
+        let name = sem["fnorder"][i]
+        if name == "__entry" or name == "echo" or name == "print" or seen.has(name) {
+            ml_error(st, "SHM006", "duplicate/reserved function")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        seen[name] = 1
+        i = i + 1
+    }
+    # __entry: top-level statements EXCEPT fn declarations (those become the
+    # declared functions below) — mirrors the production program() split
+    let entry_stmts = []
+    let si = 0
+    while si < len(prog["stmts"]) {
+        if prog["stmts"][si]["type"] != "func" {
+            push(entry_stmts, prog["stmts"][si])
+        }
+        si = si + 1
+    }
+    let entryfn = ml_function(st, "__entry", [], entry_stmts, 1)
+    if entryfn == null {
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    push(functions, entryfn)
+    # declared functions in program order
+    let i = 0
+    while i < len(sem["fnodes"]) {
+        let fnnode = sem["fnodes"][i]
+        # scalar profile: no defaults, no rest, no annotations needed
+        if sem["funcs"][fnnode["name"]][3] < len(fnnode["params"]) {
+            ml_error(st, "SHM001", "unsupported construct in the scalar MIR profile: 'parameter default value'")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        if fnnode["rest"] != null {
+            ml_error(st, "SHM001", "unsupported construct in the scalar MIR profile: 'rest parameter'")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let f = ml_function(st, fnnode["name"], fnnode["params"], fnnode["body"]["stmts"], 0)
+        if f == null {
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        push(functions, f)
+        i = i + 1
+    }
+    if st["ninst"] > ml_max_insts() {
+        ml_error(st, "SHM004", "instruction budget exceeded")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let module = {"entry": 0, "strings": strings, "functions": functions}
+    # structural verification (production: Module::verify inside compile)
+    let v = mc_module(module)
+    if v["ok"] == false {
+        ml_error(st, "SHM010", "MIR verification failed: " + v["errors"][0])
+        return {"ok": false, "errors": errs, "module": module}
+    }
+    return {"ok": true, "errors": errs, "module": module}
+}
+
+# --- interchange v1 writer ----------------------------------------------------------
+#
+# Byte-identical to compiler/mir/src/interchange.rs to_interchange for scalar
+# (v1) modules: fixed field order, plain integers, float bits as 16 lowercase
+# hex digits, JSON escaping (", \, control chars; UTF-8 passes through).
+
+fn ml_escape_json(s) {
+    let out = ""
+    let n = len(s)
+    let i = 0
+    while i < n {
+        let c = ord(s, i)
+        if c == 34 {
+            out = out + "\\\""
+        } else if c == 92 {
+            out = out + "\\\\"
+        } else if c == 10 {
+            out = out + "\\n"
+        } else if c == 13 {
+            out = out + "\\r"
+        } else if c == 9 {
+            out = out + "\\t"
+        } else if c < 32 {
+            let h = "0123456789abcdef"
+            out = out + "\\u00" + slice(h, (c / 16) % 16, (c / 16) % 16 + 1) + slice(h, c % 16, c % 16 + 1)
+        } else if c < 128 {
+            out = out + slice(s, i, i + 1)
+        } else {
+            # multi-byte UTF-8 sequence: copy verbatim
+            let w = 1
+            if c >= 240 {
+                w = 4
+            } else if c >= 224 {
+                w = 3
+            } else if c >= 192 {
+                w = 2
+            }
+            out = out + slice(s, i, i + w)
+            i = i + w - 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn ml_hex16(m, expf, sign) {
+    let h = "0123456789abcdef"
+    let out = slice(h, sign * 8 + (expf / 256) % 16, sign * 8 + (expf / 256) % 16 + 1)
+    out = out + slice(h, (expf / 16) % 16, (expf / 16) % 16 + 1)
+    out = out + slice(h, expf % 16, expf % 16 + 1)
+    # 13 mantissa nibbles, most significant first
+    let j = 12
+    while j >= 0 {
+        let div = 1
+        let k = 0
+        while k < j {
+            div = div * 16
+            k = k + 1
+        }
+        let nib = (m / div) % 16
+        out = out + slice(h, nib, nib + 1)
+        j = j - 1
+    }
+    return out
+}
+
+# IEEE-754 binary64 bits of a finite double as 16 lowercase hex digits.
+# Mozhi exposes no bit reinterpretation, so the bits are derived
+# arithmetically: normalize to 1 <= a < 2 (exponent), then extract the 52
+# mantissa bits by exact doubling (every step is a pure exponent shift, so
+# no rounding is involved).
+fn ml_f64_bits(v) {
+    if v != v {
+        return "7ff8000000000000"
+    }
+    let inf = ml_dbl_max()
+    if v > inf {
+        return "7ff0000000000000"
+    }
+    if v < -inf {
+        return "fff0000000000000"
+    }
+    let sign = 0
+    # force float arithmetic: the substrate divides integers integrally, so
+    # an int input (e.g. a large int constant) must be widened before the
+    # normalization loop or every / 2 truncates
+    let a = v + 0.0
+    if v < 0 {
+        sign = 1
+        a = -a
+    }
+    if a == 0 {
+        if sign == 1 {
+            return "8000000000000000"
+        }
+        return "0000000000000000"
+    }
+    let e = 0
+    while a >= 2 {
+        a = a / 2
+        e = e + 1
+    }
+    while a < 1 {
+        a = a * 2
+        e = e - 1
+    }
+    let m = 0
+    if e >= -1022 {
+        # normal: mantissa field from the fraction part, 52 exact doublings
+        let expf = e + 1023
+        let frac = a - 1
+        let i = 0
+        while i < 52 {
+            frac = frac * 2
+            if frac >= 1 {
+                m = m * 2 + 1
+                frac = frac - 1
+            } else {
+                m = m * 2
+            }
+            i = i + 1
+        }
+        return ml_hex16(m, expf, sign)
+    }
+    # subnormal: v = m * 2^-1074 with integer m < 2^52. After normalization
+    # v = a * 2^e with a in [1,2), so m = a * 2^(e + 1074) (0..51 exact
+    # doublings; every intermediate is an exact exponent shift).
+    let scaled = a
+    let i = 0
+    let count = e + 1074
+    while i < count {
+        scaled = scaled * 2
+        i = i + 1
+    }
+    m = scaled
+    return ml_hex16(m, 0, sign)
+}
+
+# --- serialization -------------------------------------------------------------------
+
+fn ml_write_const_value(v) {
+    if v.has("int") {
+        return "{\"int\":" + string(v["int"]) + "}"
+    }
+    if v.has("int_str") {
+        return "{\"int_str\":\"" + v["int_str"] + "\"}"
+    }
+    if v.has("float_bits") {
+        return "{\"float_bits\":\"" + v["float_bits"] + "\"}"
+    }
+    if v.has("bool") {
+        if v["bool"] {
+            return "{\"bool\":true}"
+        }
+        return "{\"bool\":false}"
+    }
+    return "{\"string\":" + string(v["string"]) + "}"
+}
+
+fn ml_write_inst(inst) {
+    let op = inst["op"]
+    if op == "const" {
+        return "{\"op\":\"const\",\"dst\":" + string(inst["dst"]) + ",\"value\":" + ml_write_const_value(inst["value"]) + "}"
+    }
+    if op == "copy" {
+        return "{\"op\":\"copy\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + "}"
+    }
+    if op == "truthy" or op == "not" or op == "neg" {
+        return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + "}"
+    }
+    if op == "print" {
+        return "{\"op\":\"print\",\"src\":" + string(inst["src"]) + "}"
+    }
+    if op == "call" {
+        let out = "{\"op\":\"call\",\"dst\":" + string(inst["dst"]) + ",\"function\":" + string(inst["function"]) + ",\"args\":["
+        let args = inst["args"]
+        let i = 0
+        while i < len(args) {
+            if i > 0 {
+                out = out + ","
+            }
+            out = out + string(args[i])
+            i = i + 1
+        }
+        return out + "]}"
+    }
+    # --- MZ-Safe memory opcodes (interchange v2 only; field order matches
+    # --- compiler/mir/src/interchange.rs exactly) ----------------------------
+    if op == "move" {
+        return "{\"op\":\"move\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + "}"
+    }
+    if op == "drop" {
+        return "{\"op\":\"drop\",\"slot\":" + string(inst["slot"]) + "}"
+    }
+    if op == "alloc_owned" {
+        return "{\"op\":\"alloc_owned\",\"dst\":" + string(inst["dst"]) + ",\"type\":\"" + inst["type"] + "\"}"
+    }
+    if op == "borrow_shared" or op == "borrow_mut" {
+        return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"src\":" + string(inst["src"]) + ",\"region\":" + string(inst["region"]) + "}"
+    }
+    if op == "read_ref" {
+        return "{\"op\":\"read_ref\",\"dst\":" + string(inst["dst"]) + ",\"ref\":" + string(inst["ref"]) + "}"
+    }
+    if op == "end_borrow" {
+        return "{\"op\":\"end_borrow\",\"ref\":" + string(inst["ref"]) + "}"
+    }
+    # binary ops travel under their own names
+    if ml_is_bin(op) {
+        return "{\"op\":\"" + op + "\",\"dst\":" + string(inst["dst"]) + ",\"lhs\":" + string(inst["lhs"]) + ",\"rhs\":" + string(inst["rhs"]) + "}"
+    }
+    # unknown opcodes are REFUSED, never silently serialized (stage 7
+    # contract: no silent opcode omission); ml_to_interchange propagates
+    # the refusal by returning an empty string
+    return ""
+}
+
+fn ml_write_term(t) {
+    if t["op"] == "return" {
+        return "{\"op\":\"return\",\"slot\":" + string(t["slot"]) + "}"
+    }
+    if t["op"] == "jump" {
+        return "{\"op\":\"jump\",\"block\":" + string(t["block"]) + "}"
+    }
+    return "{\"op\":\"branch\",\"cond\":" + string(t["cond"]) + ",\"yes\":" + string(t["yes"]) + ",\"no\":" + string(t["no"]) + "}"
+}
+
+# Arithmetic/comparison binary ops (same set as the Rust Bin enum).
+fn ml_is_bin(op) {
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" { return true }
+    if op == "eq" or op == "ne" or op == "lt" or op == "le" { return true }
+    if op == "gt" or op == "ge" { return true }
+    return false
+}
+
+# The seven MZ-Safe memory opcodes (interchange v2; compiler/mir/src/lib.rs).
+fn ml_is_memory_op(op) {
+    if op == "move" or op == "drop" or op == "alloc_owned" { return true }
+    if op == "borrow_shared" or op == "borrow_mut" { return true }
+    if op == "read_ref" or op == "end_borrow" { return true }
+    return false
+}
+
+# A module is memory-bearing iff any slot carries an Owned:/Ref: tag or any
+# instruction is a memory opcode — the same predicate as the Rust
+# Module::is_memory_bearing(); scalar modules keep writing version 1.
+fn ml_is_memory_module(module) {
+    let fns = module["functions"]
+    let fi = 0
+    while fi < len(fns) {
+        let f = fns[fi]
+        let si = 0
+        let slots = f["slots"]
+        while si < len(slots) {
+            let tag = slots[si]
+            if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+                return true
+            }
+            if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+                return true
+            }
+            si = si + 1
+        }
+        let bi = 0
+        let blocks = f["blocks"]
+        while bi < len(blocks) {
+            let insts = blocks[bi]["instructions"]
+            let ii = 0
+            while ii < len(insts) {
+                if ml_is_memory_op(insts[ii]["op"]) {
+                    return true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return false
+}
+
+# ml_to_interchange(module) -> interchange JSON text
+# Scalar modules: version 1, byte-identical to the frozen production writer.
+# Memory-bearing modules: version 2 (MZ_SAFE.md §8 contract).
+fn ml_to_interchange(module) {
+    let version = 1
+    if ml_is_memory_module(module) {
+        version = 2
+    }
+    let out = "{\"format\":\"mozhi-mir-interchange\",\"version\":" + string(version) + ",\"entry\":" + string(module["entry"]) + ",\"strings\":["
+    let strings = module["strings"]
+    let i = 0
+    while i < len(strings) {
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + "\"" + ml_escape_json(strings[i]) + "\""
+        i = i + 1
+    }
+    out = out + "],\"functions\":["
+    let fns = module["functions"]
+    let fi = 0
+    while fi < len(fns) {
+        if fi > 0 {
+            out = out + ","
+        }
+        let f = fns[fi]
+        out = out + "{\"name\":\"" + ml_escape_json(f["name"]) + "\",\"params\":" + string(f["params"]) + ",\"slots\":["
+        let slots = f["slots"]
+        let si = 0
+        while si < len(slots) {
+            if si > 0 {
+                out = out + ","
+            }
+            out = out + "\"" + slots[si] + "\""
+            si = si + 1
+        }
+        out = out + "],\"blocks\":["
+        let blocks = f["blocks"]
+        let bi = 0
+        while bi < len(blocks) {
+            if bi > 0 {
+                out = out + ","
+            }
+            let b = blocks[bi]
+            out = out + "{\"instructions\":["
+            let insts = b["instructions"]
+            let ii = 0
+            while ii < len(insts) {
+                if ii > 0 {
+                    out = out + ","
+                }
+                let ser = ml_write_inst(insts[ii])
+                if ser == "" {
+                    return ""
+                }
+                out = out + ser
+                ii = ii + 1
+            }
+            out = out + "],\"term\":" + ml_write_term(b["term"]) + "}"
+            bi = bi + 1
+        }
+        out = out + "]}"
+        fi = fi + 1
+    }
+    return out + "]}"
+}
+
+# --- interchange reader (v1 + v2), stage 7 ------------------------------------
+#
+# The Mozhi counterpart of compiler/mir/src/interchange.rs from_interchange:
+# validates the document explicitly and rebuilds the in-memory module map the
+# writer, mc_module and msf_verify consume. Explicitly rejects (never skips):
+#   - not an object / wrong format tag
+#   - any version except 1 and 2
+#   - unknown slot type tags (v1: the three scalars; v2: + Owned:<scalar>,
+#     Ref:<Shared|Mut>:<scalar>)
+#   - unknown instruction opcodes (per version), unknown terminators
+#   - missing or out-of-range fields (slot ids, function ids, block ids,
+#     string indices, region ids, const tags)
+# Documented divergence from the normative Rust reader: field ORDER is not
+# enforced here (the Rust cursor is the strict gate); presence, types and
+# bounds are enforced identically.
+
+fn ml_scalar_ok(t) {
+    return t == "Number" or t == "Bool" or t == "String"
+}
+
+# JSON integers decode as "int", floats as "number" — interchange index
+# fields accept both (the runtime's typeof distinction).
+fn ml_num_ok(v) {
+    return typeof(v) == "number" or typeof(v) == "int"
+}
+
+# Slot tag validation for a given interchange version. Mirrors the Rust
+# ty_of_name: v1 knows the three scalars, v2 adds Owned:<scalar> and
+# Ref:<Shared|Mut>:<scalar> (inner scalar must be valid; nested tags are
+# rejected).
+fn ml_slot_tag_ok(tag, version) {
+    if ml_scalar_ok(tag) {
+        return true
+    }
+    if version < 2 {
+        return false
+    }
+    if len(tag) >= 6 and slice(tag, 0, 6) == "Owned:" {
+        return ml_scalar_ok(slice(tag, 6, len(tag)))
+    }
+    if len(tag) >= 4 and slice(tag, 0, 4) == "Ref:" {
+        let rest = slice(tag, 4, len(tag))
+        if len(rest) >= 7 and slice(rest, 0, 7) == "Shared:" {
+            return ml_scalar_ok(slice(rest, 7, len(rest)))
+        }
+        if len(rest) >= 4 and slice(rest, 0, 4) == "Mut:" {
+            return ml_scalar_ok(slice(rest, 4, len(rest)))
+        }
+        return false
+    }
+    return false
+}
+
+fn ml_er(errs, msg) {
+    push(errs, msg)
+}
+
+# Field presence + integer type; returns -1 and records an error otherwise.
+# Interchange indices are non-negative integers; the JSON decoder produces
+# f64 numbers, so a fractional or negative value is rejected.
+fn ml_int_field(inst, key, errs) {
+    if !inst.has(key) {
+        ml_er(errs, "missing field '" + key + "'")
+        return -1
+    }
+    let v = inst[key]
+    if !ml_num_ok(v) or v < 0 or v != (v - (v % 1)) {
+        ml_er(errs, "field '" + key + "' must be a non-negative integer")
+        return -1
+    }
+    return v
+}
+
+fn ml_str_field(obj, key, errs) {
+    if !obj.has(key) {
+        ml_er(errs, "missing field '" + key + "'")
+        return ""
+    }
+    let v = obj[key]
+    if typeof(v) != "string" {
+        ml_er(errs, "field '" + key + "' must be a string")
+        return ""
+    }
+    return v
+}
+
+# Constant value validation + normalization to the writer's map shape.
+fn ml_read_const_value(value, nstrings, errs) {
+    if value.has("int") {
+        if !ml_num_ok(value["int"]) {
+            ml_er(errs, "const 'int' must be a number")
+            return null
+        }
+        return {"int": value["int"]}
+    }
+    if value.has("int_str") {
+        if typeof(value["int_str"]) != "string" {
+            ml_er(errs, "const 'int_str' must be a string")
+            return null
+        }
+        return {"int_str": value["int_str"]}
+    }
+    if value.has("float_bits") {
+        if typeof(value["float_bits"]) != "string" {
+            ml_er(errs, "const 'float_bits' must be a string")
+            return null
+        }
+        return {"float_bits": value["float_bits"]}
+    }
+    if value.has("bool") {
+        if typeof(value["bool"]) != "boolean" {
+            ml_er(errs, "const 'bool' must be a boolean")
+            return null
+        }
+        return {"bool": value["bool"]}
+    }
+    if value.has("string") {
+        if !ml_num_ok(value["string"]) {
+            ml_er(errs, "const 'string' must be an index")
+            return null
+        }
+        if value["string"] >= nstrings {
+            ml_er(errs, "bad string index")
+            return null
+        }
+        return {"string": value["string"]}
+    }
+    ml_er(errs, "bad constant tag")
+    return null
+}
+
+# One instruction; returns the normalized inst map or null (error recorded).
+fn ml_read_inst(inst, slots, nstrings, nblocks, nfn, version, errs) {
+    if typeof(inst) != "map" {
+        ml_er(errs, "instruction must be an object")
+        return null
+    }
+    let op = ml_str_field(inst, "op", errs)
+    if op == "" and !inst.has("op") {
+        return null
+    }
+    if op == "const" {
+        let dst = ml_int_field(inst, "dst", errs)
+        if dst < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if !inst.has("value") {
+            ml_er(errs, "missing field 'value'")
+            return null
+        }
+        let value = ml_read_const_value(inst["value"], nstrings, errs)
+        if value == null { return null }
+        return {"op": "const", "dst": dst, "value": value}
+    }
+    if op == "copy" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "copy", "dst": dst, "src": src}
+    }
+    if op == "truthy" or op == "not" or op == "neg" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": op, "dst": dst, "src": src}
+    }
+    if op == "print" {
+        let src = ml_int_field(inst, "src", errs)
+        if src < 0 { return null }
+        if src >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "print", "src": src}
+    }
+    if op == "call" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let fid = ml_int_field(inst, "function", errs)
+        if dst < 0 or fid < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if fid >= nfn { ml_er(errs, "bad function ID"); return null }
+        if !inst.has("args") or typeof(inst["args"]) != "array" {
+            ml_er(errs, "missing field 'args'")
+            return null
+        }
+        let args = []
+        let ai = 0
+        while ai < len(inst["args"]) {
+            let a = inst["args"][ai]
+            if !ml_num_ok(a) or a < 0 {
+                ml_er(errs, "call arg must be a slot index")
+                return null
+            }
+            if a >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+            push(args, a)
+            ai = ai + 1
+        }
+        return {"op": "call", "dst": dst, "function": fid, "args": args}
+    }
+    # binary ops travel under their own names ("add", "lt", ...)
+    if ml_is_bin(op) {
+        let dst = ml_int_field(inst, "dst", errs)
+        let lhs = ml_int_field(inst, "lhs", errs)
+        let rhs = ml_int_field(inst, "rhs", errs)
+        if dst < 0 or lhs < 0 or rhs < 0 { return null }
+        if dst >= len(slots) or lhs >= len(slots) or rhs >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": op, "dst": dst, "lhs": lhs, "rhs": rhs}
+    }
+    if version >= 2 and op == "move" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        if dst < 0 or src < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "move", "dst": dst, "src": src}
+    }
+    if version >= 2 and op == "drop" {
+        let slot = ml_int_field(inst, "slot", errs)
+        if slot < 0 { return null }
+        if slot >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "drop", "slot": slot}
+    }
+    if version >= 2 and op == "alloc_owned" {
+        let dst = ml_int_field(inst, "dst", errs)
+        if dst < 0 { return null }
+        if dst >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        let ty = ml_str_field(inst, "type", errs)
+        if ty == "" and !inst.has("type") { return null }
+        if !ml_scalar_ok(ty) {
+            ml_er(errs, "unknown scalar type '" + ty + "'")
+            return null
+        }
+        return {"op": "alloc_owned", "dst": dst, "type": ty}
+    }
+    if version >= 2 and (op == "borrow_shared" or op == "borrow_mut") {
+        let dst = ml_int_field(inst, "dst", errs)
+        let src = ml_int_field(inst, "src", errs)
+        let region = ml_int_field(inst, "region", errs)
+        if dst < 0 or src < 0 or region < 0 { return null }
+        if dst >= len(slots) or src >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        if region >= mc_max_regions() {
+            ml_er(errs, "region id out of range")
+            return null
+        }
+        return {"op": op, "dst": dst, "src": src, "region": region}
+    }
+    if version >= 2 and op == "read_ref" {
+        let dst = ml_int_field(inst, "dst", errs)
+        let refi = ml_int_field(inst, "ref", errs)
+        if dst < 0 or refi < 0 { return null }
+        if dst >= len(slots) or refi >= len(slots) {
+            ml_er(errs, "slot out of bounds"); return null
+        }
+        return {"op": "read_ref", "dst": dst, "ref": refi}
+    }
+    if version >= 2 and op == "end_borrow" {
+        let refi = ml_int_field(inst, "ref", errs)
+        if refi < 0 { return null }
+        if refi >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "end_borrow", "ref": refi}
+    }
+    ml_er(errs, "unknown instruction op '" + op + "'")
+    return null
+}
+
+fn ml_read_term(term, slots, nblocks, errs) {
+    if typeof(term) != "map" {
+        ml_er(errs, "terminator must be an object")
+        return null
+    }
+    let op = ml_str_field(term, "op", errs)
+    if op == "return" {
+        let slot = ml_int_field(term, "slot", errs)
+        if slot < 0 { return null }
+        if slot >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        return {"op": "return", "slot": slot}
+    }
+    if op == "jump" {
+        let b = ml_int_field(term, "block", errs)
+        if b < 0 { return null }
+        if b >= nblocks { ml_er(errs, "branch outside function"); return null }
+        return {"op": "jump", "block": b}
+    }
+    if op == "branch" {
+        let cond = ml_int_field(term, "cond", errs)
+        let yes = ml_int_field(term, "yes", errs)
+        let no = ml_int_field(term, "no", errs)
+        if cond < 0 or yes < 0 or no < 0 { return null }
+        if cond >= len(slots) { ml_er(errs, "slot out of bounds"); return null }
+        if yes >= nblocks or no >= nblocks {
+            ml_er(errs, "branch outside function"); return null
+        }
+        return {"op": "branch", "cond": cond, "yes": yes, "no": no}
+    }
+    ml_er(errs, "unknown terminator '" + op + "'")
+    return null
+}
+
+# ml_from_interchange(text) -> {"ok": bool, "errors": [msg], "module": map|null}
+fn ml_from_interchange(text) {
+    let errs = []
+    let chk = json_native.validate(text)
+    if !chk.valid {
+        ml_er(errs, "interchange text is not valid JSON: " + chk.error)
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let doc = json.parse(text)
+    if typeof(doc) != "map" {
+        ml_er(errs, "not a mozhi-mir-interchange document")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("format") or doc["format"] != "mozhi-mir-interchange" {
+        ml_er(errs, "not a mozhi-mir-interchange document")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let version = 0
+    if !doc.has("version") {
+        ml_er(errs, "missing field 'version'")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    version = doc["version"]
+    if version != 1 and version != 2 {
+        ml_er(errs, "unsupported interchange version " + string(version) + " (this decoder speaks 1 and 2)")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("strings") or typeof(doc["strings"]) != "array" {
+        ml_er(errs, "missing field 'strings'")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let strings = doc["strings"]
+    let si = 0
+    while si < len(strings) {
+        if typeof(strings[si]) != "string" {
+            ml_er(errs, "string table entry must be a string")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        si = si + 1
+    }
+    if !doc.has("functions") or typeof(doc["functions"]) != "array" or len(doc["functions"]) == 0 {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if !doc.has("entry") or !ml_num_ok(doc["entry"]) or doc["entry"] < 0 {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    if doc["entry"] >= len(doc["functions"]) {
+        ml_er(errs, "invalid function count/entry")
+        return {"ok": false, "errors": errs, "module": null}
+    }
+    let fns = []
+    let fi = 0
+    let fns_raw = doc["functions"]
+    while fi < len(fns_raw) {
+        let fraw = fns_raw[fi]
+        if typeof(fraw) != "map" {
+            ml_er(errs, "function must be an object")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let name = ml_str_field(fraw, "name", errs)
+        let params = ml_int_field(fraw, "params", errs)
+        if params < 0 { return {"ok": false, "errors": errs, "module": null} }
+        if !fraw.has("slots") or typeof(fraw["slots"]) != "array" {
+            ml_er(errs, "missing field 'slots'")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let slots = []
+        let ki = 0
+        while ki < len(fraw["slots"]) {
+            let tag = fraw["slots"][ki]
+            if typeof(tag) != "string" or !ml_slot_tag_ok(tag, version) {
+                ml_er(errs, "unknown slot type '" + string(tag) + "'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            push(slots, tag)
+            ki = ki + 1
+        }
+        if !fraw.has("blocks") or typeof(fraw["blocks"]) != "array" or len(fraw["blocks"]) == 0 {
+            ml_er(errs, "invalid slots/parameters/blocks (" + name + ")")
+            return {"ok": false, "errors": errs, "module": null}
+        }
+        let blocks = []
+        let bi = 0
+        while bi < len(fraw["blocks"]) {
+            let braw = fraw["blocks"][bi]
+            if typeof(braw) != "map" {
+                ml_er(errs, "block must be an object")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            if !braw.has("instructions") or typeof(braw["instructions"]) != "array" {
+                ml_er(errs, "missing field 'instructions'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            if !braw.has("term") {
+                ml_er(errs, "missing field 'term'")
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            let insts = []
+            let ii = 0
+            while ii < len(braw["instructions"]) {
+                let inst = ml_read_inst(braw["instructions"][ii], slots, len(strings), len(fraw["blocks"]), len(fns_raw), version, errs)
+                if inst == null {
+                    return {"ok": false, "errors": errs, "module": null}
+                }
+                push(insts, inst)
+                ii = ii + 1
+            }
+            let term = ml_read_term(braw["term"], slots, len(fraw["blocks"]), errs)
+            if term == null {
+                return {"ok": false, "errors": errs, "module": null}
+            }
+            push(blocks, {"instructions": insts, "term": term})
+            bi = bi + 1
+        }
+        push(fns, {"name": name, "params": params, "slots": slots, "blocks": blocks})
+        fi = fi + 1
+    }
+    return {"ok": len(errs) == 0, "errors": errs, "module": {"entry": doc["entry"], "strings": strings, "functions": fns}}
+}

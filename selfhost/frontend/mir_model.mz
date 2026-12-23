@@ -1,0 +1,35 @@
+# SHF stage 5 — adapter shim mirroring the backend MIR model.
+#
+# Stage 5 (audit §4) discovered that plain imports resolve against the
+# process CWD while file-path imports resolve against the importing file's
+# directory. The backend optimizer passes (`native/opt_*.mz`) import
+# `mir_model` as a plain import, so they can only be loaded from a CWD that
+# contains a `mir_model` module. This file IS that module for the frontend
+# runtime context (`selfhost/frontend`), and it forwards every call to the
+# real implementation in `native/mir_model.mz` — the algorithms stay
+# single-sourced there; nothing here reimplements them.
+#
+# The forward list covers the full backend API (16 functions) so any backend
+# pass stays loadable from the frontend context unchanged. Prefix: `mop_`
+# (deliberately identical to the backend module's).
+
+import mm from "../../native/mir_model.mz"
+
+fn mop_const() { return mm.mop_const() }
+fn mop_copy() { return mm.mop_copy() }
+fn mop_binary() { return mm.mop_binary() }
+fn mop_truthy() { return mm.mop_truthy() }
+fn mop_not() { return mm.mop_not() }
+fn mop_neg() { return mm.mop_neg() }
+fn mop_call() { return mm.mop_call() }
+fn mop_print() { return mm.mop_print() }
+fn mop_is_bin(op) { return mm.mop_is_bin(op) }
+fn mop_bin_is_cmp(op) { return mm.mop_bin_is_cmp(op) }
+fn mop_bin_is_commutative(op) { return mm.mop_bin_is_commutative(op) }
+fn mop_dst(inst) { return mm.mop_dst(inst) }
+fn mop_uses(inst) { return mm.mop_uses(inst) }
+fn mop_term_uses(term) { return mm.mop_term_uses(term) }
+fn mop_term_edges(term) { return mm.mop_term_edges(term) }
+fn mop_const_tag(value) { return mm.mop_const_tag(value) }
+fn mop_const_safe_int(value) { return mm.mop_const_safe_int(value) }
+fn mop_const_type(value) { return mm.mop_const_type(value) }

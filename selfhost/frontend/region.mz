@@ -1,0 +1,78 @@
+# SHF stage 6 — region and lifetime helpers for the MZ-Safe Phase 2 port.
+#
+# Region identification and containment for the loan checker
+# (docs/SHF_STAGE6_AUDIT.md section 5). A borrow instruction carries an
+# explicit region tag (a small non-negative integer, bounded by the same
+# budget discipline as every other MIR resource); the loan's LIFETIME is
+# not the tag — it is derived from loan liveness dataflow (loan.mz). The
+# tag names the region in diagnostics-ready form and gives the wire
+# format a stable handle for the later phases.
+#
+# A Ref slot tag has the shape "Ref:<Shared|Mut>:<scalar>". The inner
+# scalar is the region containment rule: a reference can only be read
+# (read_ref) into its own inner scalar type, and it can only be borrowed
+# from an Owned slot of the same inner type.
+#
+# Prefix: `rg_`.
+
+# Region budget (mirrors MAX_REGIONS in compiler/mir/src/lib.rs).
+fn rg_max_regions() {
+    return 1024
+}
+
+fn rg_region_ok(region) {
+    return region >= 0 and region < rg_max_regions()
+}
+
+# Parse a Ref slot tag. Returns {"kind": "Shared"|"Mut", "inner": scalar}
+# when the tag is a well-formed v2 reference type, "" otherwise.
+fn rg_ref_parts(name) {
+    if name.len() <= 4 {
+        return ""
+    }
+    if slice(name, 0, 4) != "Ref:" {
+        return ""
+    }
+    let rest = slice(name, 4, name.len())
+    # Shared: (7 chars incl. colon) or Mut: (4 chars incl. colon)
+    if rest.len() > 7 and slice(rest, 0, 7) == "Shared:" {
+        let inner = slice(rest, 7, rest.len())
+        if inner == "Number" or inner == "Bool" or inner == "String" {
+            return {"kind": "Shared", "inner": inner}
+        }
+        return ""
+    }
+    if rest.len() > 4 and slice(rest, 0, 4) == "Mut:" {
+        let inner = slice(rest, 4, rest.len())
+        if inner == "Number" or inner == "Bool" or inner == "String" {
+            return {"kind": "Mut", "inner": inner}
+        }
+        return ""
+    }
+    return ""
+}
+
+fn rg_is_ref(name) {
+    return rg_ref_parts(name) != ""
+}
+
+fn rg_ref_kind(name) {
+    let p = rg_ref_parts(name)
+    if p == "" {
+        return ""
+    }
+    return p.kind
+}
+
+fn rg_ref_inner(name) {
+    let p = rg_ref_parts(name)
+    if p == "" {
+        return ""
+    }
+    return p.inner
+}
+
+# The wire tag for a reference of the given kind and inner scalar.
+fn rg_ref_name(kind, inner) {
+    return "Ref:" + kind + ":" + inner
+}

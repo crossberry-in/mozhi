@@ -1,0 +1,82 @@
+# SHF stage 4 — interchange parity differential against the production compiler.
+#
+# Run (from the selfhost/frontend directory):
+#   interpreter/build/mozhi parity_test.mz
+#
+# The parity/ directory holds ten scalar-profile programs and, for the eight
+# the production Rust compiler ACCEPTS, its own interchange v1 output
+# (`mz export <prog> -o parity/oracle/<prog>.json`, mozhi 3.12.0 scalar
+# toolchain). This test reproduces the full production pipeline in Mozhi —
+# SHF lexer -> SHF parser -> semantic.mz -> mir.mz -> interchange writer —
+# and asserts:
+#   - the eight accepted programs produce BYTE-IDENTICAL interchange
+#     documents (slot numbering, block shapes, string tables, float bits,
+#     escaping — everything)
+#   - the two programs the production compiler rejects (string concatenation
+#     and string compound assignment exceed the scalar profile: the binary
+#     typing rule requires Number operands) are rejected here too, with
+#     clean SHM diagnostics
+#
+# The oracle documents are frozen: regenerating them requires the Rust
+# toolchain (`cargo run -p mozhi -- export ...`), which is the production
+# oracle per docs/SELFHOST_POLICY.md §6 and must never be part of the
+# Mozhi-only test path.
+
+import lexer
+import parser
+import semantic
+import mir
+import mir_check
+
+let programs = ["p01_arith.mz", "p02_float.mz", "p03_strings.mz",
+                "p04_elseif.mz", "p05_logic.mz", "p06_for.mz",
+                "p07_break.mz", "p08_compound.mz", "p09_neg.mz",
+                "p10_multi.mz"]
+let accepted = ["p01_arith.mz", "p02_float.mz", "p04_elseif.mz",
+                "p05_logic.mz", "p06_for.mz", "p07_break.mz",
+                "p09_neg.mz", "p10_multi.mz"]
+let rejected = ["p03_strings.mz", "p08_compound.mz"]
+
+fn is_in(list, name) {
+    let i = 0
+    while i < len(list) {
+        if list[i] == name {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+let ni = 0
+let nidentical = 0
+while ni < len(programs) {
+    let name = programs[ni]
+    let src = read_file("parity/" + name)
+    let r = lx_lex(src)
+    assert_eq(len(r[1]), 0, name + ": SHF lex clean")
+    let pr = pa_parse(r[0])
+    assert_eq(len(pr[1]), 0, name + ": SHF parse clean")
+    let sem = se_check(pr[0])
+    assert_eq(sem["ok"], true, name + ": semantic ok")
+    let low = ml_lower(pr[0], sem)
+    if is_in(accepted, name) {
+        assert_eq(low["ok"], true, name + ": lowers like the production compiler")
+        let v = mc_module(low["module"])
+        assert_eq(v["ok"], true, name + ": lowered module verifies")
+        let j = ml_to_interchange(low["module"])
+        let oracle = read_file("parity/oracle/" + name + ".json")
+        assert_eq(j == oracle, true, name + ": interchange BYTE-IDENTICAL to the production compiler")
+        nidentical = nidentical + 1
+    } else {
+        assert_eq(low["ok"], false, name + ": rejected like the production compiler")
+        assert_eq(len(low["errors"]) > 0, true, name + ": clean SHM diagnostics")
+        assert_eq(slice(low["errors"][0][0], 0, 3), "SHM", name + ": SHM family")
+    }
+    ni = ni + 1
+}
+
+assert_eq(nidentical, 8, "parity: eight byte-identical documents")
+
+echo("parity_test: 10 programs, 8 byte-identical vs production, 2 both-reject")
+echo("parity_test: all assertions passed")
