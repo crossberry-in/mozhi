@@ -1,0 +1,80 @@
+/**
+ * mozhi.css — minimal styles for Mozhi WASM SDK surfaces (playground widget,
+ * terminal output boxes). Optional: import only if you render Mozhi UI.
+ * Scope: everything sits under .mozhi-* class names, no global resets.
+ */
+
+.mozhi-terminal {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.45;
+    background: #0d1117;
+    color: #e6edf3;
+    border-radius: 8px;
+    padding: 12px 14px;
+    overflow: auto;
+    min-height: 96px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.mozhi-terminal .mozhi-err {
+    color: #ff7b72;
+}
+
+.mozhi-terminal .mozhi-val {
+    color: #79c0ff;
+}
+
+.mozhi-editor {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    background: #161b22;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    padding: 12px 14px;
+    min-height: 140px;
+    resize: vertical;
+    outline: none;
+}
+
+.mozhi-editor:focus {
+    border-color: #58a6ff;
+}
+
+.mozhi-btn {
+    appearance: none;
+    border: 1px solid #30363d;
+    background: #21262d;
+    color: #e6edf3;
+    font: inherit;
+    font-weight: 600;
+    padding: 6px 16px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.mozhi-btn:hover {
+    background: #30363d;
+}
+
+.mozhi-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.mozhi-status {
+    font-size: 12px;
+    opacity: 0.75;
+}
+
+.mozhi-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin: 8px 0;
+}
