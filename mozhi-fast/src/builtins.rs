@@ -3,6 +3,55 @@ use crate::value::Value;
 
 pub type BuiltinFn = fn(&[Value]) -> Result<Value, String>;
 
+// ---------------------------------------------------------------------------
+// Output capture
+//
+// Native targets write built-in output straight to stdout. The WebAssembly
+// runtime has no stdout, so print/echo append to an in-module buffer that the
+// JS host drains through the mozhi-wasm ABI after each run.
+// ---------------------------------------------------------------------------
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static OUTPUT: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+}
+
+/// Emit one line of built-in output (print/echo).
+#[cfg(target_arch = "wasm32")]
+pub fn emit_line(s: &str) {
+    OUTPUT.with(|out| {
+        let mut buf = out.borrow_mut();
+        buf.push_str(s);
+        buf.push('\n');
+    });
+}
+
+/// Emit one line of built-in output (print/echo).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn emit_line(s: &str) {
+    println!("{}", s);
+}
+
+/// Drain captured output. Native builds already printed to stdout, so this
+/// only returns captured bytes on WebAssembly.
+#[cfg(target_arch = "wasm32")]
+pub fn take_output() -> String {
+    OUTPUT.with(|out| std::mem::take(&mut *out.borrow_mut()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_output() -> String {
+    String::new()
+}
+
+/// Clear captured output without returning it.
+#[cfg(target_arch = "wasm32")]
+pub fn clear_output() {
+    OUTPUT.with(|out| out.borrow_mut().clear());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_output() {}
+
 fn num(v: &Value) -> f64 {
     match v {
         Value::Int(i) => *i as f64,
@@ -15,7 +64,7 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
     match name {
         "echo" | "print" => {
             let s: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            println!("{}", s.join(" "));
+            emit_line(&s.join(" "));
             Ok(Value::Null)
         }
         "len" => {
@@ -65,26 +114,58 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
         "cos" => Ok(Value::Float(num(&args[0]).cos())),
         "tan" => Ok(Value::Float(num(&args[0]).tan())),
         "input" => {
-            let mut line = String::new();
-            use std::io::{stdin, Read};
-            stdin().read_line(&mut line).ok();
-            Ok(Value::Str(line.trim_end().to_string()))
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("input: stdin is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut line = String::new();
+                use std::io::{stdin, Read};
+                stdin().read_line(&mut line).ok();
+                Ok(Value::Str(line.trim_end().to_string()))
+            }
         }
         "write_file" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("write_file: the file system is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             if args.len() < 2 { return Err("write_file: need path and content".into()); }
             let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("write_file: path must be string".into()) };
             let content = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("write_file: content must be string".into()) };
             std::fs::write(&path, &content).map_err(|e| format!("write_file: {}", e))?;
             Ok(Value::Null)
+            }
         }
         "read_file" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("read_file: the file system is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("read_file: path must be string".into()) };
             let content = std::fs::read_to_string(&path).map_err(|e| format!("read_file: {}", e))?;
             Ok(Value::Str(content))
+            }
         }
         "file_exists" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("file_exists: the file system is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("file_exists: path must be string".into()) };
             Ok(Value::Bool(std::path::Path::new(&path).exists()))
+            }
         }
         // JSON
         "json_encode" => {
@@ -96,14 +177,29 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
         }
         // HTTP
         "http_get" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("http_get: network access is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let url = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("http_get: need URL".into()) };
             if let Ok(out) = std::process::Command::new("curl").args(["-fsSL", "--max-time", "30", &url]).output() {
                 Ok(Value::Str(String::from_utf8_lossy(&out.stdout).to_string()))
             } else {
                 Err("http_get: curl not available".into())
             }
+            }
         }
         "http_post" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("http_post: network access is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let url = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("http_post: need URL".into()) };
             let body = match &args[1] { Value::Str(s) => s.clone(), _ => return Err("http_post: need body".into()) };
             if let Ok(out) = std::process::Command::new("curl").args(["-fsSL", "--max-time", "30", "-X", "POST", "-H", "Content-Type: application/json", "-d", &body, &url]).output() {
@@ -111,35 +207,76 @@ pub fn call_builtin(name: &str, args: &[Value]) -> Result<Value, String> {
             } else {
                 Err("http_post: curl not available".into())
             }
+            }
         }
         // Process
         "run" | "exec" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("run: process execution is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let cmd = match &args[0] { Value::Str(s) => s.clone(), _ => return Err("run: need command string".into()) };
             if let Ok(out) = std::process::Command::new("sh").args(["-c", &cmd]).output() {
                 Ok(Value::Str(String::from_utf8_lossy(&out.stdout).to_string()))
             } else {
                 Err("run: failed".into())
             }
+            }
         }
         "exit" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("exit: process exit is not available in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let code = if args.is_empty() { 0 } else { num(&args[0]) as i32 };
             std::process::exit(code);
+            }
         }
         // Time
         "now" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("now: wall-clock time is not exposed by the browser runtime ABI".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             use std::time::{SystemTime, UNIX_EPOCH};
             let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             Ok(Value::Float(d.as_secs_f64()))
+            }
         }
         "timestamp" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("timestamp: wall-clock time is not exposed by the browser runtime ABI".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             use std::time::{SystemTime, UNIX_EPOCH};
             let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
             Ok(Value::Int(d.as_secs() as i64))
+            }
         }
         "sleep" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = &args;
+                return Err("sleep: blocking sleeps are not supported in the browser runtime".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
             let secs = num(&args[0]);
             std::thread::sleep(std::time::Duration::from_secs_f64(secs));
             Ok(Value::Null)
+            }
         }
         // Array/String operations
         "sort" => {

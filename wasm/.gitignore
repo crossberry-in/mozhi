@@ -1,0 +1,5 @@
+/target/
+node_modules/
+dist/*
+SHA256SUMS
+!dist/.gitkeep

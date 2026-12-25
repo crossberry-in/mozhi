@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!--
+  Mozhi WASM SDK — classic <script> CDN usage (no build tools).
+
+  All URLs are pinned to an exact release tag. Replace v3.18.2 with the tag
+  your release run published (see mz-docs releases / SHA256SUMS).
+  Serve this file from any static server: python3 -m http.server 8080
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Mozhi WASM — browser example (classic script)</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.css">
+    <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px}</style>
+</head>
+<body>
+    <h1>Mozhi in the browser — classic script</h1>
+    <p>Everything below loads from the CDN: no Node.js, no npm, no bundler, no backend.</p>
+
+    <div class="mozhi-row">
+        <button class="mozhi-btn" id="run">Run program</button>
+        <span class="mozhi-status" id="status">loading runtime…</span>
+    </div>
+    <pre class="mozhi-terminal" id="out">Mozhi output will appear here.</pre>
+
+    <!-- 1. Load the runtime (classic script; window.Mozhi appears immediately). -->
+    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js"></script>
+
+    <!-- 2. Use it. The wasmURL keeps the .wasm pinned to the same release. -->
+    <script>
+        document.getElementById('status').textContent = 'instantiating wasm…';
+
+        Mozhi.create({
+            wasmURL: "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm"
+        }).then(async (mz) => {
+            document.getElementById('status').textContent = 'ready — ' + mz.version;
+            window._mz = mz;
+        }).catch((err) => {
+            document.getElementById('status').textContent = 'failed';
+            document.getElementById('out').textContent = String(err);
+        });
+
+        document.getElementById('run').addEventListener('click', async () => {
+            if (!window._mz) return;
+            const result = await window._mz.run(`
+                print("Hello Mozhi!")
+                let n = 6 * 7
+                print("The answer is", n)
+            `);
+            document.getElementById('out').textContent =
+                result.stdout + (result.ok ? '' : '\n[error] ' + result.error);
+        });
+    </script>
+</body>
+</html>

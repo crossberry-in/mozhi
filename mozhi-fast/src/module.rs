@@ -12,7 +12,53 @@
 //   mz add @user/repo[:subpath]    -> git clone https://github.com/user/repo
 //   mz add /path/to/file.mz        -> copy a local .mz file
 //   mz add <pkgname>               -> fetch from the mozhi-doc package registry
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+
+// Virtual module registry.
+//
+// The WebAssembly runtime has no filesystem, so the host registers modules
+// through mozhi-wasm's loadPackage() bridge and resolve() checks this
+// registry first. Native behavior is unchanged (the registry starts empty).
+thread_local! {
+    static VIRTUAL_MODULES: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
+}
+
+/// Register (or replace) a virtual module source under `name`.
+pub fn register_virtual_module(name: &str, source: &str) {
+    let name = name.to_string();
+    let source = source.to_string();
+    VIRTUAL_MODULES.with(|m| {
+        let mut mods = m.borrow_mut();
+        if let Some(slot) = mods.iter_mut().find(|(n, _)| *n == name) {
+            slot.1 = source;
+        } else {
+            mods.push((name, source));
+        }
+    });
+}
+
+/// Drop every registered virtual module.
+pub fn clear_virtual_modules() {
+    VIRTUAL_MODULES.with(|m| m.borrow_mut().clear());
+}
+
+/// Number of registered virtual modules.
+pub fn virtual_module_count() -> usize {
+    VIRTUAL_MODULES.with(|m| m.borrow().len())
+}
+
+/// Look a package up in the virtual registry (exact name or basename).
+fn virtual_lookup(pkg: &str) -> Option<String> {
+    let base = basename(pkg);
+    VIRTUAL_MODULES.with(|m| {
+        m.borrow()
+            .iter()
+            .rev()
+            .find(|(n, _)| n == pkg || n == &base)
+            .map(|(_, s)| s.clone())
+    })
+}
 
 const DOC_REPO_RAW: &str = "https://raw.githubusercontent.com/crossberry-in/mozhi-doc/main";
 const PKGS_CLOUD_API: &str = "https://pkgs-mz.vercel.app/api";
@@ -43,6 +89,11 @@ fn basename(pkg: &str) -> String {
 
 /// Try to resolve a package to its source text.
 pub fn resolve(pkg: &str) -> Result<String, String> {
+    // 0. virtual modules registered by the host (WebAssembly / SDK loadPackage)
+    if let Some(source) = virtual_lookup(pkg) {
+        return Ok(source);
+    }
+
     // 1. direct file path
     let p = Path::new(pkg);
     if p.extension().map(|e| e == "mz").unwrap_or(false) && p.exists() {
@@ -67,30 +118,39 @@ pub fn resolve(pkg: &str) -> Result<String, String> {
     }
 
     // 6. auto-install from the mozhi-doc registry, then re-resolve
-    match add(pkg) {
-        Ok(msg) => {
-            // re-search now that it's installed
-            for dir in lib_dirs(pkg) {
-                let candidates = [
-                    dir.join(pkg).join(format!("{}.mz", base)),
-                    dir.join(pkg).join("src").join("mod.mz"),
-                    dir.join(pkg).join("mod.mz"),
-                    dir.join(format!("{}.mz", base)),
-                    dir.join(format!("mod.mz", )),
-                ];
-                for c in candidates {
-                    if c.exists() {
-                        return std::fs::read_to_string(&c).map_err(|e| e.to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match add(pkg) {
+            Ok(msg) => {
+                // re-search now that it's installed
+                for dir in lib_dirs(pkg) {
+                    let candidates = [
+                        dir.join(pkg).join(format!("{}.mz", base)),
+                        dir.join(pkg).join("src").join("mod.mz"),
+                        dir.join(pkg).join("mod.mz"),
+                        dir.join(format!("{}.mz", base)),
+                        dir.join(format!("mod.mz", )),
+                    ];
+                    for c in candidates {
+                        if c.exists() {
+                            return std::fs::read_to_string(&c).map_err(|e| e.to_string());
+                        }
                     }
                 }
+                return Err(format!("auto-installed ({}) but file not found", msg));
             }
-            Err(format!("auto-installed ({}) but file not found", msg))
+            Err(e) => return Err(format!(
+                "module '{}' not found and auto-install failed: {}. Try: mz add @user/repo  |  mz add /path/{}.mz  |  mz add {}",
+                pkg, e, base, base
+            )),
         }
-        Err(e) => Err(format!(
-            "module '{}' not found and auto-install failed: {}. Try: mz add @user/repo  |  mz add /path/{}.mz  |  mz add {}",
-            pkg, e, base, base
-        )),
     }
+
+    #[cfg(target_arch = "wasm32")]
+    Err(format!(
+        "module '{}' is not loaded in this runtime. Pass it with SDK loadPackage() before importing.",
+        pkg
+    ))
 }
 
 fn read(p: &Path) -> Result<String, String> {

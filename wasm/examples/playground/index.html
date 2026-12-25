@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<!--
+  Mozhi WASM SDK — single-file browser playground (acceptance demo).
+
+  Runs Mozhi entirely client-side from pinned CDN URLs: the worker executes
+  the WASM VM off the main thread, virtual packages are registered with
+  loadPackage(), output renders through mozhi.css styles.
+  Serve statically:  python3 -m http.server 8080
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mozhi Playground (WASM)</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.css">
+    <style>
+        body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 16px}
+        h1{font-size:1.4rem}
+    </style>
+</head>
+<body>
+    <h1>Mozhi Playground</h1>
+    <p>Pure browser execution — no server, no install. The VM runs in a Web Worker.</p>
+
+    <textarea id="editor" class="mozhi-editor" spellcheck="false">print("Hello Mozhi!")
+
+let numbers = range(1, 11)
+let total = 0
+for n in numbers {
+    total = total + n
+}
+print("sum(1..10) =", total)
+
+fn greet(name) {
+    return format("hello, {0}!", name)
+}
+print(greet("Mozhi"))</textarea>
+
+    <div class="mozhi-row">
+        <button class="mozhi-btn" id="run">Run</button>
+        <button class="mozhi-btn" id="reset">Reset packages</button>
+        <span class="mozhi-status" id="status">booting…</span>
+    </div>
+
+    <pre class="mozhi-terminal" id="out"></pre>
+
+    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js"></script>
+    <script>
+        const editor = document.getElementById('editor');
+        const out = document.getElementById('out');
+        const status = document.getElementById('status');
+        let mz = null;
+
+        Mozhi.create({
+            wasmURL: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm',
+            worker: true
+        }).then((instance) => {
+            mz = instance;
+            status.textContent = 'ready — ' + mz.version + (mz.isWorker ? ' [worker]' : '');
+        }).catch((err) => {
+            status.textContent = 'failed to boot';
+            out.textContent = String(err);
+        });
+
+        function render(result) {
+            let text = result.stdout || '';
+            if (!result.ok) text += '\n[error] ' + result.error;
+            if (result.value !== null && result.value !== undefined) {
+                text += '\n[value] ' + JSON.stringify(result.value);
+            }
+            text += '\n— ' + (result.durationMs != null ? Math.round(result.durationMs) + ' ms' : '');
+            out.textContent = text;
+        }
+
+        document.getElementById('run').addEventListener('click', async () => {
+            if (!mz) return;
+            try { render(await mz.run(editor.value)); }
+            catch (err) { out.textContent = String(err); }
+        });
+
+        document.getElementById('reset').addEventListener('click', async () => {
+            if (!mz) return;
+            await mz.reset();
+            out.textContent = '[packages cleared]';
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+[package]
+name = "mozhi-wasm"
+version = "3.18.2"
+edition = "2021"
+license = "MIT"
+authors = ["crossberry-in"]
+description = "Mozhi language WebAssembly runtime — run Mozhi source directly in browsers, workers and Node.js from a CDN"
+repository = "https://github.com/crossberry-in/mozhi"
+homepage = "https://github.com/crossberry-in/mz-docs"
+keywords = ["mozhi", "wasm", "webassembly", "interpreter", "browser"]
+publish = false
+
+# Standalone crate: intentionally NOT a member of the root workspace so the
+# wasm32-unknown-unknown build cannot inherit native-only profile settings.
+#
+# The VM sources (mozhi-fast/src/*.rs) are pulled in with #[path] modules —
+# see src/lib.rs — so this crate has zero Cargo dependencies and builds
+# offline once rustup has the wasm32-unknown-unknown std:
+#
+#   rustup target add wasm32-unknown-unknown
+#   cargo build --release --target wasm32-unknown-unknown
+#   cp target/wasm32-unknown-unknown/release/mozhi_wasm.wasm dist/mozhi.wasm
+#
+# The JS glue, SDK, examples and checksums are produced by ./build.sh.
+
+[lib]
+name = "mozhi_wasm"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
