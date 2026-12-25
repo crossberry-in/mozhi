@@ -1,6 +1,6 @@
 {
   "name": "@crossberry/mozhi-wasm",
-  "version": "3.19.0",
+  "version": "3.19.1",
   "description": "Mozhi language WebAssembly runtime - run Mozhi source in any browser from a CDN URL. No Node.js, npm, bundler or backend required at runtime.",
   "license": "MIT",
   "author": "crossberry-in",

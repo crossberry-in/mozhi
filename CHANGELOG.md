@@ -2,6 +2,17 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.19.1] — 2026-12-25 — WASM SDK packaging fix
+
+### Fixed (wasm SDK)
+
+- **SHA256SUMS consistency on the distribution repo**: the mozhi-wasm sync
+  pipeline now regenerates SHA256SUMS *after* rewriting the pinned-CDN URL
+  comments, so the checksums always describe exactly the files served at the
+  release tag. (v3.19.0's sums file may serve stale from jsDelivr for a
+  grace period because tags are immutable there once resolved — v3.19.1 is
+  the clean, fully verified release of the 3.19.0 feature set.)
+
 ## [3.19.0] — 2026-12-25 — WASM SDK: UMD entry, diagnostics, panic-safe results
 
 ### Added (wasm SDK `@crossberry/mozhi-wasm`)
