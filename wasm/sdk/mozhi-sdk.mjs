@@ -9,15 +9,24 @@
  *     and re-hashes the delivered mozhi.wasm with crypto.subtle
  *
  * Examples in this package always pin an exact release:
- *   import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.mjs";
+ *   import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@v3.19.0/dist/mozhi.mjs";
  */
 
 export { Mozhi, RUNTIME_VERSION, default } from '../dist/mozhi.mjs';
 
 import { Mozhi as _Mozhi } from '../dist/mozhi.mjs';
 
-/** Official jsDelivr GitHub CDN base (version-pinned per release). */
-export const CDN_BASE_TEMPLATE = 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@{version}/wasm/dist/';
+/**
+ * Official jsDelivr GitHub CDN base (version-pinned per release).
+ * Primary host: the crossberry-in/mozhi-wasm distribution repo (root layout).
+ * The legacy source-mirror path (crossberry-in/mozhi, wasm/ prefix) remains
+ * available via CDN_BASE_LEGACY / the cdnBase option — both hosts serve
+ * identical release content and both are verified by the release pipeline.
+ */
+export const CDN_BASE_TEMPLATE = 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@{version}/dist/';
+
+/** Legacy CDN base (source mirror in the mozhi monorepo, wasm/ prefix). */
+export const CDN_BASE_LEGACY = 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@{version}/wasm/dist/';
 
 /**
  * Create a Mozhi instance pinned to an exact published release.
@@ -56,7 +65,7 @@ export async function verifyIntegrity(binary, { version, sumsURL } = {}) {
         throw new TypeError('[mozhi-sdk] verifyIntegrity: pass { version } or { sumsURL }');
     }
     const url = sumsURL
-        || `https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@${encodeURIComponent(version)}/wasm/SHA256SUMS`;
+        || `https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@${encodeURIComponent(version)}/SHA256SUMS`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`[mozhi-sdk] SHA256SUMS fetch failed: HTTP ${res.status} (${url})`);
     const text = await res.text();

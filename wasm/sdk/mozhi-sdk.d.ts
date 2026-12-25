@@ -3,7 +3,7 @@
  * Re-exports the runtime types from ../dist/mozhi.d.ts.
  */
 
-export { Mozhi, Mozhi as default } from '../dist/mozhi.d.ts';
+export type { Mozhi, Mozhi as default } from '../dist/mozhi.d.ts';
 export type {
     RunResult,
     PackageData,
@@ -14,8 +14,10 @@ export type {
 
 import type { MozhiOptions, MozhiInstance } from '../dist/mozhi.d.ts';
 
-/** jsDelivr GitHub CDN base with a {version} placeholder. */
+/** jsDelivr GitHub CDN base (primary distribution repo) with a {version} placeholder. */
 export declare const CDN_BASE_TEMPLATE: string;
+/** Legacy CDN base (mozhi monorepo source mirror, wasm/ prefix). */
+export declare const CDN_BASE_LEGACY: string;
 /** Version of the SDK layer (package.json version). */
 export declare const RUNTIME_VERSION: string;
 

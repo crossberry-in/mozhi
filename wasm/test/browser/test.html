@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<!--
+  browser/test.html — in-browser integration test for the Mozhi WASM SDK.
+  Open directly from a CDN tag (works cross-origin; the CDN sends CORS):
+
+    https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@v3.19.0/test/browser/test.html
+
+  Runs the full assertion suite in the page, including the Web Worker path
+  and SDK integrity verification, and reports PASS/FAIL counts on screen,
+  in the console and in the tab title.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mozhi WASM browser test</title>
+<style>
+  body { font-family: ui-monospace, Menlo, Consolas, monospace; background: #101418; color: #d8e2ea; margin: 2rem; }
+  h1 { font-size: 1.1rem; color: #7fd0a0; }
+  pre { white-space: pre-wrap; }
+  .pass { color: #7fd0a0; } .fail { color: #ff7b72; }
+  #summary { font-weight: bold; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<h1>Mozhi WASM SDK — browser integration test</h1>
+<pre id="out"></pre>
+<div id="summary">running…</div>
+
+<script>
+// Shared counters for the classic + module sections.
+window.__mozhiTest = { passed: 0, failed: 0, check: null };
+(function () {
+  const out = document.getElementById('out');
+  window.__mozhiTest.check = function (name, cond, extra) {
+    const line = (cond ? '  ok   ' : '  FAIL ') + name + (cond ? '' : '  ' + (extra || ''));
+    const span = document.createElement('span');
+    span.className = cond ? 'pass' : 'fail';
+    span.textContent = line + '\n';
+    out.appendChild(span);
+    if (cond) window.__mozhiTest.passed++; else window.__mozhiTest.failed++;
+  };
+})();
+</script>
+
+<!-- classic script path (UMD-style global entry) -->
+<script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@v3.19.0/dist/mozhi.min.js"></script>
+
+<script>
+const T = window.__mozhiTest;
+T.check('global Mozhi present (classic entry)', typeof window.Mozhi === 'function' || typeof window.Mozhi === 'object');
+T.check('Mozhi.create is available immediately', typeof window.Mozhi.create === 'function');
+</script>
+
+<script type="module">
+const { passed, failed, check } = window.__mozhiTest;
+const CDN = 'v3.19.0';
+const BASE = `https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@${CDN}`;
+
+try {
+  // --- 1. ESM import from the CDN --------------------------------------------
+  const { Mozhi } = await import(`${BASE}/dist/mozhi.mjs`);
+  check('ESM import ok', typeof Mozhi.create === 'function');
+
+  const mz = await Mozhi.create({ wasmURL: `${BASE}/dist/mozhi.wasm` });
+  check('create() ok (main thread)', mz && mz.isWorker === false);
+
+  const hello = await mz.run('print("Hello from browser!")');
+  check('run() ok', hello.ok === true, JSON.stringify(hello).slice(0, 120));
+  check('stdout captured', hello.stdout.includes('Hello from browser!'), JSON.stringify(hello.stdout));
+
+  const err = await mz.run('print(undefined_builtin_xyz())');
+  check('error path ok=false', err.ok === false && typeof err.error === 'string');
+
+  const names = await mz.loadPackage({ greet: 'print("pkg!")' });
+  check('loadPackage ok', Array.isArray(names) && names.includes('greet'));
+  check('reset() ok', (await mz.reset()) === true);
+
+  const diag = await mz.diagnostics();
+  check('diagnostics() ok', diag.version && diag.memoryBytes > 0, JSON.stringify(diag).slice(0, 140));
+
+  // --- 2. Web Worker path ------------------------------------------------------
+  const mzW = await Mozhi.create({
+    worker: true,
+    wasmURL: `${BASE}/dist/mozhi.wasm`,
+    workerURL: `${BASE}/dist/mozhi.worker.js`
+  });
+  check('worker instance created', mzW.isWorker === true);
+  const rw = await mzW.run('print("from worker")');
+  check('worker run() ok', rw.ok === true && rw.stdout.includes('from worker'), JSON.stringify(rw).slice(0, 120));
+  const diagW = await mzW.diagnostics();
+  check('worker diagnostics ok', diagW.isWorker === true);
+  await mzW.dispose();
+  check('worker dispose ok', true);
+
+  // --- 3. SDK layer + integrity -------------------------------------------------
+  const sdkMod = await import(`${BASE}/sdk/mozhi-sdk.mjs`);
+  check('SDK createFromCDN ok', typeof sdkMod.createFromCDN === 'function');
+  const sdkInstance = await sdkMod.createFromCDN({ version: CDN });
+  check('createFromCDN runs', (await sdkInstance.run('print("sdk ok")')).ok === true);
+  const fetchRes = await fetch(`${BASE}/dist/mozhi.wasm`);
+  const bytes = new Uint8Array(await fetchRes.arrayBuffer());
+  const integrity = await sdkMod.verifyIntegrity(bytes, { version: CDN });
+  check('verifyIntegrity matches SHA256SUMS', integrity.ok === true, JSON.stringify(integrity).slice(0, 140));
+  await sdkInstance.dispose();
+} catch (err) {
+  check('no fatal error', false, String(err && err.message || err));
+}
+
+// --- summary -------------------------------------------------------------------
+document.getElementById('summary').textContent = `RESULT: ${passed} passed, ${failed} failed`;
+document.getElementById('summary').className = failed === 0 ? 'pass' : 'fail';
+document.title = `${failed === 0 ? 'PASS' : 'FAIL'} — Mozhi browser test (${passed}/${passed + failed})`;
+console.log(`RESULT: ${passed} passed, ${failed} failed`);
+</script>
+</body>
+</html>

@@ -7,10 +7,10 @@ to WebAssembly; the SDK adds version pinning and integrity verification.
 ## Install-free usage (CDN)
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/sdk/mozhi-sdk.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/sdk/mozhi-sdk.js"></script>
 <script>
     MozhiSDK.createFromCDN({
-        version: "v3.18.2",   // exact release — "latest" is rejected on purpose
+        version: "v3.19.0",   // exact release — "latest" is rejected on purpose
         worker: true,
         // integrity: "sha256-…",  // SRI hash of mozhi.wasm from SHA256SUMS
     }).then(async (mz) => {
@@ -24,9 +24,9 @@ ES modules:
 
 ```js
 import { Mozhi, createFromCDN, verifyIntegrity } from
-    "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/sdk/mozhi-sdk.mjs";
+    "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/sdk/mozhi-sdk.mjs";
 
-const mz = await createFromCDN({ version: "v3.18.2", worker: true });
+const mz = await createFromCDN({ version: "v3.19.0", worker: true });
 const result = await mz.run(`
     print("Hello from Mozhi WASM!")
 `);
@@ -39,13 +39,15 @@ console.log(result.stdout);
 |---|---|
 | `Mozhi.create(options?)` | Raw runtime entry; resolves asset paths relative to `dist/`. |
 | `createFromCDN({version, ...})` | SDK entry; builds version-pinned jsDelivr URLs for `mozhi.wasm` and `mozhi.worker.js`. `version` is required and must be an exact tag (e.g. `v3.18.2`); `"latest"` is rejected. |
-| `mz.run(source)` | Compile + execute a Mozhi program. Returns `{ok, stdout, error, value, exitCode, durationMs}`. |
-| `mz.runFile(url)` | Fetch a `.mz` file, then run it. |
+| `mz.run(source)` | Compile + execute a Mozhi program. Returns `{ok, stdout, error, value, exitCode, durationMs}`. WASM traps return the same failure shape with `exitCode: -1` (no exceptions). |
+| `mz.runFile(url)` | Fetch a `.mz` file (URL, or filesystem path under Node.js), then run it. |
 | `mz.loadPackage(data)` | Register virtual packages (`{name, source}` / array / `{name: source}`) so `import x from "name"` resolves and compiles inside the VM. Cross-module function calls are not yet supported by the mozhi-fast VM. |
 | `mz.reset()` | Drop all registered packages and captured output. |
 | `mz.dispose()` | Terminate the worker (worker mode); no-op otherwise. |
-| `mz.version` | e.g. `mozhi-wasm 3.18.2 (mozhi-fast VM)`. |
+| `mz.diagnostics()` | Runtime diagnostics: `{version, sdkVersion, isWorker, memoryBytes, memoryPages, abiExports}` (added in 3.19.0). |
+| `mz.version` | e.g. `mozhi-wasm 3.18.2 (mozhi-fast VM)` — reported by the WASM binary itself. `Mozhi.version` (static) is the JS SDK release, e.g. `3.19.0`. |
 | `verifyIntegrity(binary, {version})` | Re-hash a `mozhi.wasm` binary and compare against the release `SHA256SUMS`. |
+| `CDN_BASE_TEMPLATE` / `CDN_BASE_LEGACY` | Version-pinned jsDelivr base templates: the primary distribution repo (`crossberry-in/mozhi-wasm@<tag>/dist/`) and the source mirror (`crossberry-in/mozhi@<tag>/wasm/dist/`). Override per call with `cdnBase`. |
 
 ### Options
 

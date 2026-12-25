@@ -6,7 +6,7 @@
  * Serve over http(s) (ES modules do not load from file://):
  *   python3 -m http.server 8080   → http://localhost:8080/examples/esm/
  */
-import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.mjs";
+import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.mjs";
 
 const mz = await Mozhi.create();
 

@@ -23,7 +23,8 @@
     var sdk = {
         ready: null,
         Mozhi: null,
-        CDN_BASE_TEMPLATE: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@{version}/wasm/dist/',
+        CDN_BASE_TEMPLATE: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@{version}/dist/',
+        CDN_BASE_LEGACY: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@{version}/wasm/dist/',
         createFromCDN: function (options) {
             return sdk.ready.then(function (mod) {
                 return mod.createFromCDN(options);

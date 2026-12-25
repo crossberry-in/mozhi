@@ -10,7 +10,7 @@
 <head>
     <meta charset="utf-8">
     <title>Mozhi WASM — browser example (classic script)</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.css">
     <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px}</style>
 </head>
 <body>
@@ -24,14 +24,14 @@
     <pre class="mozhi-terminal" id="out">Mozhi output will appear here.</pre>
 
     <!-- 1. Load the runtime (classic script; window.Mozhi appears immediately). -->
-    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.min.js"></script>
 
     <!-- 2. Use it. The wasmURL keeps the .wasm pinned to the same release. -->
     <script>
         document.getElementById('status').textContent = 'instantiating wasm…';
 
         Mozhi.create({
-            wasmURL: "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm"
+            wasmURL: "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.wasm"
         }).then(async (mz) => {
             document.getElementById('status').textContent = 'ready — ' + mz.version;
             window._mz = mz;

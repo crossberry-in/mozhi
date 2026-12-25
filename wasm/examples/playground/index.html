@@ -12,7 +12,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Mozhi Playground (WASM)</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.css">
     <style>
         body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 16px}
         h1{font-size:1.4rem}
@@ -44,7 +44,7 @@ print(greet("Mozhi"))</textarea>
 
     <pre class="mozhi-terminal" id="out"></pre>
 
-    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.min.js"></script>
     <script>
         const editor = document.getElementById('editor');
         const out = document.getElementById('out');
@@ -52,7 +52,7 @@ print(greet("Mozhi"))</textarea>
         let mz = null;
 
         Mozhi.create({
-            wasmURL: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm',
+            wasmURL: 'https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.wasm',
             worker: true
         }).then((instance) => {
             mz = instance;

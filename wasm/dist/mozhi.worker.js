@@ -14,6 +14,7 @@
  *   → { id, op: "runFile",      payload: { url } }
  *   → { id, op: "loadPackage",  payload: { packages } }
  *   → { id, op: "reset",        payload: {} }
+ *   → { id, op: "diagnostics",  payload: {} }        (added in 3.19.0)
  *   → { id, op: "dispose",      payload: {} }
  *   ← { id, ok: true,  result }  |  { id, ok: false, error }
  */
@@ -82,6 +83,25 @@ function runSource(source) {
     return payload;
 }
 
+/**
+ * Structured trap handling — mirrors the main-thread safeRun(): a WASM trap
+ * becomes { ok:false, error:"…", exitCode:-1 } instead of an exception,
+ * keeping the result shape uniform for callers.
+ */
+function safeRunSource(source) {
+    try {
+        return runSource(source);
+    } catch (err) {
+        return {
+            ok: false,
+            stdout: '',
+            error: '[mozhi] wasm trap: ' + String((err && err.message) || err),
+            value: null,
+            exitCode: -1,
+        };
+    }
+}
+
 function loadPackages(packages) {
     var list;
     if (Array.isArray(packages)) {
@@ -136,16 +156,26 @@ async function handle(op, payload) {
             return { version: readStaged(vm.exports.mz_version, vm.exports.mz_version_len) };
         }
         case 'run':
-            return runSource(payload.source);
+            return safeRunSource(payload.source);
         case 'runFile': {
             var res = await fetch(payload.url);
             if (!res.ok) throw new Error('runFile: HTTP ' + res.status + ' fetching ' + payload.url);
-            return runSource(await res.text());
+            return safeRunSource(await res.text());
         }
         case 'loadPackage':
             return loadPackages(payload.packages);
         case 'reset':
             return vm.exports.mz_reset() === 0;
+        case 'diagnostics':
+            return {
+                version: readStaged(vm.exports.mz_version, vm.exports.mz_version_len),
+                isWorker: true,
+                memoryBytes: vm.exports.memory ? vm.exports.memory.buffer.byteLength : null,
+                memoryPages: vm.exports.memory ? vm.exports.memory.buffer.byteLength / 65536 : null,
+                abiExports: ['mz_alloc', 'mz_free', 'mz_run', 'mz_result', 'mz_result_len',
+                    'mz_add_module', 'mz_reset', 'mz_version', 'mz_version_len']
+                    .filter(function (name) { return typeof vm.exports[name] === 'function'; }),
+            };
         case 'dispose':
             vm = null;
             return true;

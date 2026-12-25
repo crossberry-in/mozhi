@@ -2,6 +2,47 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.19.0] — 2026-12-25 — WASM SDK: UMD entry, diagnostics, panic-safe results
+
+### Added (wasm SDK `@crossberry/mozhi-wasm`)
+
+- **CommonJS / UMD-style entry** (`dist/mozhi.js`): the classic script entry now
+  also exports `{ MozhiReady, create }` via `module.exports` under Node.js >= 18
+  (asset base resolves from `__dirname`). Browser behavior is unchanged.
+- **`Mozhi.version` static** on the runtime facade, matching the SDK release
+  the module was stamped with.
+- **`mz.diagnostics()`** on every runtime instance (main thread and worker):
+  reports the WASM binary version, SDK version, worker status, linear memory
+  size (bytes / 64 KiB pages) and the present `mz_*` ABI exports.
+  New worker protocol op `diagnostics` (older workers fall back gracefully).
+- **`runFile()` filesystem paths in Node.js**: bare paths are read via
+  `node:fs/promises`; http(s)/data URLs keep using fetch on every host.
+- **Structured panic handling**: a WASM trap no longer escapes as an exception;
+  `run()` / `runFile()` return the standard failure shape
+  `{ ok:false, stdout:"", error:"[mozhi] wasm trap: …", value:null, exitCode:-1 }`
+  on both the main thread and in workers.
+- **New tests**: CommonJS loading, multiple runtime instances (isolation),
+  memory stress (500+ runs, loadPackage/reset cycles), TypeScript declaration
+  structure, CDN asset verification (HTTP 200 + SHA-256 against SHA256SUMS).
+- **build.sh hardening**: dependency validation with actionable errors,
+  package.json/Cargo.toml version-sync gate, artifact validation (presence,
+  non-empty, WASM magic bytes, version stamp), optional `--clean`.
+
+### Changed (wasm SDK)
+
+- `sdk.createFromCDN()` / `CDN_BASE_TEMPLATE` now pin the primary distribution
+  host `cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@<tag>/dist/`; the legacy
+  mirror path is preserved as `CDN_BASE_LEGACY` and via `cdnBase` overrides.
+  Both hosts serve identical release content.
+- TypeScript definitions document `MozhiDiagnostics`, the trap behavior and
+  the Node.js `runFile` path support.
+
+### Unchanged
+
+- The `mz` CLI, `install.sh` (mz-docs), the wasm ABI (mz_alloc/mz_free/mz_run/
+  mz_result/mz_add_module/mz_reset/mz_version) and all existing public APIs —
+  3.19.0 is fully backward compatible with 3.18.x.
+
 ## [3.18.0] — 2026-12-16 — Live Development Ecosystem
 
 ### Added

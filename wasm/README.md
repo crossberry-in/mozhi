@@ -5,7 +5,8 @@ no bundler, no local interpreter binary, no backend execution server.
 
 - Language: run the mozhi-fast bytecode VM compiled to `wasm32-unknown-unknown`
 - Glue: hand-written, dependency-free JS (streaming instantiation + ArrayBuffer fallback)
-- Hosts: classic `<script>`, ES modules, Web Workers, Node.js ≥ 18
+- Hosts: classic `<script>` / UMD global, ES modules, Web Workers,
+  Node.js ≥ 18 (ESM and CommonJS)
 - Serving: jsDelivr (GitHub), GitHub Releases, self-hosted static hosting.
   unpkg works only once the npm package is published (see below).
 
@@ -66,19 +67,19 @@ Every example in this package pins an exact tag. Example for release
 `v3.18.2` (replace with the tag your run published):
 
 ```text
-https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js
-https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm
-https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.mjs
-https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/sdk/mozhi-sdk.js
+https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.min.js
+https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.wasm
+https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.mjs
+https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/sdk/mozhi-sdk.js
 ```
 
 ## Browser usage — classic JavaScript
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.min.js"></script>
 <script>
     Mozhi.create({
-        wasmURL: "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.wasm"
+        wasmURL: "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.wasm"
     }).then(async (mz) => {
         await mz.run('print("Hello Mozhi!")');
     });
@@ -93,7 +94,7 @@ imported. A `mozhi-ready` event fires on `window` when the real class lands.
 
 ```js
 import { Mozhi } from
-    "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.mjs";
+    "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.mjs";
 
 const mz = await Mozhi.create();
 
@@ -103,6 +104,22 @@ const result = await mz.run(`
 
 console.log(result.stdout);
 ```
+
+## Node.js usage — CommonJS (added in 3.19.0)
+
+`dist/mozhi.js` is UMD-style: under Node.js it exports `{ MozhiReady, create }`:
+
+```js
+const Mozhi = require("@crossberry/mozhi-wasm/dist/mozhi.js");
+// or: require("./dist/mozhi.js")
+
+const mz = await Mozhi.create();           // resolves after MozhiReady
+const r = await mz.run('print("CJS works")');
+console.log(r.stdout);
+```
+
+`runFile()` also accepts filesystem paths under Node.js (read via
+`node:fs/promises`); URLs keep using `fetch` on every host.
 
 ## SDK API (stable)
 
@@ -118,7 +135,10 @@ await mz.loadPackage(packages);  // register virtual packages for `import`
 await mz.reset();                // drop packages + captured output
 await mz.dispose();              // terminate the worker (worker mode)
 
-mz.version                       // "mozhi-wasm 3.18.2 (mozhi-fast VM)"
+await mz.diagnostics();          // { version, sdkVersion, isWorker, memoryBytes, memoryPages, abiExports }
+
+mz.version                       // "mozhi-wasm 3.18.2 (mozhi-fast VM)" — from the WASM binary
+Mozhi.version                    // "3.19.0" — static, the SDK release this JS layer was built from
 mz.isWorker                      // true when the VM runs off-thread
 ```
 
@@ -190,6 +210,25 @@ Native CLI behavior is unchanged: the gating compiles only under
 `wasm32-unknown-unknown`. Modules registered via `loadPackage()` compile and
 run their top-level statements, but cross-module function calls are not yet
 supported by the mozhi-fast VM (native fast VM has the same boundary).
+
+### Error and panic behavior
+
+Compile errors and Mozhi runtime errors arrive in the result object
+(`{ ok:false, error }`) as before. Since 3.19.0, a WASM-level trap (panic)
+no longer escapes as a JavaScript exception either: `run()` / `runFile()`
+return `{ ok:false, stdout:"", error:"[mozhi] wasm trap: …", value:null,
+exitCode:-1 }` — one uniform failure shape on the main thread and in workers.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `could not instantiate mozhi.wasm … Content-Type was "text/plain"` | host does not send `application/wasm` | harmless — the loader fell back to `ArrayBuffer`; serve `.wasm` with the right MIME for streaming |
+| `WASM runtime request failed: HTTP 404` | tag does not exist / typo in the pinned version | check `https://data.jsdelivr.com/v1/packages/gh/crossberry-in/mozhi-wasm@<tag>` |
+| `worker: true requires a Web Worker host` | `worker: true` under Node.js or a non-browser host | use the default main-thread mode (`worker: false`) |
+| `runFile: cannot read "…"` | filesystem path under a browser, or missing file under Node | use a URL in browsers; under Node check the path (relative to `process.cwd()`) |
+| integrity check fails | binary modified in transit or SHA256SUMS from another tag | re-fetch from the same version-pinned base; verify with `sdk.verifyIntegrity(binary, { version })` |
+| instance `version` shows 3.18.2 while `Mozhi.version` shows 3.19.0 | instance `version` comes from the WASM binary build; `Mozhi.version` is the JS SDK release | expected when the JS layer releases independently of the VM binary |
 
 ## Building
 

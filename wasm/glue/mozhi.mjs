@@ -15,7 +15,7 @@
  * The default asset path resolves relative to THIS module URL, so a
  * version-pinned CDN directory keeps every asset pinned to the same release:
  *
- *   https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.18.2/wasm/dist/mozhi.mjs
+ *   https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.mjs
  *     → automatically pairs with …/wasm/dist/mozhi.wasm and mozhi.worker.js
  */
 
@@ -315,6 +315,9 @@ function decorate(result) {
 }
 
 export class Mozhi {
+    /** SDK release this module was stamped with at build time. */
+    static version = RUNTIME_VERSION;
+
     /**
      * Instantiate the Mozhi WASM runtime.
      * @param {object} [options]
@@ -329,6 +332,12 @@ export class Mozhi {
     static async create(options = {}) {
         const opts = options || {};
         if (opts.worker) {
+            if (typeof Worker !== 'function') {
+                throw new TypeError(
+                    '[mozhi] worker: true requires a Web Worker host (browser). ' +
+                    'This environment has no Worker global — use worker: false (default).'
+                );
+            }
             const session = MozhiWorkerSession.create(opts);
             const init = await session.init(opts);
             const api = this._apiFromSession(session, init);
@@ -345,16 +354,14 @@ export class Mozhi {
             isWorker: false,
             async run(source) {
                 const started = now();
-                const result = vm.run(source);
+                const result = safeRun(vm, source);
                 result.durationMs = now() - started;
                 return decorate(result);
             },
             async runFile(url) {
-                const res = await fetch(url);
-                if (!res.ok) throw new Error(`[mozhi] runFile: HTTP ${res.status} fetching ${url}`);
-                const source = await res.text();
+                const source = await readSourceText(url);
                 const started = now();
-                const result = vm.run(source);
+                const result = safeRun(vm, source);
                 result.durationMs = now() - started;
                 return decorate(result);
             },
@@ -371,6 +378,19 @@ export class Mozhi {
             },
             async reset() {
                 return vm.reset();
+            },
+            async diagnostics() {
+                const memory = vm.exports.memory;
+                return {
+                    version: vm.versionString(),
+                    sdkVersion: RUNTIME_VERSION,
+                    isWorker: false,
+                    memoryBytes: memory ? memory.buffer.byteLength : null,
+                    memoryPages: memory ? memory.buffer.byteLength / 65536 : null,
+                    abiExports: ['mz_alloc', 'mz_free', 'mz_run', 'mz_result', 'mz_result_len',
+                        'mz_add_module', 'mz_reset', 'mz_version', 'mz_version_len']
+                        .filter((name) => typeof vm.exports[name] === 'function'),
+                };
             },
             async dispose() {
                 /* main-thread VM needs no teardown */
@@ -403,6 +423,14 @@ export class Mozhi {
             async reset() {
                 return session.call('reset', {});
             },
+            async diagnostics() {
+                try {
+                    return await session.call('diagnostics', {});
+                } catch (_err) {
+                    // Older worker build without the diagnostics op.
+                    return { version: this.version, sdkVersion: RUNTIME_VERSION, isWorker: true };
+                }
+            },
             async dispose() {
                 session.terminate();
             },
@@ -412,6 +440,51 @@ export class Mozhi {
 
 function now() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+}
+
+function isNode() {
+    return typeof process !== 'undefined' && !!(process.versions && process.versions.node);
+}
+
+/**
+ * Read the source for runFile(): http(s)/data URLs go through fetch on every
+ * host; bare filesystem paths additionally work in Node.js via node:fs
+ * (browsers keep the fetch-only behavior, unchanged).
+ */
+async function readSourceText(url) {
+    const looksRemote = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url);
+    if (looksRemote || !isNode()) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`[mozhi] runFile: HTTP ${res.status} fetching ${url}`);
+        return res.text();
+    }
+    try {
+        const fs = await import('node:fs/promises');
+        return await fs.readFile(url, 'utf8');
+    } catch (err) {
+        throw new Error(`[mozhi] runFile: cannot read "${url}" (${err.message})`);
+    }
+}
+
+/**
+ * Execute a program through the raw ABI, converting WASM traps/panics into
+ * the same structured result shape as compile/runtime errors, so callers
+ * never have to catch exceptions to handle a failed program:
+ *   { ok:false, stdout:"", error:"…", value:null, exitCode:-1 }
+ */
+function safeRun(vm, source) {
+    try {
+        return vm.run(source);
+    } catch (err) {
+        const detail = (err && err.message) || String(err);
+        return {
+            ok: false,
+            stdout: '',
+            error: `[mozhi] wasm trap: ${detail}`,
+            value: null,
+            exitCode: -1,
+        };
+    }
 }
 
 export { Mozhi as default };
