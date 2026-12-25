@@ -15,7 +15,7 @@
  * The default asset path resolves relative to THIS module URL, so a
  * version-pinned CDN directory keeps every asset pinned to the same release:
  *
- *   https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.0/wasm/dist/mozhi.mjs
+ *   https://cdn.jsdelivr.net/gh/crossberry-in/mozhi@v3.19.2/wasm/dist/mozhi.mjs
  *     → automatically pairs with …/wasm/dist/mozhi.wasm and mozhi.worker.js
  */
 

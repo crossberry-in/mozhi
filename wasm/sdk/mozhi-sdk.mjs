@@ -9,7 +9,7 @@
  *     and re-hashes the delivered mozhi.wasm with crypto.subtle
  *
  * Examples in this package always pin an exact release:
- *   import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@v3.19.0/dist/mozhi.mjs";
+ *   import { Mozhi } from "https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@v3.19.2/dist/mozhi.mjs";
  */
 
 export { Mozhi, RUNTIME_VERSION, default } from '../dist/mozhi.mjs';
