@@ -1,6 +1,6 @@
 /**
  * Type definitions for the Mozhi WebAssembly SDK runtime (dist/mozhi.mjs).
- * @version 3.19.1
+ * @version 3.19.2
  */
 
 /** Result of one `run()` / `runFile()` call. */
