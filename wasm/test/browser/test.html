@@ -53,7 +53,8 @@ T.check('Mozhi.create is available immediately', typeof window.Mozhi.create === 
 </script>
 
 <script type="module">
-const { passed, failed, check } = window.__mozhiTest;
+const T = window.__mozhiTest;
+const check = T.check;
 const CDN = 'v3.19.0';
 const BASE = `https://cdn.jsdelivr.net/gh/crossberry-in/mozhi-wasm@${CDN}`;
 
@@ -108,10 +109,10 @@ try {
 }
 
 // --- summary -------------------------------------------------------------------
-document.getElementById('summary').textContent = `RESULT: ${passed} passed, ${failed} failed`;
-document.getElementById('summary').className = failed === 0 ? 'pass' : 'fail';
-document.title = `${failed === 0 ? 'PASS' : 'FAIL'} — Mozhi browser test (${passed}/${passed + failed})`;
-console.log(`RESULT: ${passed} passed, ${failed} failed`);
+document.getElementById('summary').textContent = `RESULT: ${T.passed} passed, ${T.failed} failed`;
+document.getElementById('summary').className = T.failed === 0 ? 'pass' : 'fail';
+document.title = `${T.failed === 0 ? 'PASS' : 'FAIL'} — Mozhi browser test (${T.passed}/${T.passed + T.failed})`;
+console.log(`RESULT: ${T.passed} passed, ${T.failed} failed`);
 </script>
 </body>
 </html>
