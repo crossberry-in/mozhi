@@ -304,8 +304,7 @@ jobs:
           if [ -n '${{ matrix.rust_target }}' ]; then
             NATPROJ=$(mktemp -d)
             printf '[project]\nname = "nativecheck"\nentry = "main.mz"\n' > "$NATPROJ/mozhi.toml"
-            cat > "$NATPROJ/main.mz" <<'MZ'
-            fn lcg(seed, n) {
+            printf '%s\n' 'fn lcg(seed, n) {
               x = seed
               i = 0
               while i < n {
@@ -314,13 +313,8 @@ jobs:
               }
               return x
             }
-            print(lcg(123456789, 200000))
-            MZ
-            EXPECTED=$(python3 -c "
-            a,c,mod=1664525,1013904223,1<<32
-            x=123456789
-            for _ in range(200000): x=(a*x+c)%mod
-            print(x)")
+            print(lcg(123456789, 200000))' > "$NATPROJ/main.mz"
+            EXPECTED=$(python3 -c "import functools; print(functools.reduce(lambda x, _i: (1664525*x+1013904223)%4294967296, range(200000), 123456789))")
             NATIVE_OUT=$(cd "$NATPROJ" && "$BIN" build --mode native -o app.bin > /dev/null 2>&1 && ./app.bin) || { echo "::error::native build failed"; exit 1; }
             echo "native: $NATIVE_OUT, oracle: $EXPECTED"
             [ "$NATIVE_OUT" = "$EXPECTED" ] || { echo "::error::native backend output mismatch"; exit 1; }
