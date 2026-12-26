@@ -386,7 +386,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      # The ubuntu runner images ship the Android SDK (sdkmanager, emulator,
+      # adb on PATH via ANDROID_HOME); android-actions/setup-android@v3 fails
+      # with cmdline-tools 16.0 ("sdkmanager tools" package no longer exists).
       - name: Install emulator image
         run: |
           yes | sdkmanager --licenses > /dev/null || true
