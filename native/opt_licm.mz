@@ -29,7 +29,63 @@
 # Functional pass: returns a transformed copy. Prefix: `oli_`.
 
 import mir_model
-import opt_loop
+
+# Natural-loop back edges (latch -> header), the same algorithm as
+# opt_loop.olp_back_edges, inlined here: the runtime resolves imports
+# against the process CWD, so a plain `import opt_loop` breaks when this
+# module is nested-imported from selfhost/frontend and a path-qualified
+# from-import breaks when it runs from native/. The Mozhi-written backend
+# keeps the modules self-contained for the same reason the interpreter's
+# shims (mir_model/util) exist; changes to the algorithm must be mirrored
+# in opt_loop.olp_back_edges (the two are kept in lockstep by tests).
+fn oli_back_edges(f) {
+    let n = f.blocks.len()
+    let order = []
+    let seen = []
+    let i = 0
+    while i < n { seen.push(false); i = i + 1 }
+    let queue = [0]
+    let qi = 0
+    while qi < queue.len() {
+        let b = queue[qi]
+        qi = qi + 1
+        if seen[b] { continue }
+        seen[b] = true
+        order.push(b)
+        let edges = mop_term_edges(f.blocks[b].term)
+        let ei = 0
+        while ei < edges.len() {
+            let e = edges[ei]
+            if e < n and !seen[e] { queue.push(e) }
+            ei = ei + 1
+        }
+    }
+    let pos = []
+    let i = 0
+    while i < n { pos.push(-1); i = i + 1 }
+    let i = 0
+    while i < order.len() {
+        pos[order[i]] = i
+        i = i + 1
+    }
+    let back = []
+    let bi = 0
+    while bi < n {
+        if pos[bi] >= 0 {
+            let edges = mop_term_edges(f.blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if e < n and pos[e] >= 0 and pos[e] <= pos[bi] {
+                    back.push([bi, e])
+                }
+                ei = ei + 1
+            }
+        }
+        bi = bi + 1
+    }
+    return back
+}
 
 fn oli_pure_nontrap(op) {
     if op == "const" { return true }
@@ -119,7 +175,7 @@ fn oli_module(prog) {
     while fi < prog.functions.len() {
         let f = prog.functions[fi]
         let nblocks = f.blocks.len()
-        let back = olp_back_edges(f)
+        let back = oli_back_edges(f)
         if back.len() == 0 {
             fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: f.blocks })
             fi = fi + 1

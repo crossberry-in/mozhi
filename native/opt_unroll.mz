@@ -26,8 +26,120 @@
 # Functional pass: returns a transformed copy. Prefix: `oun_`.
 
 import mir_model
-import opt_loop
-import opt_licm
+
+# The CFG helpers below mirror opt_licm.oli_loop_body / oli_preds /
+# oli_back_edges (which themselves mirror opt_loop.olp_back_edges). They
+# are inlined rather than imported because the runtime resolves imports
+# against the process CWD: a plain import breaks under selfhost/frontend
+# and a path-qualified from-import breaks under native/. Keep the three
+# copies in lockstep; the differential suite exercises every shape.
+fn oun_has2(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn oun_back_edges(f) {
+    let n = f.blocks.len()
+    let order = []
+    let seen = []
+    let i = 0
+    while i < n { seen.push(false); i = i + 1 }
+    let queue = [0]
+    let qi = 0
+    while qi < queue.len() {
+        let b = queue[qi]
+        qi = qi + 1
+        if seen[b] { continue }
+        seen[b] = true
+        order.push(b)
+        let edges = mop_term_edges(f.blocks[b].term)
+        let ei = 0
+        while ei < edges.len() {
+            let e = edges[ei]
+            if e < n and !seen[e] { queue.push(e) }
+            ei = ei + 1
+        }
+    }
+    let pos = []
+    let i = 0
+    while i < n { pos.push(-1); i = i + 1 }
+    let i = 0
+    while i < order.len() {
+        pos[order[i]] = i
+        i = i + 1
+    }
+    let back = []
+    let bi = 0
+    while bi < n {
+        if pos[bi] >= 0 {
+            let edges = mop_term_edges(f.blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                let e = edges[ei]
+                if e < n and pos[e] >= 0 and pos[e] <= pos[bi] {
+                    back.push([bi, e])
+                }
+                ei = ei + 1
+            }
+        }
+        bi = bi + 1
+    }
+    return back
+}
+
+# Natural loop body for back edge latch -> header.
+fn oun_loop_body(nblocks, blocks, latch, header) {
+    let body = [header]
+    if latch == header {
+        return body
+    }
+    let stack = [latch]
+    let si = 0
+    while si < stack.len() {
+        let b = stack[si]
+        si = si + 1
+        if oun_has2(body, b) { continue }
+        body.push(b)
+        let bi = 0
+        while bi < nblocks {
+            if !oun_has2(body, bi) {
+                let edges = mop_term_edges(blocks[bi].term)
+                if oun_has2(edges, b) {
+                    stack.push(bi)
+                }
+            }
+            bi = bi + 1
+        }
+    }
+    return body
+}
+
+# Predecessor lists (built locally then pushed as a whole: nested pushes
+# mutate copies).
+fn oun_preds(nblocks, blocks) {
+    let preds = []
+    let bi = 0
+    while bi < nblocks {
+        let pl = []
+        let src = 0
+        while src < nblocks {
+            let edges = mop_term_edges(blocks[src].term)
+            let ei = 0
+            while ei < edges.len() {
+                if edges[ei] == bi and !oun_has2(pl, src) { pl.push(src) }
+                ei = ei + 1
+            }
+            src = src + 1
+        }
+        preds.push(pl)
+        bi = bi + 1
+    }
+    return preds
+}
 
 fn oun_has(arr, v) {
     let i = 0
@@ -245,14 +357,14 @@ fn oun_module(prog) {
     while fi < prog.functions.len() {
         let f = prog.functions[fi]
         let nblocks = f.blocks.len()
-        let back = olp_back_edges(f)
+        let back = oun_back_edges(f)
         let done = []
         if back.len() == 0 {
             fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: f.blocks })
             fi = fi + 1
             continue
         }
-        let preds = oli_preds(nblocks, f.blocks)
+        let preds = oun_preds(nblocks, f.blocks)
         let new_slot = -1
         let blocks = []
         let bi = 0
@@ -268,7 +380,7 @@ fn oun_module(prog) {
                 hi = hi + 1
                 continue
             }
-            let body = oli_loop_body(blocks.len(), blocks, latch, header)
+            let body = oun_loop_body(blocks.len(), blocks, latch, header)
             if body.len() != 2 or latch == header {
                 hi = hi + 1
                 continue

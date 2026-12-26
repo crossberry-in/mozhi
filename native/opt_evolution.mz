@@ -1,0 +1,75 @@
+# SHF stage 5 — evolution adapter (selfhost/frontend/opt_evolution.mz).
+#
+# Bundles the stage-2/3 native passes (CSE, DSE, GCP, LICM, constant-shape
+# unrolling) behind one import so the frontend dispatcher stays inside the
+# interpreter's per-module from-import budget (7 — the 8th import makes the
+# parser misreport an earlier import as missing; found while wiring this
+# adapter, recorded as a runtime limitation, not worked around silently).
+#
+# The passes reason about the v1 scalar integer subset: their use/def model
+# does not know the v2 memory opcodes (alloc/borrow/read_ref), so modules
+# carrying those opcodes run the classic chain only — the guard lives here
+# so every caller gets it for free.
+#
+# Prefix: `oev_`.
+
+import ocs from "../../native/opt_cse.mz"
+import ods from "../../native/opt_dse.mz"
+import ogp from "../../native/opt_gcp.mz"
+import oli from "../../native/opt_licm.mz"
+import oun from "../../native/opt_unroll.mz"
+
+fn oev_has_memory_ops(prog) {
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let ii = 0
+            while ii < b.instructions.len() {
+                let op = b.instructions[ii].op
+                if op == "alloc_owned" or op == "borrow_shared" or op == "borrow_mut" {
+                    return true
+                }
+                if op == "read_ref" or op == "write_ref" or op == "end_borrow" {
+                    return true
+                }
+                if op == "move" or op == "drop" {
+                    return true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return false
+}
+
+# Full evolution chain for one dispatcher iteration.
+# Returns { prog, cse, stores, folded, rewrote, cfg, hoisted, unrolled }.
+fn oev_chain(prog, rank) {
+    let r4 = ocs.ocs_module(prog)
+    let r6 = ods.ods_module(r4.prog)
+    let r7 = { prog: r6.prog, folded: 0, rewritten: 0, cfg: 0 }
+    let r9 = { prog: r6.prog, hoisted: 0 }
+    let r10 = { prog: r6.prog, unrolled: 0 }
+    if rank >= 2 {
+        r7 = ogp.ogp_module(r6.prog)
+    }
+    if rank >= 3 and oev_has_memory_ops(r7.prog) == false {
+        r9 = oli.oli_module(r7.prog)
+        r10 = oun.oun_module(r9.prog)
+    }
+    return {
+        prog: r10.prog,
+        cse: r4.replaced,
+        stores: r6.removed,
+        folded: r7.folded,
+        rewrote: r7.rewritten,
+        cfg: r7.cfg,
+        hoisted: r9.hoisted,
+        unrolled: r10.unrolled
+    }
+}

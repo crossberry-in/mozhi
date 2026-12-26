@@ -27,6 +27,7 @@ import ocf from "../../native/opt_constant_fold.mz"
 import osr from "../../native/opt_strength_reduce.mz"
 import odc from "../../native/opt_dead_code.mz"
 import olp from "../../native/opt_loop.mz"
+import oev from "../../native/opt_evolution.mz"
 
 # Level name → rank (mirrors native/config.mz mcfg_opt_rank).
 fn oft_rank(level) {
@@ -37,24 +38,39 @@ fn oft_rank(level) {
     return -1
 }
 
-# One optimization chain: fold → strength → copy-prop → DCE (+ CFG at O2+).
-# Returns { prog, folds, strength, copies, dead, cfg }.
+# One optimization chain: fold → strength → copy-prop → CSE → DCE
+# (+ GCP, CFG at O2+; LICM and constant-shape unrolling at O3, scalar
+# modules only). Returns { prog, folds, strength, copies, cse, dead,
+# stores, cfg, hoisted, unrolled }.
 fn oft_chain(prog, rank) {
     let r1 = ocf.ocf_module(prog)
     let r2 = osr.osr_module(r1.prog)
     let r3 = ocp_module(r2.prog)
-    let r4 = odc.odc_module(r3.prog)
-    let r5 = { prog: r4.prog, changed: 0 }
+    let r5 = odc.odc_module(r3.prog)
+    let r8 = { prog: r5.prog, changed: 0 }
+    let ev = { prog: r5.prog, cse: 0, stores: 0, folded: 0, rewrote: 0,
+               cfg: 0, hoisted: 0, unrolled: 0 }
+    if rank >= 1 {
+        # evolution chain: CSE + DSE (+ GCP at O2+, LICM/unroll at O3);
+        # scalar modules only (the adapter guards v2 memory opcodes)
+        ev = oev.oev_chain(r5.prog, rank)
+    }
     if rank >= 2 {
-        r5 = olp.olp_module(r4.prog)
+        let cfgres = olp.olp_module(ev.prog)
+        r8 = cfgres
+        ev.cfg = ev.cfg + cfgres.changed
     }
     return {
-        prog: r5.prog,
-        folds: r1.folded,
+        prog: r8.prog,
+        folds: r1.folded + ev.folded,
         strength: r2.rewritten,
         copies: r3.copied,
-        dead: r4.removed,
-        cfg: r5.changed
+        cse: ev.cse,
+        dead: r5.removed,
+        stores: ev.stores,
+        cfg: r8.changed,
+        hoisted: ev.hoisted,
+        unrolled: ev.unrolled
     }
 }
 
@@ -66,8 +82,12 @@ fn oft_run(prog, level, report) {
     report.folds = 0
     report.strength = 0
     report.copies = 0
+    report.cse = 0
     report.dead = 0
+    report.stores = 0
     report.cfg = 0
+    report.hoisted = 0
+    report.unrolled = 0
     report.iters = 0
     report.rollback = false
     report.ok = true
@@ -94,7 +114,9 @@ fn oft_run(prog, level, report) {
         report.iters = report.iters + 1
 
         let chain = oft_chain(current, rank)
-        let total = chain.folds + chain.strength + chain.copies + chain.dead + chain.cfg
+        let total = chain.folds + chain.strength + chain.copies + chain.cse
+        total = total + chain.dead + chain.stores + chain.cfg
+        total = total + chain.hoisted + chain.unrolled
 
         # Re-verify the transformed module; refuse on any violation.
         let v = mc_module(chain.prog)
@@ -107,8 +129,12 @@ fn oft_run(prog, level, report) {
         report.folds = report.folds + chain.folds
         report.strength = report.strength + chain.strength
         report.copies = report.copies + chain.copies
+        report.cse = report.cse + chain.cse
         report.dead = report.dead + chain.dead
+        report.stores = report.stores + chain.stores
         report.cfg = report.cfg + chain.cfg
+        report.hoisted = report.hoisted + chain.hoisted
+        report.unrolled = report.unrolled + chain.unrolled
         current = chain.prog
 
         if total == 0 or rank < 3 {
