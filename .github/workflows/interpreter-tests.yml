@@ -12,7 +12,8 @@ name: Interpreter Tests
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths-ignore:
       - 'site/**'
       - 'netlify.toml'
@@ -20,7 +21,6 @@ on:
     paths-ignore:
       - 'site/**'
       - 'netlify.toml'
-
 jobs:
   nxmirror:
     name: NxMirror installer (Node.js 22)

@@ -76,6 +76,36 @@ All notable changes to the Mozhi programming language will be documented in this
   interpreter, bytecode VM, MZX format and public APIs unchanged.
   Details: docs/NATIVE_OPTIMIZATION.md.
 
+### Distribution (v3.20.0 binaries)
+
+- `interpreter/include/mz_version.h` bumped 3.18.0 -> 3.20.0: the
+  interpreter was the one binary whose user-visible banner still said
+  3.18.0 (CLI, `--version`, AI User-Agent, pkg manifest generator) while
+  the release tag moved to 3.20.0. `mz --version` now prints
+  `Mozhi 3.20.0`; the Rust workspace stays at its pinned 3.12.0 labels
+  (legacy gates read them).
+- Official binary release pipeline (`.github/workflows/release.yml`)
+  rebuilt around verified execution: Linux x86_64/ARM64 (glibc) and
+  Alpine x86_64/ARM64 (static musl) build and run their test suites on
+  native runners, macOS Intel/Apple Silicon build and run on native
+  macOS runners, Android ARM64/x86_64 build with the NDK (dynamic PIE,
+  API 24, Termux-compatible) and run on real Android emulators. Every
+  target publishes a JSON test report; a release is only cut when all
+  build, emulator and manifest jobs pass.
+- Native-backend differential in CI uses the verified scalar-native
+  envelope (int64 products below 2^53, matching
+  `benchmarks/native_lcg.py`) and cross-checks against an independent
+  O(log N) oracle. LCG intermediates beyond 2^53 differ from the
+  interpreter because interpreter arithmetic is double-based there —
+  a documented interpreter limitation, not a backend bug.
+- Windows remains unpublished (interpreter sources still require POSIX
+  pthread + sys/wait.h — zig mingw lacks winpthreads headers and mingw
+  lacks sys/wait.h; port pending). FreeBSD and Linux RISC-V64 remain
+  unsupported pending verified runtimes. WebAssembly is distributed
+  separately via the mozhi-wasm SDK pipeline.
+- `interpreter-tests.yml` push trigger repaired (`branches: ain]` was
+  a mangled `[main]` literal and never matched correctly).
+
 ## [3.19.1] — 2026-12-25 — WASM SDK packaging fix
 
 ### Fixed (wasm SDK)

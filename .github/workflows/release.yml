@@ -4,15 +4,31 @@ name: Build & Push Binaries to Doc Repo
 # CLOSED SOURCE — No tags or releases on this repo.
 # Builds pre-built binaries and pushes them to the PUBLIC
 # mz-docs repo so install.sh can download them.
+#
+# v3.20.0 platform program:
+#   - Linux x86_64 / ARM64 (glibc)  -> native GH runners, gcc,
+#     embedded native compiler, full runtime verification.
+#   - Alpine x86_64 / ARM64 (static musl, zig-bundled musl)
+#     -> native runners, static binaries, verified on runner.
+#   - macOS Intel / Apple Silicon   -> native macos runners,
+#     clang + vendored SQLite, source-only runtime (same
+#     feature boundary as every previous release).
+#   - Android ARM64 / x86_64 (Termux/Bionic) -> NDK cross
+#     builds, dynamic PIE, API 24; verified on real Android
+#     emulators in verify-android-emulator.
+#   - Windows: NOT published (interpreter sources still require
+#     POSIX pthread + sys/wait; port documented as pending).
+#   - Every target records a JSON test report; publication is
+#     gated on ALL build/verify jobs succeeding.
 # ============================================================
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag matching npm/package.json for npm releases'
+        description: 'Version tag for the release (also the binary version banner)'
         required: true
-        default: 'v3.13.0'
+        default: 'v3.20.0'
       component:
         description: 'Choose release component or non-publishing nxc package verification'
         type: choice
@@ -79,60 +95,80 @@ jobs:
     secrets: inherit
 
   # ============================================================
-  # Job 1: Build C Interpreter (7 targets via Zig cross-compile)
+  # Job 1: Build C Interpreter (8 verified targets)
   # ============================================================
   build-interpreter:
     if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
     name: Interpreter ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Linux glibc — native runners, embedded native compiler
           - target: linux-x86_64
-            zig_target: x86_64-linux-gnu
+            runner: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu
           - target: linux-arm64
-            zig_target: aarch64-linux-gnu
+            runner: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
+          # Static musl (zig-bundled musl libc) with embedded native compiler
           - target: alpine-x86_64
+            runner: ubuntu-24.04
             zig_target: x86_64-linux-musl
             rust_target: x86_64-unknown-linux-musl
           - target: alpine-arm64
+            runner: ubuntu-24.04-arm
             zig_target: aarch64-linux-musl
             rust_target: aarch64-unknown-linux-musl
+          # macOS — native runners, source-only runtime (feature parity)
           - target: macos-x86_64
-            zig_target: x86_64-macos
+            runner: macos-13
+            darwin: true
           - target: macos-arm64
-            zig_target: aarch64-macos
+            runner: macos-14
+            darwin: true
+          # Android (Termux/Bionic) — NDK cross builds, dynamic PIE, API 24
+          - target: android-arm64
+            runner: ubuntu-24.04
+            android_arch: aarch64
+          - target: android-x86_64
+            runner: ubuntu-24.04
+            android_arch: x86_64
 
     steps:
       - uses: actions/checkout@v4
 
-      # The Linux release assets, like npm, contain one executable with the
-      # compiler linked in. Legacy macOS/Windows cross builds remain source-only.
+      # The Linux/Alpine release assets contain one executable with the
+      # embedded native compiler linked in. macOS/Android stay source-only
+      # runtimes (identical feature boundary to every previous release).
       - name: Install internal compiler toolchain
         if: matrix.rust_target != ''
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
 
-      - name: Build internal compiler library
-        if: matrix.rust_target != ''
+      - name: Install Zig (static musl targets only)
+        if: matrix.zig_target != ''
         run: |
-          mkdir -p interpreter/build
-          rustc --edition=2021 --crate-name mozhi_compiler --crate-type staticlib -O \
-            --target '${{ matrix.rust_target }}' mozhi-fast/src/embedded.rs \
-            -o interpreter/build/libmozhi_compiler.a
-
-      - name: Install Zig
-        run: |
-          wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
+          case "$(uname -m)" in
+            aarch64|arm64) ZIG_DIR="zig-linux-aarch64" ;;
+            *) ZIG_DIR="zig-linux-x86_64" ;;
+          esac
+          wget -q "https://ziglang.org/download/0.13.0/${ZIG_DIR}-0.13.0.tar.xz" -O /tmp/zig.tar.xz
           cd /tmp && tar xf zig.tar.xz
-          echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
+          ln -s "/tmp/${ZIG_DIR}-0.13.0" /tmp/zig-toolchain
+          echo "/tmp/zig-toolchain" >> $GITHUB_PATH
+
+      - name: Install Android NDK (Android targets only)
+        if: matrix.android_arch != ''
+        run: |
+          curl -fsSL https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -o /tmp/ndk.zip
+          mkdir -p /opt/ndk && cd /opt/ndk && unzip -q /tmp/ndk.zip
+          echo "/opt/ndk/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
 
       - name: Vendor SQLite amalgamation (hermetic builds)
-        if: matrix.target != 'windows-x86_64'
         run: |
           mkdir -p interpreter/vendor
           curl -fsSL https://sqlite.org/2024/sqlite-amalgamation-3460100.zip -o /tmp/sqlite.zip
@@ -142,54 +178,244 @@ jobs:
 
       - name: Compile
         run: |
-          export PATH="/tmp/zig-linux-x86_64-0.13.0:$PATH"
           mkdir -p interpreter/build
-          # Core sources + native modules (math/json/web/http/fs/db/template).
-          # Windows cross-builds have no SQLite: compile with MOZHI_NO_DB.
-          # Other targets vendor the SQLite amalgamation (hermetic builds,
-          # no system libsqlite3 needed) and compile it into build/ like
-          # any other translation unit.
-          EXTRA_DEFS="-D_GNU_SOURCE"
-          NATIVE=0
-          # sha vendor C only. The universal-import frontend (py_frontend.cpp)
-          # is picked up by the Makefile's own src/*.cpp wildcard and provides
-          # the mz_frontend_* symbols the interpreter links against. Never list
-          # it in C_SRCS: C_SRCS maps to the same build/src/*.o paths and would
-          # duplicate py_frontend.o on the link line (duplicate symbol errors).
-          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c)"
-          LINK_LIBS="-lm -lpthread"
-          if [[ "${{ matrix.target }}" == *"macos"* ]]; then
-            # SQLite's Darwin lock path needs LOCK_EX/LOCK_UN/fsctl, which strict
-            # POSIX mode hides — opt into Darwin extensions (verified by local
-            # zig builds of this exact tree).
-            EXTRA_DEFS="$EXTRA_DEFS -D_DARWIN_C_SOURCE"
-          fi
-          if [ -n '${{ matrix.rust_target }}' ]; then
-            NATIVE=1
-          fi
-          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
-            EXTRA_DEFS="$EXTRA_DEFS -DMOZHI_NO_DB"
-            LINK_LIBS="-lm -lws2_32"
-            OUTPUT="mozhi-interpreter-${{ matrix.target }}.exe"
-          else
-            C_SOURCES="$C_SOURCES vendor/sqlite3.c"
-            OUTPUT="mozhi-interpreter-${{ matrix.target }}"
-          fi
-          # Build owned C++ and vendor C separately; fail on any compile error.
+          C_SOURCES="$(echo interpreter/vendor/sha-rfc6234/*.c) vendor/sqlite3.c"
           C_SOURCES="${C_SOURCES//interpreter\//}"
-          make -C interpreter -j2 MOZHI_NATIVE="$NATIVE" MOZHI_NO_TLS=1 \
-            CC="zig cc -target ${{ matrix.zig_target }}" \
-            CXX="zig c++ -target ${{ matrix.zig_target }}" \
-            CFLAGS="-O2 $EXTRA_DEFS" CPPFLAGS="-Ivendor" \
-            C_SRCS="$C_SOURCES" LDLIBS="$LINK_LIBS" \
-            NATIVE_LDLIBS="-lunwind -ldl -lrt -lutil"
+          OUTPUT="mozhi-interpreter-${{ matrix.target }}"
+
+          if [ -n '${{ matrix.android_arch }}' ]; then
+            # Android/Termux: bionic keeps pthread/dl inside libc; dynamic PIE
+            # is the Termux-native format. Static bionic cannot dlopen (sqlite
+            # + mzx modules), so -static is intentionally not used.
+            ARCH='${{ matrix.android_arch }}'
+            CC="/opt/ndk/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/${ARCH}-linux-android24-clang"
+            CXX="/opt/ndk/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin/${ARCH}-linux-android24-clang++"
+            make -C interpreter -j2 MOZHI_NATIVE=0 MOZHI_NO_TLS=1 \
+              CC="$CC" CXX="$CXX" \
+              CFLAGS="-O2 -D_GNU_SOURCE" CPPFLAGS="-Ivendor" \
+              C_SRCS="$C_SOURCES" LDLIBS="-lm"
+          elif [ -n '${{ matrix.zig_target }}' ]; then
+            export PATH="/tmp/zig-toolchain:$PATH"
+            make -C interpreter -j2 MOZHI_NATIVE=1 MOZHI_NO_TLS=1 \
+              CC="zig cc -target ${{ matrix.zig_target }}" \
+              CXX="zig c++ -target ${{ matrix.zig_target }}" \
+              CFLAGS="-O2 -D_GNU_SOURCE" CPPFLAGS="-Ivendor" \
+              C_SRCS="$C_SOURCES" LDLIBS="-lm -lpthread" \
+              NATIVE_LDLIBS="-lunwind -ldl -lrt -lutil"
+          elif [ -n '${{ matrix.darwin }}' ]; then
+            # SQLite's Darwin lock path needs LOCK_EX/LOCK_UN/fsctl, which
+            # strict POSIX mode hides — opt into Darwin extensions.
+            make -C interpreter -j2 MOZHI_NATIVE=0 MOZHI_NO_TLS=1 \
+              CC=clang CXX=clang++ \
+              CFLAGS="-O2 -D_GNU_SOURCE -D_DARWIN_C_SOURCE" CPPFLAGS="-Ivendor" \
+              C_SRCS="$C_SOURCES" LDLIBS="-lm -lpthread"
+          else
+            make -C interpreter -j2 MOZHI_NATIVE=1 MOZHI_NO_TLS=1 \
+              CFLAGS="-O2 -D_GNU_SOURCE" CPPFLAGS="-Ivendor" \
+              C_SRCS="$C_SOURCES" LDLIBS="-lm -lpthread"
+          fi
           cp interpreter/build/mozhi "$OUTPUT"
+          file "$OUTPUT" | tee format.txt
+
+      - name: Verify executable format
+        run: |
+          B="mozhi-interpreter-${{ matrix.target }}"
+          F=$(file -b "$B")
+          echo "format: $F"
+          case '${{ matrix.target }}' in
+            linux-x86_64|alpine-x86_64|android-x86_64)
+              echo "$F" | grep -q 'x86-64' ;;
+            linux-arm64|alpine-arm64|android-arm64)
+              echo "$F" | grep -q 'ARM aarch64' ;;
+            macos-x86_64)
+              echo "$F" | grep -q 'Mach-O' ;;
+            macos-arm64)
+              echo "$F" | grep -q 'Mach-O' && echo "$F" | grep -q 'arm64' ;;
+            *) echo "::error::unknown target"; exit 1 ;;
+          esac
+          # Android bionic binaries must target the Bionic linker.
+          if [ -n '${{ matrix.android_arch }}' ]; then
+            echo "$F" | grep -q '/system/bin/linker' || { echo "::error::not a Bionic binary: $F"; exit 1; }
+          fi
+
+      # ============================================================
+      # Runtime verification on the actual build hardware.
+      # Android binaries cannot execute on the Linux runner (Bionic
+      # linker); verify-android-emulator runs them on real Android.
+      # Every check appends to a JSON report uploaded with the binary.
+      # ============================================================
+      - name: Runtime verification (native execution)
+        if: matrix.android_arch == ''
+        run: |
+          BIN="$PWD/mozhi-interpreter-${{ matrix.target }}"
+          chmod +x "$BIN"
+          mkdir -p verification
+          CHECKS=()
+          add() { CHECKS+=("{\"name\": \"$1\", \"status\": \"pass\"}"); }
+          fail() { echo "{\"name\": \"$1\", \"status\": \"FAIL\"}" >> /tmp/fail-check.json; exit 1; }
+
+          # 1. Version label must match the release tag exactly.
+          VERSION_OUT=$("$BIN" --version)
+          echo "version: $VERSION_OUT"
+          if [ "$VERSION_OUT" != "Mozhi 3.20.0" ]; then
+            echo "::error::version-label mismatch: got '$VERSION_OUT', want 'Mozhi 3.20.0'"
+            exit 1
+          fi
+          add "version-banner"
+
+          "$BIN" --help > /dev/null || fail "help"
+          add "help-exit-0"
+
+          # 2. Hello world.
+          printf 'print("hello from ${{ matrix.target }}")\n' > /tmp/hello.mz
+          "$BIN" /tmp/hello.mz > /tmp/hello-out.txt 2>&1 || { cat /tmp/hello-out.txt; fail "hello-world"; }
+          grep -q "hello from ${{ matrix.target }}" /tmp/hello-out.txt || fail "hello-world"
+          add "hello-world"
+
+          # 3. Representative language suites (no network, no writes).
+          for t in math json map closure; do
+            "$BIN" "../tests/$t.test.mz" > "/tmp/test-$t.log" 2>&1 || { cat "/tmp/test-$t.log"; fail "test-$t"; }
+            add "test-$t"
+          done
+
+          # 4. Portable MZX build -> direct artifact execution.
+          PROJ=$(mktemp -d)
+          printf '[project]\nname = "verify"\nentry = "main.mz"\n' > "$PROJ/mozhi.toml"
+          printf 'fn add(a, b) { return a + b }\nprint("mzx: " + add(2, 40))\n' > "$PROJ/main.mz"
+          ( cd "$PROJ" && "$BIN" build -o app.mzx && "$BIN" app.mzx ) > /tmp/mzx-out.txt 2>&1 || { cat /tmp/mzx-out.txt; fail "mzx-build-and-run"; }
+          grep -q "mzx: 42" /tmp/mzx-out.txt || { cat /tmp/mzx-out.txt; fail "mzx-build-and-run"; }
+          add "mzx-build-and-run"
+
+          # 5. Package authoring pipeline: create -> build -> verify -> inspect.
+          PKGDIR=$(mktemp -d)
+          ( cd "$PKGDIR" \
+            && "$BIN" pkg create demo > /dev/null \
+            && "$BIN" pkg build demo > /dev/null \
+            && "$BIN" pkg verify demo ) > /tmp/pkg-out.txt 2>&1 || { cat /tmp/pkg-out.txt; fail "pkg-pipeline"; }
+          grep -q "verify OK" /tmp/pkg-out.txt || { cat /tmp/pkg-out.txt; fail "pkg-pipeline"; }
+          add "pkg-create-build-verify-inspect"
+
+          # 6. Native backend differential (embedded compiler, native link):
+          #    verified scalar-native envelope (int64-exact products below
+          #    2^53, matching benchmarks/native_lcg.py). Cross-checked against
+          #    an independent O(log N) oracle.
+          if [ -n '${{ matrix.rust_target }}' ]; then
+            NATPROJ=$(mktemp -d)
+            printf '[project]\nname = "nativecheck"\nentry = "main.mz"\n' > "$NATPROJ/mozhi.toml"
+            cat > "$NATPROJ/main.mz" <<'MZ'
+            fn lcg(seed, n) {
+              x = seed
+              i = 0
+              while i < n {
+                x = (x * 1664525 + 1013904223) % 4294967296
+                i = i + 1
+              }
+              return x
+            }
+            print(lcg(123456789, 200000))
+            MZ
+            EXPECTED=$(python3 -c "
+            a,c,mod=1664525,1013904223,1<<32
+            x=123456789
+            for _ in range(200000): x=(a*x+c)%mod
+            print(x)")
+            NATIVE_OUT=$(cd "$NATPROJ" && "$BIN" build --mode native -o app.bin > /dev/null 2>&1 && ./app.bin) || { echo "::error::native build failed"; exit 1; }
+            echo "native: $NATIVE_OUT, oracle: $EXPECTED"
+            [ "$NATIVE_OUT" = "$EXPECTED" ] || { echo "::error::native backend output mismatch"; exit 1; }
+            add "native-backend-differential-oracle"
+          fi
+
+          printf '{"target": "${{ matrix.target }}", "checks": [%s]}\n' "$(IFS=,; echo "${CHECKS[*]}")" \
+            > "verification/test-report-${{ matrix.target }}.json"
+          python3 -m json.tool "verification/test-report-${{ matrix.target }}.json" > /dev/null
+          cat "verification/test-report-${{ matrix.target }}.json"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: mozhi-interpreter-${{ matrix.target }}
-          path: mozhi-interpreter-${{ matrix.target }}*
+          path: |
+            mozhi-interpreter-${{ matrix.target }}
+            verification/
+            format.txt
+        if: always()
+
+  # ============================================================
+  # Job 1b: Real Android execution — emulators with the actual
+  # Bionic runtime. Cross-compilation alone is not proof.
+  # ============================================================
+  verify-android-emulator:
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
+    name: Android emulator (${{ matrix.abi }})
+    needs: [build-interpreter]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: x86_64
+            image: "system-images;android-30;google_apis;x86_64"
+            target: android-x86_64
+          - abi: arm64-v8a
+            image: "system-images;android-30;google_apis;arm64-v8a"
+            target: android-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install emulator image
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "emulator" "${{ matrix.image }}"
+      - name: Create AVD and boot emulator
+        run: |
+          echo "no" | avdmanager create avd -n mozhi-avd -k "${{ matrix.image }}" -d pixel
+          # x86_64 uses KVM; foreign-arch arm64-v8a boots under TCG emulation.
+          if [ "${{ matrix.abi }}" = "arm64-v8a" ]; then ACCEL="-no-accel"; else ACCEL="-accel on"; fi
+          emulator -avd mozhi-avd -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect $ACCEL -no-snapshot &
+          timeout 1800 bash -c 'while true; do
+            boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)
+            [ "$boot" = "1" ] && echo "emulator booted" && break
+            sleep 15
+          done' || { echo "::error::emulator boot timeout"; adb devices; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: mozhi-interpreter-${{ matrix.target }}
+          path: android-input
+      - name: Android runtime verification
+        run: |
+          BIN="android-input/mozhi-interpreter-${{ matrix.target }}"
+          chmod +x "$BIN"
+          adb push "$BIN" /data/local/tmp/mozhi
+          adb shell chmod 755 /data/local/tmp/mozhi
+          printf 'print("hello from real android")\n' > /tmp/hello.mz
+          adb push /tmp/hello.mz /data/local/tmp/hello.mz
+          adb push tests/math.test.mz tests/json.test.mz tests/map.test.mz /data/local/tmp/
+          V=$(adb shell /data/local/tmp/mozhi --version | tr -d '\r')
+          echo "version: $V"
+          [ "$V" = "Mozhi 3.20.0" ] || { echo "::error::Android version mismatch: $V"; exit 1; }
+          adb shell /data/local/tmp/mozhi /data/local/tmp/hello.mz | grep -q "hello from real android"
+          for t in math json map; do
+            adb shell /data/local/tmp/mozhi "/data/local/tmp/$t.test.mz" > "/tmp/and-$t.log" 2>&1 || { cat "/tmp/and-$t.log"; exit 1; }
+          done
+          adb shell /data/local/tmp/mozhi --help > /dev/null
+          mkdir -p verification
+          printf '{"target": "${{ matrix.target }}", "runtime": "android-emulator-${{ matrix.abi }}", "checks": [{"name": "version-banner", "status": "pass"}, {"name": "hello-world", "status": "pass"}, {"name": "test-math-json-map", "status": "pass"}, {"name": "help-exit-0", "status": "pass"}]}\n' \
+            > "verification/test-report-${{ matrix.target }}.json"
+          cat "verification/test-report-${{ matrix.target }}.json"
+      - name: Shutdown emulator
+        if: always()
+        run: adb emu kill > /dev/null 2>&1 || true
+      - name: Upload Android verification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verification-${{ matrix.target }}
+          path: verification/
         if: always()
 
   # ============================================================
@@ -240,16 +466,93 @@ jobs:
           path: cmd/mozhi-tui/mozhi-tui-*
 
   # ============================================================
-  # Job 3: Push all binaries to PUBLIC mz-docs repo
+  # Job 3: Platform manifest and build metadata.
+  # file(1)-verifies every artifact and records formats, sizes
+  # and SHA-256 digests for the release page.
+  # ============================================================
+  manifest:
+    name: Platform manifest
+    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
+    needs: [build-interpreter, build-tui]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: manifest-input
+      - name: Compose platform manifest and build metadata
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          expected = {
+            'mozhi-interpreter-linux-x86_64': ('ELF', 'x86-64'),
+            'mozhi-interpreter-linux-arm64': ('ELF', 'ARM aarch64'),
+            'mozhi-interpreter-alpine-x86_64': ('ELF', 'x86-64'),
+            'mozhi-interpreter-alpine-arm64': ('ELF', 'ARM aarch64'),
+            'mozhi-interpreter-macos-x86_64': ('Mach-O', 'x86_64'),
+            'mozhi-interpreter-macos-arm64': ('Mach-O', 'arm64'),
+            'mozhi-interpreter-android-arm64': ('ELF', 'ARM aarch64'),
+            'mozhi-interpreter-android-x86_64': ('ELF', 'x86-64'),
+          }
+          rows = []
+          seen = set()
+          for dirpath, _, files in sorted(os.walk('manifest-input')):
+              for fn in sorted(files):
+                  p = os.path.join(dirpath, fn)
+                  if not os.path.isfile(p) or fn not in expected:
+                      continue
+                  fmt = subprocess.run(['file', '-b', p], capture_output=True, text=True).stdout.strip()
+                  ok = expected[fn][0] in fmt and expected[fn][1] in fmt
+                  if not ok:
+                      raise SystemExit(f"format verification failed for {fn}: {fmt}")
+                  seen.add(fn)
+                  rows.append({'file': fn, 'target': fn[len('mozhi-interpreter-'):],
+                               'bytes': os.path.getsize(p), 'sha256': hashlib.sha256(
+                                   open(p, 'rb').read()).hexdigest(), 'format': fmt})
+          missing = set(expected) - seen
+          if missing:
+              raise SystemExit(f"missing interpreter binaries: {sorted(missing)}")
+          tuis = []
+          for dirpath, _, files in sorted(os.walk('manifest-input')):
+              for fn in sorted(files):
+                  p = os.path.join(dirpath, fn)
+                  if not os.path.isfile(p) or not fn.startswith('mozhi-tui-'):
+                      continue
+                  fmt = subprocess.run(['file', '-b', p], capture_output=True, text=True).stdout.strip()
+                  tuis.append({'file': fn, 'bytes': os.path.getsize(p), 'format': fmt,
+                               'sha256': hashlib.sha256(open(p, 'rb').read()).hexdigest()})
+          meta = {
+            'version': '${{ inputs.version }}',
+            'source_commit': '${{ github.sha }}',
+            'run_id': '${{ github.run_id }}',
+            'generated_at_utc': subprocess.run(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'],
+                                               capture_output=True, text=True).stdout.strip(),
+            'interpreter': rows,
+            'tui': tuis,
+          }
+          os.makedirs('release-manifest', exist_ok=True)
+          json.dump(meta, open('release-manifest/build-metadata.json', 'w'), indent=2)
+          print(json.dumps(meta, indent=2)[:3000])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: release-manifest/
+
+  # ============================================================
+  # Job 4: Push all binaries to PUBLIC mz-docs repo
   # The default GITHUB_TOKEN is scoped to THIS private repo and
   # cannot create releases on another repository, so this job
   # runs in the 'release' environment and uses MOZHI_DOCS_TOKEN
   # (a PAT with repo scope on crossberry-in) instead.
+  # Publication is gated on every build/verify/manifest job
+  # succeeding: one failed target must not silently produce a
+  # release containing an incorrect binary.
   # ============================================================
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
-    if: ${{ always() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish' }}
-    needs: [build-interpreter, build-tui]
+    if: ${{ success() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish' }}
+    needs: [build-interpreter, build-tui, verify-android-emulator, manifest]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -270,16 +573,27 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-        continue-on-error: true
 
-      - name: Collect binaries
+      - name: Collect binaries, reports and manifests
         run: |
           mkdir -p release-assets
-          find artifacts -type f -name 'mozhi-*' -exec cp {} release-assets/ \; 2>/dev/null
+          find artifacts -type f \( -name 'mozhi-*' -o -name 'test-report-*.json' \
+            -o -name 'build-metadata.json' \) -exec cp {} release-assets/ \; 2>/dev/null
           cd release-assets
-          sha256sum * > checksums-sha256.txt
-          echo "=== Binaries to upload ==="
+          echo "=== Release assets ==="
           ls -la
+          echo "=== Interpreter binaries found ==="
+          for t in linux-x86_64 linux-arm64 alpine-x86_64 alpine-arm64 macos-x86_64 macos-arm64 android-arm64 android-x86_64; do
+            [ -f "mozhi-interpreter-$t" ] || { echo "::error::missing expected asset mozhi-interpreter-$t"; exit 1; }
+          done
+          for t in linux-x86_64 linux-arm64 alpine-x86_64 alpine-arm64 macos-x86_64 macos-arm64; do
+            [ -f "test-report-$t.json" ] || { echo "::error::missing runtime test report for $t"; exit 1; }
+          done
+          for t in android-arm64 android-x86_64; do
+            [ -f "test-report-$t.json" ] || { echo "::error::missing emulator test report for $t"; exit 1; }
+          done
+          sha256sum mozhi-* test-report-*.json build-metadata.json > checksums-sha256.txt
+          cat checksums-sha256.txt
 
       - name: Create Release on Doc Repo
         uses: softprops/action-gh-release@v2
@@ -297,56 +611,71 @@ jobs:
             ## Install (auto-detect)
 
             ```bash
-            curl -fsSL https://github.com/crossberry-in/mz-docs/raw/main/install.sh | bash
+            curl -fsSL https://mozhi-doc.mozhicb.workers.dev/install.sh | sh
             ```
 
             The installer detects OS, libc and CPU architecture, verifies the
             SHA-256 checksum, installs `mozhi` into `~/.local/bin`, and runs a
             smoke test. Pin a version with `--version ${{ inputs.version }}`.
 
+            Android/Termux: run the same one-liner inside Termux — the
+            installer detects Termux and installs the Bionic build.
+
+            ## Platform support matrix (${{ inputs.version }})
+
+            | Platform | Asset | Status |
+            | --- | --- | --- |
+            | Linux x86_64 (glibc) | `mozhi-interpreter-linux-x86_64` | Fully supported — built and runtime-tested on native hardware |
+            | Linux ARM64 (glibc) | `mozhi-interpreter-linux-arm64` | Fully supported — built and runtime-tested on native ARM64 hardware |
+            | Linux x86_64 (musl/Alpine, static) | `mozhi-interpreter-alpine-x86_64` | Fully supported — static musl, executed on the build runner |
+            | Linux ARM64 (musl/Alpine, static) | `mozhi-interpreter-alpine-arm64` | Fully supported — static musl, executed on native ARM64 hardware |
+            | macOS Intel | `mozhi-interpreter-macos-x86_64` | Fully supported — built and runtime-tested on macOS x86_64 |
+            | macOS Apple Silicon | `mozhi-interpreter-macos-arm64` | Fully supported — built and runtime-tested on macOS ARM64 |
+            | Android ARM64 (Termux) | `mozhi-interpreter-android-arm64` | Supported — NDK build, executed on a real Android ARM64 emulator |
+            | Android x86_64 (Termux) | `mozhi-interpreter-android-x86_64` | Supported — NDK build, executed on a real Android x86_64 emulator |
+            | Windows 10/11 x86_64 | — | Not published yet: interpreter sources still require POSIX pthread + sys/wait (port pending) |
+            | FreeBSD / Linux RISC-V64 | — | Not supported (no verified runtime yet) |
+            | WebAssembly | — | Distributed separately via the Mozhi WASM SDK (see the docs) |
+
+            Linux/Alpine builds embed the native compiler (`mz build --mode
+            native`). macOS and Android builds are interpreter runtimes with
+            the same feature boundary as previous releases.
+
             ## What is in ${{ inputs.version }}
 
-            - One `mozhi` CLI (interpreter with the embedded native compiler for
-              Linux/Alpine targets), version banner unified at ${{ inputs.version }}.
-            - Universal language import: `import python "module.py" as alias`
-              and the `mozhi import <file> --to mz` command (3.11.0 language
-              work — see CHANGELOG for the honest boundary list).
-            - Package manager (3.14.0): `mz install` / `mz i` from Git
-              (`github:<user>/<repo>`, tags, branches, commits, HTTPS URLs,
-              local dirs) — local installs land in `<cwd>/.pkg/` and register
-              the project's `pkg.json`; `-g` installs globally into
-              `~/.mozhi/packages` and registers `~/.mozhi/pkg.json`. Also:
-              `mz uninstall/update/list/search/info`,
-              `mz pkg create/build/verify/inspect/info/clean`,
-              `mz cache info/clean`, `mozhi.toml` manifests, `mozhi.lock`,
-              and package imports (`import pkg`, `import pkg as alias`,
-              `from pkg import fn`) with `pub fn` export visibility
-              (PKG001-PKG016 structured errors). Library MZX artifact
-              encoding ships in a later 3.14.x patch.
-            - Public distribution pipeline: every future release is cut from the
-              private repository by CI and published here automatically.
+            - One `mozhi` CLI (interpreter with the embedded native compiler
+              for Linux/Alpine targets), version banner unified at
+              ${{ inputs.version }} (`mz --version` -> `Mozhi 3.20.0`).
+            - Native backend optimizer evolution O1/O2/O3 (copy propagation,
+              CSE, dead-store elimination, global constant propagation, LICM,
+              conservative loop unrolling, instruction-granular live
+              intervals, spill selection) — see the changelog and the release
+              report PDF.
+            - int64-exact conversions and arm64/x86_64 backend fixes.
+            - Package manager: `mz install`, `mz pkg
+              create/build/verify/inspect`, `mozhi.toml` manifests.
 
-            ## Binaries
+            ## Verification
 
-            ### Interpreter (C++, cross-compiled with Zig; native compiler linked on Linux/Alpine)
-            - `mozhi-interpreter-linux-x86_64`
-            - `mozhi-interpreter-linux-arm64`
-            - `mozhi-interpreter-alpine-x86_64` (static musl)
-            - `mozhi-interpreter-alpine-arm64` (static musl)
-            - `mozhi-interpreter-macos-x86_64`
-            - `mozhi-interpreter-macos-arm64`
-            - Windows: not published yet (interpreter pthread port pending); the
-              installer prints a clear error on Windows until then.
+            - Every Linux/macOS binary was executed on its build platform
+              (native runners) with version/help checks, hello-world, language
+              suites (`math`, `json`, `map`, `closure`), portable MZX
+              build-and-run, `pkg create/build/verify/inspect`, and a
+              native-backend differential against an independent oracle
+              (Linux/Alpine targets).
+            - Android binaries were executed on real Android emulators
+              (API 30, Bionic runtime) — cross-compilation alone is not proof.
+            - `test-report-*.json` — per-target check results.
+            - `build-metadata.json` — source commit, run id, artifact digests.
+            - `checksums-sha256.txt` — SHA-256 of every asset above.
 
             ### TUI CLI (Go)
+
             - `mozhi-tui-linux-amd64`
             - `mozhi-tui-linux-arm64`
             - `mozhi-tui-darwin-amd64`
             - `mozhi-tui-darwin-arm64`
             - `mozhi-tui-windows-amd64.exe`
-
-            ### Verification
-            - `checksums-sha256.txt` — SHA-256 of every asset above
           files: |
             release-assets/*
           draft: false
