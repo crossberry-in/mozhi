@@ -170,7 +170,7 @@ fn oun_resolve_operand(body_insts, upto, slot) {
 # Count iv updates in the body: `add t, iv, 1` + `copy iv, t` (operands
 # may travel through copies). Returns the number of update pairs (must be
 # exactly 1).
-fn oun_count_updates(body_insts, iv) {
+fn oun_count_updates(body_insts, pre_insts, iv) {
     let pairs = 0
     let i = 0
     while i < body_insts.len() {
@@ -191,8 +191,18 @@ fn oun_count_updates(body_insts, iv) {
             if iv_side >= 0 {
                 # the other operand must resolve to the constant 1
                 let j = oun_find_index_of_def_before(body_insts, i, other)
+                let from_pre = false
+                if j < 0 and pre_insts != null {
+                    let pj = oun_find_index_of_def(pre_insts, other)
+                    if pj >= 0 {
+                        j = pj
+                        from_pre = true
+                    }
+                }
                 if j >= 0 {
-                    let d = body_insts[j]
+                    let src_insts = body_insts
+                    if from_pre { src_insts = pre_insts }
+                    let d = src_insts[j]
                     if d.op == "const" and mop_const_tag(d.value) == "int" and d.value.int == 1 {
                         if inst.dst == iv {
                             pairs = pairs + 1
@@ -303,12 +313,6 @@ fn oun_module(prog) {
                 hi = hi + 1
                 continue
             }
-            # exactly one iv update in the body; iv not redefined in header
-            let updates = oun_count_updates(bodyb.instructions, iv.iv)
-            if updates != 1 {
-                hi = hi + 1
-                continue
-            }
             let hdefs = 0
             let ii = 0
             while ii < head.instructions.len() {
@@ -336,6 +340,13 @@ fn oun_module(prog) {
             }
             let pre = blocks[out_pred]
             if pre.term.op != "jump" or pre.term.block != header {
+                hi = hi + 1
+                continue
+            }
+            # exactly one iv update in the body; the increment's constant may
+            # have been hoisted to the preheader by LICM
+            let updates = oun_count_updates(bodyb.instructions, pre.instructions, iv.iv)
+            if updates != 1 {
                 hi = hi + 1
                 continue
             }

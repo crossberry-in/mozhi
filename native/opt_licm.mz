@@ -191,71 +191,105 @@ fn oli_module(prog) {
                 }
                 bii = bii + 1
             }
-            # scan the header for hoistable instructions (in order)
+            # Candidate source blocks: the header always; plus the single
+            # body block of a two-block loop (header -> body -> header).
+            # A body hoist additionally requires that the header never reads
+            # the destination — the header runs BEFORE the body in every
+            # iteration, so a header read would observe the pre-loop value
+            # on the first iteration where the original saw the defined one.
+            # Loop-invariant hoists feed the unroller: cloned bodies keep
+            # their constant materializations, and the next dispatcher
+            # iteration hoists them into the preheader.
+            let cands = [header]
+            if body.len() == 2 {
+                let only = -1
+                let bii = 0
+                while bii < body.len() {
+                    if body[bii] != header { only = body[bii] }
+                    bii = bii + 1
+                }
+                if only >= 0 and blocks[only].term.op == "jump" and blocks[only].term.block == header {
+                    cands.push(only)
+                }
+            }
             let head = blocks[header]
-            let insts = head.instructions
-            let hoist = []
-            let keep = []
-            let ii = 0
-            while ii < insts.len() {
-                let inst = insts[ii]
-                let ok = false
-                let d = mop_dst(inst)
-                if oli_pure_nontrap(inst.op) and d >= 0 {
-                    ok = true
-                    # operands defined outside the loop
-                    let us = mop_uses(inst)
-                    let ui = 0
-                    while ui < us.len() {
-                        if oli_has(loop_defs, us[ui]) { ok = false }
-                        ui = ui + 1
-                    }
-                    # dst written nowhere else in the loop
-                    let bii = 0
-                    let defs_of_d = 0
-                    while bii < body.len() {
-                        let b = blocks[body[bii]]
+            let ci = 0
+            while ci < cands.len() {
+                let srcb = cands[ci]
+                let insts = blocks[srcb].instructions
+                let hoist = []
+                let keep = []
+                let ii = 0
+                while ii < insts.len() {
+                    let inst = insts[ii]
+                    let ok = false
+                    let d = mop_dst(inst)
+                    if oli_pure_nontrap(inst.op) and d >= 0 {
+                        ok = true
+                        # operands defined outside the loop
+                        let us = mop_uses(inst)
+                        let ui = 0
+                        while ui < us.len() {
+                            if oli_has(loop_defs, us[ui]) { ok = false }
+                            ui = ui + 1
+                        }
+                        # dst written nowhere else in the loop
+                        let bii = 0
+                        let defs_of_d = 0
+                        while bii < body.len() {
+                            let b = blocks[body[bii]]
+                            let jj = 0
+                            while jj < b.instructions.len() {
+                                if mop_dst(b.instructions[jj]) == d { defs_of_d = defs_of_d + 1 }
+                                jj = jj + 1
+                            }
+                            bii = bii + 1
+                        }
+                        if defs_of_d != 1 { ok = false }
+                        # dst not read outside the loop (exact exit-path rule)
+                        if oli_has(outside_uses, d) { ok = false }
+                        # dst not read earlier in the source block
                         let jj = 0
-                        while jj < b.instructions.len() {
-                            if mop_dst(b.instructions[jj]) == d { defs_of_d = defs_of_d + 1 }
+                        while jj < ii {
+                            if oli_has(mop_uses(insts[jj]), d) { ok = false }
                             jj = jj + 1
                         }
-                        bii = bii + 1
+                        # body hoists: the header must not read dst either
+                        if srcb != header {
+                            let jj = 0
+                            while jj < head.instructions.len() {
+                                if oli_has(mop_uses(head.instructions[jj]), d) { ok = false }
+                                jj = jj + 1
+                            }
+                            if oli_has(mop_term_uses(head.term), d) { ok = false }
+                        }
                     }
-                    if defs_of_d != 1 { ok = false }
-                    # dst not read outside the loop (exact exit-path rule)
-                    if oli_has(outside_uses, d) { ok = false }
-                    # dst not read earlier in the header
-                    let jj = 0
-                    while jj < ii {
-                        if oli_has(mop_uses(insts[jj]), d) { ok = false }
-                        jj = jj + 1
+                    if ok {
+                        hoist.push(inst)
+                        hoisted = hoisted + 1
+                    } else {
+                        keep.push(inst)
                     }
+                    ii = ii + 1
                 }
-                if ok {
-                    hoist.push(inst)
-                    hoisted = hoisted + 1
-                } else {
-                    keep.push(inst)
+                if hoist.len() > 0 {
+                    # rebuild: preheader keeps its insts, then the hoisted ones
+                    let pre = blocks[out_pred]
+                    let pre_insts = []
+                    let pii = 0
+                    while pii < pre.instructions.len() {
+                        pre_insts.push(pre.instructions[pii])
+                        pii = pii + 1
+                    }
+                    let hii = 0
+                    while hii < hoist.len() {
+                        pre_insts.push(hoist[hii])
+                        hii = hii + 1
+                    }
+                    blocks[out_pred] = { instructions: pre_insts, term: pre.term }
+                    blocks[srcb] = { instructions: keep, term: blocks[srcb].term }
                 }
-                ii = ii + 1
-            }
-            if hoist.len() > 0 {
-                # rebuild: preheader keeps its insts, then the hoisted ones
-                let pre = blocks[out_pred]
-                let pre_insts = []
-                let pii = 0
-                while pii < pre.instructions.len() {
-                    pre_insts.push(pre.instructions[pii])
-                    pii = pii + 1
-                }
-                let hii = 0
-                while hii < hoist.len() {
-                    pre_insts.push(hoist[hii])
-                    hii = hii + 1
-                }
-                blocks[out_pred] = { instructions: pre_insts, term: pre.term }
-                blocks[header] = { instructions: keep, term: head.term }
+                ci = ci + 1
             }
             hi = hi + 1
         }

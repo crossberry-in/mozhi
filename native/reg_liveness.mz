@@ -150,6 +150,15 @@ fn lv_compute(program, starts, terms, exit_live, track_all) {
     return { live_in: live_in, live_out: live_out, defs: defs, uses: uses }
 }
 
+# Bump the mention counter for v (map of string slot id -> int).
+fn lv_bump(counts, v) {
+    if counts.has(v) {
+        counts[v] = counts[v] + 1
+    } else {
+        counts[v] = 1
+    }
+}
+
 fn lv_in_list(arr, v) {
     let i = 0
     while i < arr.len() {
@@ -225,8 +234,29 @@ fn lv_block_terms(program, starts) {
     return terms
 }
 
-# Conservative live intervals: { vreg: { start, end } } in linear indices.
-# A vreg mentioned anywhere in a block occupies that whole block's range.
+# Merge [lo, hi) into the interval map for vreg v.
+fn lv_merge_interval(intervals, v, lo, hi) {
+    if !intervals.has(v) {
+        intervals[v] = { start: lo, end: hi, uses: 0 }
+        return
+    }
+    let iv = intervals[v]
+    if lo < iv.start { iv.start = lo }
+    if hi > iv.end { iv.end = hi }
+    intervals[v] = iv
+}
+
+# Live intervals: { vreg: { start, end } } in linear indices, exclusive end.
+#
+# Instruction-granular (stage-4 refinement): inside a block the range runs
+# from the first def/use record to one past the last def/use record; a vreg
+# in the block's live-in set starts at the block boundary and a vreg in the
+# live-out set runs to the block boundary (the value must survive the edge).
+# A vreg that is only live-through (no mention inside) occupies the whole
+# block. The ranges stay single intervals per vreg and no longer
+# over-approximate inside a block, which lets the linear scan expire
+# registers much earlier; correctness is unchanged because every use still
+# lies inside its vreg's interval.
 fn lv_intervals(program, starts, facts) {
     let nb = starts.len()
     let intervals = {}
@@ -235,27 +265,68 @@ fn lv_intervals(program, starts, facts) {
         let start = starts[bi]
         let end = program.len()
         if bi + 1 < nb { end = starts[bi + 1] }
-        let mentioned = []
-        let ii = 0
-        while ii < facts.live_in[bi].len() { lv_push(mentioned, facts.live_in[bi][ii]); ii = ii + 1 }
-        ii = 0
-        while ii < facts.live_out[bi].len() { lv_push(mentioned, facts.live_out[bi][ii]); ii = ii + 1 }
-        ii = 0
-        while ii < facts.defs[bi].len() { lv_push(mentioned, facts.defs[bi][ii]); ii = ii + 1 }
-        ii = 0
-        while ii < facts.uses[bi].len() { lv_push(mentioned, facts.uses[bi][ii]); ii = ii + 1 }
-        let mi = 0
-        while mi < mentioned.len() {
-            let v = mentioned[mi]
-            if !intervals.has(v) {
-                intervals[v] = { start: start, end: end }
-            } else {
+        let first = {}
+        let last = {}
+        let counts = {}
+        let ii = start
+        while ii < end {
+            let t = program[ii]
+            if t.kind == "data" or t.kind == "branch" or t.kind == "call" {
+                let di = 0
+                while di < t.defs.len() {
+                    let v = t.defs[di]
+                    if v.starts_with("v") {
+                        if !first.has(v) { first[v] = ii }
+                        last[v] = ii
+                        lv_bump(counts, v)
+                    }
+                    di = di + 1
+                }
+                let ui = 0
+                while ui < t.uses.len() {
+                    let v = t.uses[ui]
+                    if v.starts_with("v") {
+                        if !first.has(v) { first[v] = ii }
+                        last[v] = ii
+                        lv_bump(counts, v)
+                    }
+                    ui = ui + 1
+                }
+            }
+            ii = ii + 1
+        }
+        let vs = first.keys()
+        let k = 0
+        while k < vs.len() {
+            let v = vs[k]
+            let lo = first[v]
+            let hi = last[v] + 1
+            if lv_in_list(facts.live_in[bi], v) { lo = start }
+            if lv_in_list(facts.live_out[bi], v) { hi = end }
+            lv_merge_interval(intervals, v, lo, hi)
+            if counts.has(v) {
                 let iv = intervals[v]
-                if start < iv.start { iv.start = start }
-                if end > iv.end { iv.end = end }
+                iv.uses = iv.uses + counts[v]
                 intervals[v] = iv
             }
-            mi = mi + 1
+            k = k + 1
+        }
+        # live-through vregs: no mention inside, but live across the block
+        let ii = 0
+        while ii < facts.live_in[bi].len() {
+            let v = facts.live_in[bi][ii]
+            if v.starts_with("v") and !first.has(v) {
+                lv_merge_interval(intervals, v, start, end)
+            }
+            ii = ii + 1
+        }
+        ii = 0
+        while ii < facts.live_out[bi].len() {
+            let v = facts.live_out[bi][ii]
+            if v.starts_with("v") and !first.has(v) {
+                lv_merge_interval(intervals, v, start, end)
+            }
+            ii = ii + 1
         }
         bi = bi + 1
     }

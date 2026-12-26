@@ -45,7 +45,8 @@ fn ra_allocate(program, target) {
     let i = 0
     while i < vs.len() {
         let v = vs[i]
-        items.push({ vreg: v, start: intervals[v].start, end: intervals[v].end })
+        items.push({ vreg: v, start: intervals[v].start, end: intervals[v].end,
+                     uses: intervals[v].uses })
         i = i + 1
     }
     items = u_sort_by_start(items)
@@ -62,9 +63,12 @@ fn ra_allocate(program, target) {
         i = i + 1
     }
 
-    # Linear scan.
+    # Linear scan. The free list is LIFO (most recently freed register
+    # first): short-lived values reuse the register that just expired,
+    # which keeps hot loop temporaries in the same physical register and
+    # avoids needless move sequences. Deterministic and idempotent.
     let assign = {}      # vreg -> { where: "reg"|"spill", name: reg or slot id }
-    let free = []        # physical registers currently free
+    let free = []        # physical registers currently free (stack)
     let i = 0
     while i < regs.len() { free.push(regs[i]); i = i + 1 }
     let active = []      # [{ vreg, end, where, name }]
@@ -89,36 +93,45 @@ fn ra_allocate(program, target) {
             let name = free[0]
             free = ra_remove_at(free, 0)
             assign[it.vreg] = { where: "reg", name: name }
-            active.push({ vreg: it.vreg, end: it.end, where: "reg", name: name })
+            active.push({ vreg: it.vreg, end: it.end, where: "reg", name: name, uses: it.uses })
         } else {
-            # Spill the range with the furthest end (spill-first heuristic,
-            # conservative and deterministic).
+            # Spill-weight selection: prefer spilling the interval with the
+            # FEWEST uses (cheapest reloads — a loop-carried accumulator is
+            # touched every iteration and must never be spilled), then the
+            # furthest end. The old furthest-end-only rule spilled the loop
+            # accumulator whenever a tighter-interval temp conflicted with
+            # it, which round-tripped the hottest value through memory every
+            # iteration (stage-4 measurement: +10% on arithmetic).
             let victim_idx = -1
+            let victim_uses = -1
             let victim_end = -1
             let ai = 0
             while ai < active.len() {
-                if active[ai].where == "reg" and active[ai].end > victim_end {
-                    victim_end = active[ai].end
-                    victim_idx = ai
+                if active[ai].where == "reg" {
+                    if victim_idx < 0 or active[ai].uses < victim_uses or (active[ai].uses == victim_uses and active[ai].end > victim_end) {
+                        victim_uses = active[ai].uses
+                        victim_end = active[ai].end
+                        victim_idx = ai
+                    }
                 }
                 ai = ai + 1
             }
-            if victim_idx >= 0 and active[victim_idx].end > it.end {
+            if victim_idx >= 0 and (victim_uses < it.uses or (victim_uses == it.uses and victim_end > it.end)) {
                 let victim = active[victim_idx]
                 let victim_reg = victim.name
                 active = ra_remove_at(active, victim_idx)
                 let slot = spill_count
                 spill_count = spill_count + 1
                 assign[victim.vreg] = { where: "spill", name: slot }
-                active.push({ vreg: victim.vreg, end: victim.end, where: "spill", name: slot })
+                active.push({ vreg: victim.vreg, end: victim.end, where: "spill", name: slot, uses: victim.uses })
                 # The victim's register goes straight to the new interval.
                 assign[it.vreg] = { where: "reg", name: victim_reg }
-                active.push({ vreg: it.vreg, end: it.end, where: "reg", name: victim_reg })
+                active.push({ vreg: it.vreg, end: it.end, where: "reg", name: victim_reg, uses: it.uses })
             } else {
                 let slot = spill_count
                 spill_count = spill_count + 1
                 assign[it.vreg] = { where: "spill", name: slot }
-                active.push({ vreg: it.vreg, end: it.end, where: "spill", name: slot })
+                active.push({ vreg: it.vreg, end: it.end, where: "spill", name: slot, uses: it.uses })
             }
         }
         ii = ii + 1
