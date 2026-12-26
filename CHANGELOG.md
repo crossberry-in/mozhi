@@ -2,6 +2,68 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.20.0] — 2026-12-26 — Native backend optimizer evolution
+
+### Added (native backend, all Pure Mozhi)
+
+- **Optimizer chain O1**: copy propagation, common subexpression
+  elimination (version-counter equivalence), dead store elimination (with
+  real backward slot liveness) joining the existing fold/strength/DCE.
+- **Optimizer chain O2**: global constant propagation as a must-analysis
+  with holder-slot tracking (slot rewriting + exact folds, never div/rem)
+  and constant-branch threading.
+- **Optimizer chain O3**: LICM (header + single-body-block hoisting into
+  the preheader, div/rem excluded) and conservative constant-shape loop
+  unrolling (main loop `while iv < N-3` body ×4 plus remainder loop
+  `while iv < N`, exact for every entry value).
+- **Instruction-granular live intervals** and **use-count-weighted spill
+  selection** (LIFO free list) in the linear-scan register allocator.
+- **Optimization statistics**: per-pass counters (folds, strength,
+  copies, cse, stores, global, rewrote, hoisted, unrolled, dead, cfg,
+  iters, rollback) in the build summary and JSON artifact.
+- `native/opt_evolution.mz` adapter so the selfhost frontend dispatcher
+  runs the same evolution chain (v2 memory-opcode modules keep the
+  classic chain).
+
+### Fixed
+
+- **Runtime**: `string()`/`int()`/`floor()`/`ceil()`/`round()`/`min()`/
+  `max()`/`clamp()` truncated numbers through 32 bits (e.g.
+  `string(4294967296)` was `"0"`, `int("4294967296")` was `0`); all
+  conversions are now int64-exact. The Mozhi-written interchange writer
+  serializes through `string()`, so this corrupted emitted constants.
+- **Backend**: `int`-tagged JSON constants beyond the parser's int
+  threshold rendered `%g` float text into assembly (SIGFPE on the LCG
+  workload); exact rendering plus a new NAT005 refusal for constants with
+  no exact decimal text.
+- **Backend (x86_64)**: the imm32/movabs decision mishandled negative
+  int_str constants.
+- **Backend (arm64)**: `movz`/`movk` expansion started at the highest
+  nonzero lane, silently dropping lower lanes of any multi-lane constant.
+- **Peephole**: the liveness-based dead-assignment pass applied its
+  collected removals lowest-index-first, shifting subsequent indices and
+  deleting wrong records (labels, ABI-critical mov/loadstr) — exposed by
+  the new optimizer shapes; removals are now sorted descending.
+- **Unroller**: the main loop's rewritten bound constant shares nothing
+  with the remainder loop (fresh slot; the shared-slot version dropped
+  the remainder's final iterations).
+
+### Tests
+
+- `tests/native_evolution_test.py`: 33 verified checks — 25 seeded random
+  programs × O0–O3 byte-identical to the interpreter, integer boundaries,
+  nested loops and recursion, fail-closed refusal (no artifact after
+  failed verification), build determinism, ARM64 lane expansion.
+
+### Verified results (x86_64, medians; benchmarks/results/native-evolution-*)
+
+- arithmetic 100M: 769.7 ms → 280.6 ms at O3 (2.74x), spills 19 → 13
+- lcg 100M: 1644.3 ms → 685.0 ms (2.40x), spills 17 → 12
+- calls 100M: 905.3 ms → 562.6 ms (1.61x), spills 27 → 15
+- zero output mismatches across all levels and sizes; O0 unchanged;
+  interpreter, bytecode VM, MZX format and public APIs unchanged.
+  Details: docs/NATIVE_OPTIMIZATION.md.
+
 ## [3.19.1] — 2026-12-25 — WASM SDK packaging fix
 
 ### Fixed (wasm SDK)
