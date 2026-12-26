@@ -250,6 +250,7 @@ jobs:
           BIN="$PWD/mozhi-interpreter-${{ matrix.target }}"
           chmod +x "$BIN"
           mkdir -p verification
+          TESTS="$GITHUB_WORKSPACE/tests"
           CHECKS=()
           add() { CHECKS+=("{\"name\": \"$1\", \"status\": \"pass\"}"); }
           fail() { echo "{\"name\": \"$1\", \"status\": \"FAIL\"}" >> /tmp/fail-check.json; exit 1; }
@@ -274,7 +275,7 @@ jobs:
 
           # 3. Representative language suites (no network, no writes).
           for t in math json map closure; do
-            "$BIN" "../tests/$t.test.mz" > "/tmp/test-$t.log" 2>&1 || { cat "/tmp/test-$t.log"; fail "test-$t"; }
+            "$BIN" "$TESTS/$t.test.mz" > "/tmp/test-$t.log" 2>&1 || { cat "/tmp/test-$t.log"; fail "test-$t"; }
             add "test-$t"
           done
 
