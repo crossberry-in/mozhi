@@ -1,0 +1,216 @@
+# Mz Universal Backend — dead store elimination (opt_dse.mz).
+#
+# Removes a pure store whose stored value can never be observed:
+#   case 1 — overwritten later in the same block before any read of the
+#            destination (including terminator reads);
+#   case 2 — no later redefinition in the block, and the destination is not
+#            live-out of the block at that point.
+# Case 2 needs real liveness: a backward dataflow over the recovered CFG
+# (live_out(b) = union of live_in(successors); live_in(b) = block use set
+# plus live_out minus block defs). The loop-body store that the next
+# iteration reads through the back edge is live-out and is never removed —
+# the stage-2 differential test caught exactly that shape when the first
+# draft only checked the same-block terminator.
+# Iterated per block so one removal can expose the next. Functional pass:
+# returns a transformed copy. Prefix: `ods_`.
+
+import mir_model
+
+fn ods_has(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn ods_pure(op) {
+    if op == "const" { return true }
+    if op == "copy" { return true }
+    if op == "truthy" { return true }
+    if op == "not" { return true }
+    if op == "neg" { return true }
+    return mop_is_bin(op)
+}
+
+# Slots read by a block before being written (upward-exposed uses).
+fn ods_block_use(b) {
+    let use = []
+    let insts = b.instructions
+    let ii = 0
+    while ii < insts.len() {
+        let us = mop_uses(insts[ii])
+        let ui = 0
+        while ui < us.len() {
+            if !ods_has(use, us[ui]) { use.push(us[ui]) }
+            ui = ui + 1
+        }
+        ii = ii + 1
+    }
+    let tu = mop_term_uses(b.term)
+    let ti = 0
+    while ti < tu.len() {
+        if !ods_has(use, tu[ti]) { use.push(tu[ti]) }
+        ti = ti + 1
+    }
+    return use
+}
+
+# Slots written by a block (instructions only; terminators write nothing).
+fn ods_block_def(b) {
+    let defs = []
+    let insts = b.instructions
+    let ii = 0
+    while ii < insts.len() {
+        let d = mop_dst(insts[ii])
+        if d >= 0 and !ods_has(defs, d) { defs.push(d) }
+        ii = ii + 1
+    }
+    return defs
+}
+
+# Backward slot liveness over the function CFG. Returns { live_in, live_out }.
+fn ods_liveness(nblocks, blocks) {
+    let live_in = []
+    let live_out = []
+    let i = 0
+    while i < nblocks {
+        live_in.push([])
+        live_out.push([])
+        i = i + 1
+    }
+    let changed = true
+    let rounds = 0
+    while changed and rounds < 64 {
+        changed = false
+        rounds = rounds + 1
+        let bi = nblocks - 1
+        while bi >= 0 {
+            let out = []
+            let edges = mop_term_edges(blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                let s = edges[ei]
+                let si = 0
+                while si < live_in[s].len() {
+                    if !ods_has(out, live_in[s][si]) { out.push(live_in[s][si]) }
+                    si = si + 1
+                }
+                ei = ei + 1
+            }
+            let inn = ods_block_use(blocks[bi])
+            let defs = ods_block_def(blocks[bi])
+            let oi = 0
+            while oi < out.len() {
+                if !ods_has(defs, out[oi]) and !ods_has(inn, out[oi]) {
+                    inn.push(out[oi])
+                }
+                oi = oi + 1
+            }
+            if !ods_sets_equal(live_in[bi], inn) or !ods_sets_equal(live_out[bi], out) {
+                live_in[bi] = inn
+                live_out[bi] = out
+                changed = true
+            }
+            bi = bi - 1
+        }
+    }
+    return { live_in: live_in, live_out: live_out }
+}
+
+fn ods_sets_equal(a, b) {
+    if a.len() != b.len() { return false }
+    let i = 0
+    while i < a.len() {
+        if !ods_has(b, a[i]) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# Whole-module dead store elimination. Returns { prog, removed }.
+fn ods_module(prog) {
+    let removed = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let lv = ods_liveness(f.blocks.len(), f.blocks)
+        let blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let insts = b.instructions
+            let live_out = lv.live_out[bi]
+            let live = []
+            let ii = 0
+            while ii < insts.len() { live.push(ii); ii = ii + 1 }
+            let changed = true
+            while changed {
+                changed = false
+                let ii = 0
+                while ii < insts.len() {
+                    if ods_has(live, ii) {
+                        let inst = insts[ii]
+                        let d = mop_dst(inst)
+                        if d >= 0 and ods_pure(inst.op) {
+                            # first event for d after this store: a use keeps
+                            # the store alive (both cases), a redefinition
+                            # makes it dead (case 1), nothing at all defers
+                            # to the liveness check (case 2).
+                            let dead = false
+                            let seen_use = false
+                            let seen_redef = false
+                            let jj = ii + 1
+                            while jj < insts.len() {
+                                if ods_has(live, jj) {
+                                    let later = insts[jj]
+                                    if ods_has(mop_uses(later), d) {
+                                        seen_use = true
+                                        break
+                                    }
+                                    if mop_dst(later) == d {
+                                        seen_redef = true
+                                        break
+                                    }
+                                }
+                                jj = jj + 1
+                            }
+                            if seen_redef and !seen_use {
+                                dead = true
+                            } else if !seen_use and !seen_redef {
+                                if !ods_has(live_out, d) and !ods_has(mop_term_uses(b.term), d) {
+                                    dead = true
+                                }
+                            }
+                            if dead {
+                                let kept = []
+                                let ki = 0
+                                while ki < live.len() {
+                                    if live[ki] != ii { kept.push(live[ki]) }
+                                    ki = ki + 1
+                                }
+                                live = kept
+                                removed = removed + 1
+                                changed = true
+                            }
+                        }
+                    }
+                    ii = ii + 1
+                }
+            }
+            let kept = []
+            let ii = 0
+            while ii < insts.len() {
+                if ods_has(live, ii) { kept.push(insts[ii]) }
+                ii = ii + 1
+            }
+            blocks.push({ instructions: kept, term: b.term })
+            bi = bi + 1
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, removed: removed }
+}

@@ -1,0 +1,386 @@
+# Mz Universal Backend — global constant propagation (opt_gcp.mz).
+#
+# A must-analysis over the recovered CFG: a slot is "const-known" at a
+# program point when EVERY path from function entry holds the same constant
+# in it (and the constant came from the tracked holder slot). Facts:
+#
+#   { value: <const map>, holder: <slot id or -1> }
+#
+# holder records which slot currently carries the value, so uses can be
+# rewritten to read the holder directly (slot rewriting, no new
+# instructions); holder -1 means the value is known but spread over
+# different slots across predecessors — folds stay eligible, rewrites don't.
+#
+# The meet drops facts that disagree across predecessors, so a loop-carried
+# or branch-selected slot is never propagated. Params start unknown. Bounded
+# fixpoint (monotone descending).
+#
+# The transfer rule set and the rewrite rule set are the same function
+# (rewrite=false vs rewrite=true), so the dataflow converges on the
+# post-rewrite state. The runtime copies nested reads: every changed
+# instruction and block is REBUILT, never mutated in place.
+# Functional pass. Prefix: `ogp_`.
+
+import mir_model
+
+# --- value helpers ------------------------------------------------------------
+
+fn ogp_veq(a, b) {
+    let ta = mop_const_tag(a)
+    let tb = mop_const_tag(b)
+    if ta != tb { return false }
+    if ta == "int" { return a.int == b.int }
+    if ta == "bool" { return a.bool == b.bool }
+    if ta == "int_str" { return a.int_str == b.int_str }
+    return false
+}
+
+fn ogp_is_propagatable(value) {
+    let t = mop_const_tag(value)
+    return t == "int" or t == "bool" or t == "int_str"
+}
+
+# truthiness of a known bool/int constant (int_str skipped)
+fn ogp_truth(value) {
+    let t = mop_const_tag(value)
+    if t == "bool" { return value.bool }
+    if t == "int" { return value.int != 0 }
+    return null
+}
+
+# --- fact map helpers ---------------------------------------------------------
+
+fn ogp_copy_facts(facts) {
+    let out = {}
+    let ks = facts.keys()
+    let i = 0
+    while i < ks.len() {
+        let f = facts[ks[i]]
+        out[ks[i]] = { value: f.value, holder: f.holder }
+        i = i + 1
+    }
+    return out
+}
+
+# meet of two fact maps: keep slots present in both with equal values;
+# holder survives only when both sides agree.
+fn ogp_meet(a, b) {
+    if a == null { return b }
+    if b == null { return a }
+    let out = {}
+    let ks = a.keys()
+    let i = 0
+    while i < ks.len() {
+        if b.has(ks[i]) {
+            let fa = a[ks[i]]
+            let fb = b[ks[i]]
+            if ogp_veq(fa.value, fb.value) {
+                let holder = -1
+                if fa.holder == fb.holder { holder = fa.holder }
+                out[ks[i]] = { value: fa.value, holder: holder }
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+# delete every fact whose holder or subject slot was just written
+fn ogp_kill(facts, slot) {
+    let out = {}
+    let ks = facts.keys()
+    let i = 0
+    while i < ks.len() {
+        let f = facts[ks[i]]
+        if f.holder != slot and ks[i] != string(slot) {
+            out[ks[i]] = f
+        }
+        i = i + 1
+    }
+    return out
+}
+
+# --- per-instruction transfer + rewrite --------------------------------------
+
+# One instruction against working facts. rewrite=false: facts only.
+# Returns { inst: <possibly new inst>, facts: <updated facts> }.
+fn ogp_inst(inst, facts, rewrite, count) {
+    let op = inst.op
+    let lf = null
+    let rf = null
+    if mop_is_bin(op) {
+        if facts.has(string(inst.lhs)) { lf = facts[string(inst.lhs)] }
+        if facts.has(string(inst.rhs)) { rf = facts[string(inst.rhs)] }
+    } else if op == "truthy" or op == "not" or op == "neg" or op == "copy" {
+        if facts.has(string(inst.src)) { lf = facts[string(inst.src)] }
+    }
+    let new_inst = inst
+
+    if rewrite {
+        # slot rewriting of known operands (holder holds the same value)
+        if mop_is_bin(op) {
+            let lhs = inst.lhs
+            let rhs = inst.rhs
+            if lf != null and lf.holder >= 0 and lf.holder != inst.lhs {
+                lhs = lf.holder
+                count.rewritten = count.rewritten + 1
+            }
+            if rf != null and rf.holder >= 0 and rf.holder != inst.rhs {
+                rhs = rf.holder
+                count.rewritten = count.rewritten + 1
+            }
+            if lhs != inst.lhs or rhs != inst.rhs {
+                new_inst = { op: op, dst: inst.dst, lhs: lhs, rhs: rhs }
+            }
+        } else if op == "truthy" or op == "not" or op == "neg" or op == "copy" {
+            if lf != null and lf.holder >= 0 and lf.holder != inst.src {
+                new_inst = { op: op, dst: inst.dst, src: lf.holder }
+                count.rewritten = count.rewritten + 1
+            }
+        } else if op == "call" {
+            let args = []
+            let changed = false
+            let i = 0
+            while i < inst.args.len() {
+                if facts.has(string(inst.args[i])) {
+                    let f = facts[string(inst.args[i])]
+                    if f.holder >= 0 and f.holder != inst.args[i] {
+                        args.push(f.holder)
+                        changed = true
+                        count.rewritten = count.rewritten + 1
+                    } else {
+                        args.push(inst.args[i])
+                    }
+                } else {
+                    args.push(inst.args[i])
+                }
+                i = i + 1
+            }
+            if changed { new_inst = { op: "call", dst: inst.dst, function: inst.function, args: args } }
+        } else if op == "print" {
+            if facts.has(string(inst.src)) {
+                let f = facts[string(inst.src)]
+                if f.holder >= 0 and f.holder != inst.src {
+                    new_inst = { op: "print", src: f.holder }
+                    count.rewritten = count.rewritten + 1
+                }
+            }
+        }
+    }
+
+    # fold when operand values are known (same rule the transfer records)
+    let dst_fact = null
+    if mop_is_bin(op) and lf != null and rf != null {
+        let folded = ogp_fold_bin(op, lf.value, rf.value)
+        if folded != null {
+            if rewrite {
+                new_inst = { op: "const", dst: inst.dst, value: folded }
+                count.folded = count.folded + 1
+            }
+            dst_fact = { value: folded, holder: inst.dst }
+        }
+    } else if (op == "truthy" or op == "not" or op == "neg") and lf != null {
+        let folded = ogp_fold_unary(op, lf.value)
+        if folded != null {
+            if rewrite {
+                new_inst = { op: "const", dst: inst.dst, value: folded }
+                count.folded = count.folded + 1
+            }
+            dst_fact = { value: folded, holder: inst.dst }
+        }
+    } else if op == "copy" and lf != null {
+        # dst now holds the same value; the previous holder stays valid
+        dst_fact = { value: lf.value, holder: lf.holder }
+    } else if op == "const" and ogp_is_propagatable(inst.value) {
+        dst_fact = { value: inst.value, holder: inst.dst }
+    }
+
+    let d = mop_dst(inst)
+    if d >= 0 {
+        facts = ogp_kill(facts, d)
+        if dst_fact != null {
+            facts[string(d)] = dst_fact
+        }
+    }
+    return { inst: new_inst, facts: facts }
+}
+
+# The ocf_fold subset for known constants (never div/rem).
+fn ogp_fold_bin(op, a, b) {
+    if !mop_const_safe_int(a) or !mop_const_safe_int(b) { return null }
+    let x = a.int
+    let y = b.int
+    if op == "add" {
+        let r = x + y
+        if r < 9007199254740992 and r > -9007199254740992 { return { int: r } }
+        return null
+    }
+    if op == "sub" {
+        let r = x - y
+        if r < 9007199254740992 and r > -9007199254740992 { return { int: r } }
+        return null
+    }
+    if op == "mul" {
+        let r = x * y
+        if r < 9007199254740992 and r > -9007199254740992 { return { int: r } }
+        return null
+    }
+    if op == "eq" { return { bool: x == y } }
+    if op == "ne" { return { bool: x != y } }
+    if op == "lt" { return { bool: x < y } }
+    if op == "le" { return { bool: x <= y } }
+    if op == "gt" { return { bool: x > y } }
+    if op == "ge" { return { bool: x >= y } }
+    return null
+}
+
+fn ogp_fold_unary(op, v) {
+    let t = mop_const_tag(v)
+    if op == "truthy" {
+        let tr = ogp_truth(v)
+        if tr != null { return { bool: tr } }
+        return null
+    }
+    if op == "not" {
+        if t == "bool" { return { bool: !v.bool } }
+        return null
+    }
+    if op == "neg" {
+        if t == "int" and mop_const_safe_int(v) {
+            return { int: -v.int }
+        }
+        return null
+    }
+    return null
+}
+
+# --- block walk ---------------------------------------------------------------
+
+# facts_in at block entry. Returns { insts, term, facts } (exit facts).
+fn ogp_block(b, facts_in, rewrite, count) {
+    let facts = ogp_copy_facts(facts_in)
+    let insts = b.instructions
+    let out = []
+    let term = b.term
+    let ii = 0
+    while ii < insts.len() {
+        let r = ogp_inst(insts[ii], facts, rewrite, count)
+        out.push(r.inst)
+        facts = r.facts
+        ii = ii + 1
+    }
+    if term.op == "branch" and facts.has(string(term.cond)) {
+        let f = facts[string(term.cond)]
+        let tr = ogp_truth(f.value)
+        if tr != null {
+            if rewrite {
+                let target = term.no
+                if tr { target = term.yes }
+                term = { op: "jump", block: target }
+                count.cfg = count.cfg + 1
+            }
+        } else if rewrite and f.holder >= 0 and f.holder != term.cond {
+            term = { op: "branch", cond: f.holder, yes: term.yes, no: term.no }
+            count.rewritten = count.rewritten + 1
+        }
+    } else if term.op == "return" and rewrite and facts.has(string(term.slot)) {
+        let f = facts[string(term.slot)]
+        if f.holder >= 0 and f.holder != term.slot {
+            term = { op: "return", slot: f.holder }
+            count.rewritten = count.rewritten + 1
+        }
+    }
+    return { insts: out, term: term, facts: facts }
+}
+
+# --- module driver ------------------------------------------------------------
+
+fn ogp_preds(nblocks, blocks) {
+    let preds = []
+    let i = 0
+    while i < nblocks { preds.push([]); i = i + 1 }
+    let bi = 0
+    while bi < nblocks {
+        let edges = mop_term_edges(blocks[bi].term)
+        let ei = 0
+        while ei < edges.len() {
+            preds[edges[ei]].push(bi)
+            ei = ei + 1
+        }
+        bi = bi + 1
+    }
+    return preds
+}
+
+fn ogp_facts_equal(a, b) {
+    if a.keys().len() != b.keys().len() { return false }
+    let ks = a.keys()
+    let i = 0
+    while i < ks.len() {
+        if !b.has(ks[i]) { return false }
+        let fa = a[ks[i]]
+        let fb = b[ks[i]]
+        if !ogp_veq(fa.value, fb.value) or fa.holder != fb.holder { return false }
+        i = i + 1
+    }
+    return true
+}
+
+# Whole-module GCP. Returns { prog, folded, rewritten, cfg }.
+fn ogp_module(prog) {
+    let count = { folded: 0, rewritten: 0, cfg: 0 }
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let preds = ogp_preds(f.blocks.len(), f.blocks)
+        let entries = []
+        let exits = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            entries.push({})
+            exits.push({})
+            bi = bi + 1
+        }
+        # fixpoint over entry facts (monotone descending; bounded rounds)
+        let rounds = 0
+        let stable = false
+        while rounds < 32 and !stable {
+            rounds = rounds + 1
+            stable = true
+            let bi = 0
+            while bi < f.blocks.len() {
+                let incoming = null
+                if bi == 0 {
+                    incoming = {}
+                } else {
+                    let pi = 0
+                    while pi < preds[bi].len() {
+                        incoming = ogp_meet(incoming, exits[preds[bi][pi]])
+                        pi = pi + 1
+                    }
+                    if incoming == null { incoming = {} }
+                }
+                let out = ogp_block(f.blocks[bi], incoming, false, count)
+                if !ogp_facts_equal(entries[bi], incoming) {
+                    stable = false
+                }
+                entries[bi] = incoming
+                exits[bi] = out.facts
+                bi = bi + 1
+            }
+        }
+        # rewrite pass with the converged entry facts; blocks rebuilt fresh
+        let new_blocks = []
+        let bi = 0
+        while bi < f.blocks.len() {
+            let r = ogp_block(f.blocks[bi], entries[bi], true, count)
+            new_blocks.push({ instructions: r.insts, term: r.term })
+            bi = bi + 1
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: new_blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns },
+             folded: count.folded, rewritten: count.rewritten, cfg: count.cfg }
+}

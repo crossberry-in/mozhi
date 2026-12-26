@@ -1,0 +1,227 @@
+# Mz Universal Backend — copy propagation (opt_copy_prop.mz).
+#
+# Rewrites uses of `copy dst, src` to read src directly, where provable:
+#   1. Within a block: after `copy d, s`, every later use of d that is not
+#      preceded by a redefinition of d or of s may read s instead.
+#   2. Across single-predecessor chains (extended basic blocks): a copy
+#      fact (d -> s) survives into a successor block only when the
+#      successor has exactly one predecessor; facts are re-checked per
+#      block, and any redefinition of d or s kills the fact.
+# The runtime copies nested reads, so rewrites never mutate instructions in
+# place: this pass rebuilds every changed instruction and block (the
+# mutation-into-a-nested-copy pattern silently loses the edit).
+# Functional pass: returns a transformed copy. Prefix: `ocp_`.
+
+import mir_model
+
+# Rebuild inst with one use slot replaced. Returns the (possibly new) inst.
+fn ocp_subst(inst, slot, repl) {
+    let op = inst.op
+    if op == "copy" {
+        if inst.src == slot { return { op: "copy", dst: inst.dst, src: repl } }
+        return inst
+    }
+    if op == "truthy" or op == "not" or op == "neg" {
+        if inst.src == slot { return { op: op, dst: inst.dst, src: repl } }
+        return inst
+    }
+    if op == "print" {
+        if inst.src == slot { return { op: "print", src: repl } }
+        return inst
+    }
+    if op == "call" {
+        let args = []
+        let changed = false
+        let i = 0
+        while i < inst.args.len() {
+            if inst.args[i] == slot {
+                args.push(repl)
+                changed = true
+            } else {
+                args.push(inst.args[i])
+            }
+            i = i + 1
+        }
+        if changed { return { op: "call", dst: inst.dst, function: inst.function, args: args } }
+        return inst
+    }
+    if mop_is_bin(op) {
+        let lhs = inst.lhs
+        let rhs = inst.rhs
+        if lhs == slot { lhs = repl }
+        if rhs == slot { rhs = repl }
+        if lhs != inst.lhs or rhs != inst.rhs {
+            return { op: op, dst: inst.dst, lhs: lhs, rhs: rhs }
+        }
+        return inst
+    }
+    return inst
+}
+
+fn ocp_subst_term(term, slot, repl) {
+    if term.op == "return" {
+        if term.slot == slot { return { op: "return", slot: repl } }
+        return term
+    }
+    if term.op == "branch" {
+        if term.cond == slot { return { op: "branch", cond: repl, yes: term.yes, no: term.no } }
+        return term
+    }
+    return term
+}
+
+fn ocp_defines(inst, slot) {
+    let d = mop_dst(inst)
+    if d < 0 { return false }
+    return d == slot
+}
+
+# One block with incoming facts map {"<slot>": src-slot}. Rewrites uses and
+# returns { insts, term, facts } (facts keyed by string slot id).
+fn ocp_block(b, incoming, count) {
+    let facts = {}
+    let ks = incoming.keys()
+    let i = 0
+    while i < ks.len() {
+        facts[ks[i]] = incoming[ks[i]]
+        i = i + 1
+    }
+    let insts = b.instructions
+    let out = []
+    let term = b.term
+    let ii = 0
+    while ii < insts.len() {
+        let inst = insts[ii]
+        # 1. rewrite uses against current facts
+        let us = mop_uses(inst)
+        let ui = 0
+        while ui < us.len() {
+            let u = us[ui]
+            if facts.has(string(u)) {
+                let repl = facts[string(u)]
+                if u != repl {
+                    inst = ocp_subst(inst, u, repl)
+                    count.propagated = count.propagated + 1
+                }
+            }
+            ui = ui + 1
+        }
+        out.push(inst)
+        # 2. kill facts invalidated by this instruction
+        let ks2 = facts.keys()
+        let k = 0
+        while k < ks2.len() {
+            let dnum = int(ks2[k])
+            let s = facts[ks2[k]]
+            let drop = false
+            if ocp_defines(inst, dnum) { drop = true }
+            if s != dnum and ocp_defines(inst, s) { drop = true }
+            if drop { facts[ks2[k]] = null }
+            k = k + 1
+        }
+        let ks3 = facts.keys()
+        let kept = {}
+        let k3 = 0
+        while k3 < ks3.len() {
+            if facts[ks3[k3]] != null { kept[ks3[k3]] = facts[ks3[k3]] }
+            k3 = k3 + 1
+        }
+        facts = kept
+        # 3. record new copy fact
+        if inst.op == "copy" and inst.dst >= 0 and inst.src != inst.dst {
+            facts[string(inst.dst)] = inst.src
+        }
+        ii = ii + 1
+    }
+    # terminator uses
+    if term.op == "return" or term.op == "branch" {
+        let us = mop_term_uses(term)
+        let ui = 0
+        while ui < us.len() {
+            let u = us[ui]
+            if facts.has(string(u)) {
+                let repl = facts[string(u)]
+                if u != repl {
+                    term = ocp_subst_term(term, u, repl)
+                    count.propagated = count.propagated + 1
+                }
+            }
+            ui = ui + 1
+        }
+    }
+    return { insts: out, term: term, facts: facts }
+}
+
+# Predecessor lists per function.
+fn ocp_preds(nblocks, blocks) {
+    let preds = []
+    let i = 0
+    while i < nblocks { preds.push([]); i = i + 1 }
+    let bi = 0
+    while bi < nblocks {
+        let edges = mop_term_edges(blocks[bi].term)
+        let ei = 0
+        while ei < edges.len() {
+            preds[edges[ei]].push(bi)
+            ei = ei + 1
+        }
+        bi = bi + 1
+    }
+    return preds
+}
+
+fn ocp_facts_differ(a, b) {
+    if a.keys().len() != b.keys().len() { return true }
+    let ks = a.keys()
+    let i = 0
+    while i < ks.len() {
+        if !b.has(ks[i]) { return true }
+        if a[ks[i]] != b[ks[i]] { return true }
+        i = i + 1
+    }
+    return false
+}
+
+# Whole-module copy propagation. Returns { prog, propagated }.
+fn ocp_module(prog) {
+    let count = { propagated: 0 }
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let preds = ocp_preds(f.blocks.len(), f.blocks)
+        let facts_in = []
+        let bi = 0
+        while bi < f.blocks.len() { facts_in.push(null); bi = bi + 1 }
+        let new_blocks = []
+        let bi = 0
+        while bi < f.blocks.len() { new_blocks.push(null); bi = bi + 1 }
+        let changed = true
+        let rounds = 0
+        while changed and rounds < 8 {
+            changed = false
+            rounds = rounds + 1
+            let bi = 0
+            while bi < f.blocks.len() {
+                let incoming = {}
+                if bi > 0 and preds[bi].len() == 1 {
+                    let pf = facts_in[preds[bi][0]]
+                    if pf != null {
+                        incoming = pf
+                    }
+                }
+                let prev = facts_in[bi]
+                let out = ocp_block(f.blocks[bi], incoming, count)
+                new_blocks[bi] = { instructions: out.insts, term: out.term }
+                facts_in[bi] = out.facts
+                if prev == null or ocp_facts_differ(prev, out.facts) {
+                    changed = true
+                }
+                bi = bi + 1
+            }
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: new_blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, propagated: count.propagated }
+}

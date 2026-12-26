@@ -2,8 +2,10 @@
 #
 # Level semantics (spec section 5):
 #   O0 — no optional optimization.
-#   O1 — safe local simplifications (constant fold, strength reduce, DCE).
-#   O2 — O1 + CFG simplification (constant branches, unreachable blocks).
+#   O1 — safe local simplifications (constant fold, strength reduce, copy
+#        propagation, CSE, dead store elimination, DCE).
+#   O2 — O1 + global constant propagation (must-analysis over the CFG) and
+#        CFG simplification (constant branches, unreachable blocks).
 #   O3 — O2 iterated to a bounded fixpoint.
 # After every level the module is re-verified; a failing pass is rolled back
 # to the last verified snapshot (the backend never emits code from an invalid
@@ -13,8 +15,12 @@
 import config
 import mir_verify
 import opt_constant_fold
-import opt_dead_code
 import opt_strength_reduce
+import opt_copy_prop
+import opt_cse
+import opt_dead_code
+import opt_dse
+import opt_gcp
 import opt_loop
 
 fn ops_run(prog, level, report) {
@@ -25,6 +31,11 @@ fn ops_run(prog, level, report) {
     report.cfg = 0
     report.iters = 0
     report.rollback = false
+    report.copies = 0
+    report.cse = 0
+    report.stores = 0
+    report.global = 0
+    report.rewrote = 0
     if rank <= 0 {
         report.ok = true
         report.prog = prog
@@ -39,16 +50,24 @@ fn ops_run(prog, level, report) {
     while iter < max_iters {
         report.iters = report.iters + 1
 
+        # --- local chain (O1+) -------------------------------------------
         let r1 = ocf_module(current)
         let r2 = osr_module(r1.prog)
-        let r3 = odc_module(r2.prog)
-        let r4 = { prog: r3.prog, changed: 0 }
+        let r3 = ocp_module(r2.prog)
+        let r4 = ocs_module(r3.prog)
+        let r5 = odc_module(r4.prog)
+        let r6 = ods_module(r5.prog)
+
+        # --- global chain (O2+) ------------------------------------------
+        let r7 = { prog: r6.prog, folded: 0, rewritten: 0, cfg: 0 }
+        let r8 = { prog: r6.prog, changed: 0 }
         if rank >= 2 {
-            r4 = olp_module(r3.prog)
+            r7 = ogp_module(r6.prog)
+            r8 = olp_module(r7.prog)
         }
 
         # Re-verify the transformed module; refuse on any violation.
-        let v = mvf_module(r4.prog)
+        let v = mvf_module(r8.prog)
         if !v.ok {
             report.rollback = true
             report.prog = current
@@ -56,13 +75,20 @@ fn ops_run(prog, level, report) {
             return report
         }
 
-        report.folds = report.folds + r1.folded
+        report.folds = report.folds + r1.folded + r7.folded
         report.strength = report.strength + r2.rewritten
-        report.dead = report.dead + r3.removed
-        report.cfg = report.cfg + r4.changed
-        current = r4.prog
+        report.dead = report.dead + r5.removed
+        report.cfg = report.cfg + r8.changed + r7.cfg
+        report.copies = report.copies + r3.propagated
+        report.cse = report.cse + r4.replaced
+        report.stores = report.stores + r6.removed
+        report.global = report.global + r7.rewritten
+        current = r8.prog
 
-        if (r1.folded + r2.rewritten + r3.removed + r4.changed) == 0 {
+        let total = r1.folded + r2.rewritten + r3.propagated + r4.replaced
+        total = total + r5.removed + r6.removed + r7.folded + r7.rewritten
+        total = total + r7.cfg + r8.changed
+        if total == 0 {
             break
         }
         iter = iter + 1

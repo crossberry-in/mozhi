@@ -89,11 +89,33 @@ fn prl_dead_assignments(program, starts, facts) {
         }
         bi = bi + 1
     }
+    # Apply removals highest-index-first. The walk collects indices in
+    # descending order per block, but blocks ascend, so the list is not
+    # globally sorted: sort descending before applying. The previous code
+    # applied the list from its END (lowest index first), so every removal
+    # after the first shifted the remaining indices and deleted the WRONG
+    # records — labels and ABI-critical mov/loadstr records included
+    # (exposed by the stage-2 optimizer's new block shapes; the old pass
+    # shapes mostly got away with it by luck).
+    let nd = dead.len()
+    let k = 0
+    while k < nd {
+        let j = k + 1
+        while j < nd {
+            if dead[j] > dead[k] {
+                let tmp = dead[k]
+                dead[k] = dead[j]
+                dead[j] = tmp
+            }
+            j = j + 1
+        }
+        k = k + 1
+    }
     let removed = dead.len()
-    let k = removed - 1
-    while k >= 0 {
+    let k = 0
+    while k < removed {
         prl_remove_at(program, dead[k])
-        k = k - 1
+        k = k + 1
     }
     return removed
 }

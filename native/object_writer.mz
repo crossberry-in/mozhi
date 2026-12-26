@@ -97,6 +97,13 @@ fn obj_summary(target, opt, stats) {
         opt_strength: stats.strength,
         opt_dead: stats.dead,
         opt_cfg: stats.cfg,
+        opt_copies: stats.copies,
+        opt_cse: stats.cse,
+        opt_stores: stats.stores,
+        opt_global: stats.global,
+        opt_rewrote: stats.rewrote,
+        opt_iters: stats.iters,
+        opt_rollback: stats.rollback,
         peephole_removed: stats.peephole,
         verified: true
     }

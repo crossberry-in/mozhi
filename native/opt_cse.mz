@@ -1,0 +1,180 @@
+# Mz Universal Backend — common subexpression elimination (opt_cse.mz).
+#
+# Replaces a pure computation with a copy of an earlier identical
+# computation. Two occurrences are identical when the opcode matches and
+# both operand slots are unchanged since the first def (per-slot version
+# counters, bumped on every write). The equivalence holds for the integer
+# subset: slots are scalars with no aliasing, so an unwritten slot keeps its
+# value, and equal operands give equal results. Divisions stay eligible: if
+# the divisor was zero at the first occurrence the program had already
+# stopped there, and with unchanged operands the second occurrence cannot
+# introduce a trap the first did not have.
+#
+# Scope: basic blocks plus single-predecessor chains (extended basic
+# blocks). A join block with several predecessors starts with an empty
+# table. Expressions keys are commutativity-normalized (+, *, eq, ne).
+# Functional pass: returns a transformed copy. Prefix: `ocs_`.
+
+import mir_model
+
+fn ocs_key(inst) {
+    let op = inst.op
+    let a = inst.lhs
+    let b = inst.rhs
+    if mop_bin_is_commutative(op) and b < a {
+        let t = a
+        a = b
+        b = t
+    }
+    return op + "|" + string(a) + "|" + string(b)
+}
+
+fn ocs_unary_key(inst) {
+    return inst.op + "|u" + string(inst.src)
+}
+
+# Bump version of a written slot and drop every table entry that used it
+# (as operand or as result slot).
+fn ocs_kill(table, versions, slot) {
+    versions[string(slot)] = versions[string(slot)] + 1
+    let ks = table.keys()
+    let i = 0
+    while i < ks.len() {
+        let e = table[ks[i]]
+        if e.dst == slot or e.lvs == versions[string(e.lhs)] - 1 or e.rvs == versions[string(e.rhs)] - 1 {
+            table[ks[i]] = null
+        }
+        i = i + 1
+    }
+    let ks2 = table.keys()
+    let kept = {}
+    let i2 = 0
+    while i2 < ks2.len() {
+        if table[ks2[i2]] != null { kept[ks2[i2]] = table[ks2[i2]] }
+        i2 = i2 + 1
+    }
+    return kept
+}
+
+# Process one block with incoming table/versions (may be empty).
+# Builds a fresh instruction array (the runtime copies nested reads, so
+# in-place edits of a nested block's array would corrupt the input module).
+# Returns { insts, table, versions } for the block exit.
+fn ocs_block(b, table, versions, count) {
+    let insts = b.instructions
+    let out = []
+    let ii = 0
+    while ii < insts.len() {
+        let inst = insts[ii]
+        if mop_is_bin(inst.op) {
+            let key = ocs_key(inst)
+            if table.has(key) {
+                let e = table[key]
+                if versions[string(inst.lhs)] == e.lvs and versions[string(inst.rhs)] == e.rvs {
+                    out.push({ op: "copy", dst: inst.dst, src: e.dst })
+                    count.replaced = count.replaced + 1
+                    # the copy still writes dst: keep the table honest
+                    table = ocs_kill(table, versions, inst.dst)
+                    ii = ii + 1
+                    continue
+                }
+            }
+            table[key] = { dst: inst.dst, lhs: inst.lhs, rhs: inst.rhs,
+                           lvs: versions[string(inst.lhs)], rvs: versions[string(inst.rhs)] }
+        } else if inst.op == "truthy" or inst.op == "not" or inst.op == "neg" {
+            let key = ocs_unary_key(inst)
+            if table.has(key) {
+                let e = table[key]
+                if versions[string(inst.src)] == e.lvs {
+                    out.push({ op: "copy", dst: inst.dst, src: e.dst })
+                    count.replaced = count.replaced + 1
+                    table = ocs_kill(table, versions, inst.dst)
+                    ii = ii + 1
+                    continue
+                }
+            }
+            table[key] = { dst: inst.dst, lhs: inst.src, rhs: -1,
+                           lvs: versions[string(inst.src)], rvs: -1 }
+        }
+        # any write invalidates facts through the written slot
+        let d = mop_dst(inst)
+        if d >= 0 {
+            table = ocs_kill(table, versions, d)
+        }
+        out.push(inst)
+        ii = ii + 1
+    }
+    # terminator reads do not create facts; nothing to update
+    return { insts: out, table: table, versions: versions }
+}
+
+# Fresh per-function state. Every slot starts at version 0.
+fn ocs_fresh_versions(nslots) {
+    let v = {}
+    let i = 0
+    while i < nslots {
+        v[string(i)] = 0
+        i = i + 1
+    }
+    return v
+}
+
+# Whole-module CSE. Returns { prog, replaced }.
+fn ocs_module(prog) {
+    let count = { replaced: 0 }
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let nblocks = f.blocks.len()
+        # predecessor lists
+        let preds = []
+        let bi = 0
+        while bi < nblocks { preds.push([]); bi = bi + 1 }
+        let bi = 0
+        while bi < nblocks {
+            let edges = mop_term_edges(f.blocks[bi].term)
+            let ei = 0
+            while ei < edges.len() {
+                preds[edges[ei]].push(bi)
+                ei = ei + 1
+            }
+            bi = bi + 1
+        }
+        # iterate blocks a bounded number of rounds: round 1 floods the
+        # forward single-pred chains, later rounds refine through back edges.
+        # Correctness never depends on the round count (the version lookup
+        # guards every rewrite); rounds only affect optimization quality.
+        let states = []
+        let new_blocks = []
+        let bi = 0
+        while bi < nblocks {
+            states.push(null)
+            new_blocks.push(null)
+            bi = bi + 1
+        }
+        let rounds = 0
+        while rounds < 4 {
+            rounds = rounds + 1
+            let bi = 0
+            while bi < nblocks {
+                let table = {}
+                let versions = ocs_fresh_versions(f.slots.len())
+                if bi > 0 and preds[bi].len() == 1 {
+                    let ps = states[preds[bi][0]]
+                    if ps != null {
+                        table = ps.table
+                        versions = ps.versions
+                    }
+                }
+                let out = ocs_block(f.blocks[bi], table, versions, count)
+                new_blocks[bi] = { instructions: out.insts, term: f.blocks[bi].term }
+                states[bi] = { table: out.table, versions: out.versions }
+                bi = bi + 1
+            }
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: new_blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, replaced: count.replaced }
+}

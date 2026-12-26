@@ -112,6 +112,13 @@ fn pipe_build(text, target, opt, out_path, dump_asm) {
         strength: report.strength,
         dead: report.dead,
         cfg: report.cfg,
+        copies: report.copies,
+        cse: report.cse,
+        stores: report.stores,
+        global: report.global,
+        rewrote: report.rewrote,
+        iters: report.iters,
+        rollback: report.rollback,
         peephole: peephole_removed
     }
     let summary = obj_summary(target, opt, stats)

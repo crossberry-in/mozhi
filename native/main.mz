@@ -346,7 +346,7 @@ fn mzb_build(a) {
         return 1
     }
     echo("backend: wrote " + out + " (" + target + ", " + opt + ")")
-    echo("summary: functions " + string(r.summary.functions) + "; spills " + string(r.summary.spill_slots) + "; regs " + string(r.summary.regs_used) + "; opt(folds=" + string(r.summary.opt_folds) + " strength=" + string(r.summary.opt_strength) + " dead=" + string(r.summary.opt_dead) + " cfg=" + string(r.summary.opt_cfg) + ")")
+    echo("summary: functions " + string(r.summary.functions) + "; spills " + string(r.summary.spill_slots) + "; regs " + string(r.summary.regs_used) + "; opt(folds=" + string(r.summary.opt_folds) + " strength=" + string(r.summary.opt_strength) + " copies=" + string(r.summary.opt_copies) + " cse=" + string(r.summary.opt_cse) + " stores=" + string(r.summary.opt_stores) + " global=" + string(r.summary.opt_global) + " rewrote=" + string(r.summary.opt_rewrote) + " iters=" + string(r.summary.opt_iters) + " dead=" + string(r.summary.opt_dead) + " cfg=" + string(r.summary.opt_cfg) + " rollback=" + string(r.summary.opt_rollback) + ")")
     return 0
 }
 
