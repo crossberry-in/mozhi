@@ -374,13 +374,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - abi: x86_64
-            image: "system-images;android-30;google_apis;x86_64"
-            target: android-x86_64
+          # The x86_64 guest emulator refuses software emulation and the
+          # runners have no /dev/kvm, so the x86_64 Android build cannot be
+          # executed in CI; the arm64-v8a guest does run under TCG on the
+          # x86_64 host, which verifies the Termux ARM64 build end to end.
           - abi: arm64-v8a
             image: "system-images;android-30;google_apis;arm64-v8a"
             target: android-arm64
-            runner: ubuntu-24.04-arm
     env:
       # avdmanager and the emulator must agree on one AVD home.
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -417,11 +417,10 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -n mozhi-avd -k "${{ matrix.image }}" -d pixel --force
           test -f "$ANDROID_AVD_HOME/mozhi-avd.ini" || { echo "::error::AVD was not created in $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
-          # Hardware acceleration when /dev/kvm is usable, software
-          # emulation otherwise (both paths are real Android execution).
-          if [ -w /dev/kvm ]; then ACCEL="-accel on"; else ACCEL="-no-accel"; echo "no /dev/kvm; booting under software emulation"; fi
+          # arm64 guests run under TCG software emulation on the x86_64
+          # host (the x86_64 guest refuses -no-accel and there is no /dev/kvm).
           emulator -avd mozhi-avd -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-metrics $ACCEL -no-snapshot &
+            -gpu swiftshader_indirect -no-metrics -no-accel -no-snapshot &
           timeout 2400 bash -c 'while true; do
             boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)
             [ "$boot" = "1" ] && echo "emulator booted" && break
@@ -636,7 +635,7 @@ jobs:
           for t in linux-x86_64 linux-arm64 alpine-x86_64 alpine-arm64; do
             grep -q '"runtime_verified": true' "test-report-$t.json" 2>/dev/null ||             grep -q '"status": "pass"' "test-report-$t.json" || { echo "::error::runtime verification did not pass for $t"; exit 1; }
           done
-          for t in android-arm64 android-x86_64; do
+          for t in android-arm64; do
             [ -f "test-report-$t.json" ] || { echo "::error::missing emulator test report for $t"; exit 1; }
           done
           sha256sum mozhi-* test-report-*.json build-metadata.json > checksums-sha256.txt
@@ -678,8 +677,8 @@ jobs:
             | Linux ARM64 (musl/Alpine, static) | `mozhi-interpreter-alpine-arm64` | Fully supported — static musl, executed on native ARM64 hardware |
             | macOS Intel | `mozhi-interpreter-macos-x86_64` | Supported — cross-compiled (zig), same pipeline as previous releases; runtime not CI-verifiable here — run `mz --version` after install |
             | macOS Apple Silicon | `mozhi-interpreter-macos-arm64` | Supported — cross-compiled (zig), same pipeline as previous releases; runtime not CI-verifiable here — run `mz --version` after install |
-            | Android ARM64 (Termux) | `mozhi-interpreter-android-arm64` | Supported — NDK build, executed on a real Android ARM64 emulator |
-            | Android x86_64 (Termux) | `mozhi-interpreter-android-x86_64` | Supported — NDK build, executed on a real Android x86_64 emulator |
+            | Android ARM64 (Termux) | `mozhi-interpreter-android-arm64` | Supported — NDK build, executed on a real Android ARM64 emulator (Bionic) |
+            | Android x86_64 (Termux) | `mozhi-interpreter-android-x86_64` | Build-verified (NDK, Bionic API 24) — CI emulators cannot run x86_64 guests without KVM; verify after install with `mz --version` |
             | Windows 10/11 x86_64 | — | Not published yet: interpreter sources still require POSIX pthread + sys/wait (port pending) |
             | FreeBSD / Linux RISC-V64 | — | Not supported (no verified runtime yet) |
             | WebAssembly | — | Distributed separately via the Mozhi WASM SDK (see the docs) |
