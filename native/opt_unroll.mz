@@ -253,6 +253,7 @@ fn oun_module(prog) {
             continue
         }
         let preds = oli_preds(nblocks, f.blocks)
+        let new_slot = -1
         let blocks = []
         let bi = 0
         while bi < nblocks {
@@ -370,17 +371,47 @@ fn oun_module(prog) {
             let Hrem = nb + 2
             let Brem = nb + 3
 
-            # header clones: same cond chain, bound const adjusted in main
+            # header clones: same cond chain, bound const adjusted in main.
+            # LICM may have hoisted the bound constant into the preheader —
+            # the preheader const stays N for the remainder loop, so the
+            # main header gets its own const (N - u + 1) in front of the
+            # comparison when the clone has none.
             let head_main = oun_clone_block_insts(head)
             let bound_slot = lt.lt.rhs
+            let found_bound = false
             let k = 0
             while k < head_main.len() {
                 let inst = head_main[k]
                 if inst.op == "const" and inst.dst == bound_slot {
                     head_main[k] = { op: "const", dst: inst.dst,
                                      value: { int: n - (u - 1) } }
+                    found_bound = true
                 }
                 k = k + 1
+            }
+            if !found_bound {
+                # The bound constant lives in the preheader and is shared
+                # with the remainder loop (which needs the original N), so
+                # the main header gets a FRESH slot for N - u + 1 and its
+                # comparison is rewritten to read it. Rewriting the shared
+                # slot here would corrupt the remainder condition (found by
+                # the rand22 differential test: the remainder loop compared
+                # against N-3 and dropped the last iterations).
+                let ns = f.slots.len()
+                let with_bound = [{ op: "const", dst: ns,
+                                    value: { int: n - (u - 1) } }]
+                let k2 = 0
+                while k2 < head_main.len() {
+                    if head_main[k2].op == "lt" and head_main[k2].dst == lt.lt.dst {
+                        with_bound.push({ op: "lt", dst: lt.lt.dst,
+                                          lhs: lt.lt.lhs, rhs: ns })
+                    } else {
+                        with_bound.push(head_main[k2])
+                    }
+                    k2 = k2 + 1
+                }
+                head_main = with_bound
+                new_slot = ns
             }
             let head_rem = oun_clone_block_insts(head)
 
@@ -414,12 +445,23 @@ fn oun_module(prog) {
             unrolled = unrolled + 1
             hi = hi + 1
         }
+        let out_slots = f.slots
+        if new_slot >= 0 {
+            let ext = []
+            let si = 0
+            while si < f.slots.len() {
+                ext.push(f.slots[si])
+                si = si + 1
+            }
+            ext.push("Number")
+            out_slots = ext
+        }
         let rebuilt = { entry: prog.entry, strings: prog.strings,
-                        functions: [{ name: f.name, params: f.params, slots: f.slots, blocks: blocks }] }
+                        functions: [{ name: f.name, params: f.params, slots: out_slots, blocks: blocks }] }
         # clean unreachable originals (edge renumbering included)
         let cleaned = olp_module(rebuilt)
         let fns_blocks = cleaned.prog.functions[0].blocks
-        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: fns_blocks })
+        fns.push({ name: f.name, params: f.params, slots: out_slots, blocks: fns_blocks })
         fi = fi + 1
     }
     return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, unrolled: unrolled }

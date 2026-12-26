@@ -616,10 +616,14 @@ fn t64_emit_loadconst(d, dec_text, lines) {
         lines.push("    mov " + d + ", xzr")
         return
     }
+    # movz must start at the LOWEST nonzero lane; the previous code took the
+    # LAST nonzero lane and emitted movk only for lanes above it, silently
+    # dropping every lower lane (any constant like 0x20000000000001
+    # miscompiled — found by the arm64 lane-expansion text check).
     let first = -1
     let i = 0
     while i < 4 {
-        if lanes[i] != 0 { first = i }
+        if lanes[i] != 0 and first < 0 { first = i }
         i = i + 1
     }
     let shift = first * 16
