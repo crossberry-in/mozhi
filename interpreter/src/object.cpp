@@ -602,6 +602,20 @@ static Object* builtin_typeof(Object* args) {
     return object_string_new(object_type_name(elems[0]->type));
 }
 
+/* v3.20 evolution fix: double -> int64 conversion clamped to the int64 range.
+ * The previous (int) casts truncated every value beyond 32 bits, so
+ * int("4294967296") returned 0, string(4294967296) returned "0" and
+ * floor/ceil/round/min/max/clamp silently wrapped large integers. The
+ * Mozhi-written interchange writer (selfhost/frontend mir.mz) serializes
+ * constants through string(), so this truncation was visible as wrong MIR
+ * output (found by the native-backend differential benchmark, LCG workload:
+ * the modulus 2^32 reached the backend as literal 0). */
+static long long mz_d2ll(double v) {
+    if (v >= 9223372036854775807.0) return 9223372036854775807LL;
+    if (v <= -9223372036854775808.0) return (-9223372036854775807LL - 1);
+    return (long long)v;
+}
+
 static Object* builtin_to_int(Object* args) {
     if (!args || args->as.array.count == 0) {
         return object_error_new("Expected 1 argument");
@@ -609,8 +623,15 @@ static Object* builtin_to_int(Object* args) {
     Object** elems = (Object**)args->as.array.elements;
     switch (elems[0]->type) {
         case OBJ_INT: return object_int_new(elems[0]->as.int_val);
-        case OBJ_FLOAT: return object_int_new((int)elems[0]->as.float_val);
-        case OBJ_STRING: return object_int_new(atoi(elems[0]->as.string_val));
+        case OBJ_FLOAT: return object_int_new(mz_d2ll(elems[0]->as.float_val));
+        case OBJ_STRING: {
+            /* v3.20: strtoll (64-bit) replaces the 32-bit atoi; the
+             * Mozhi-written parser documents strtoll semantics. */
+            char* end = NULL;
+            long long r = strtoll(elems[0]->as.string_val, &end, 10);
+            if (end == elems[0]->as.string_val) return object_int_new(0);
+            return object_int_new(r);
+        }
         case OBJ_BOOLEAN: return object_int_new(elems[0]->as.bool_val);
         default: return object_error_new("Cannot convert to int");
     }
@@ -645,7 +666,7 @@ static Object* builtin_to_string(Object* args) {
     }
     char buf[256];
     switch (elems[0]->type) {
-        case OBJ_INT: snprintf(buf, sizeof(buf), "%d", elems[0]->as.int_val); break;
+        case OBJ_INT: snprintf(buf, sizeof(buf), "%lld", elems[0]->as.int_val); break;
         case OBJ_FLOAT: snprintf(buf, sizeof(buf), "%g", elems[0]->as.float_val); break;
         case OBJ_STRING: return object_string_new(elems[0]->as.string_val);
         case OBJ_BOOLEAN: snprintf(buf, sizeof(buf), "%s", elems[0]->as.bool_val ? "true" : "false"); break;
@@ -865,7 +886,7 @@ static Object* builtin_floor(Object* args) {
     if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
     else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
     else return object_error_new("Argument must be number");
-    return object_int_new((int)floor(val));
+    return object_int_new(mz_d2ll(floor(val)));
 }
 
 static Object* builtin_ceil(Object* args) {
@@ -877,7 +898,7 @@ static Object* builtin_ceil(Object* args) {
     if (elems[0]->type == OBJ_INT) val = elems[0]->as.int_val;
     else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
     else return object_error_new("Argument must be number");
-    return object_int_new((int)ceil(val));
+    return object_int_new(mz_d2ll(ceil(val)));
 }
 
 /* round(x) -> nearest integer */
@@ -890,7 +911,7 @@ static Object* builtin_round(Object* args) {
     if (elems[0]->type == OBJ_INT) return object_int_new(elems[0]->as.int_val);
     else if (elems[0]->type == OBJ_FLOAT) val = elems[0]->as.float_val;
     else return object_error_new("Argument must be number");
-    return object_int_new((int)round(val));
+    return object_int_new(mz_d2ll(round(val)));
 }
 
 /* min(a, b) -> smaller number */
@@ -904,8 +925,8 @@ static Object* builtin_min(Object* args) {
     double a = (elems[0]->type == OBJ_INT) ? elems[0]->as.int_val : elems[0]->as.float_val;
     double b = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
     double r = a < b ? a : b;
-    if (a == (int)a && b == (int)b && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
-        return object_int_new((int)r);
+    if (a == floor(a) && b == floor(b) && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
+        return object_int_new(mz_d2ll(r));
     }
     return object_float_new(r);
 }
@@ -921,8 +942,8 @@ static Object* builtin_max(Object* args) {
     double a = (elems[0]->type == OBJ_INT) ? elems[0]->as.int_val : elems[0]->as.float_val;
     double b = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
     double r = a > b ? a : b;
-    if (a == (int)a && b == (int)b && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
-        return object_int_new((int)r);
+    if (a == floor(a) && b == floor(b) && (elems[0]->type == OBJ_INT || elems[1]->type == OBJ_INT)) {
+        return object_int_new(mz_d2ll(r));
     }
     return object_float_new(r);
 }
@@ -940,7 +961,7 @@ static Object* builtin_clamp(Object* args) {
     double lo = (elems[1]->type == OBJ_INT) ? elems[1]->as.int_val : elems[1]->as.float_val;
     double hi = (elems[2]->type == OBJ_INT) ? elems[2]->as.int_val : elems[2]->as.float_val;
     double r = v < lo ? lo : (v > hi ? hi : v);
-    if (elems[0]->type == OBJ_INT) return object_int_new((int)r);
+    if (elems[0]->type == OBJ_INT) return object_int_new(mz_d2ll(r));
     return object_float_new(r);
 }
 

@@ -28,13 +28,16 @@ fn trv_v(slot) {
 
 fn trv_load_const(dst_slot, value, out) {
     let tag = mop_const_tag(value)
-    let v = 0
+    # Exact decimal text only (mop_int_text); json floats would render "%g".
+    let text = ""
     if tag == "int" {
-        v = value.int
+        text = mop_int_text(value)
+        if text == null { return }
     } else if tag == "int_str" {
-        v = u_parse_int(value.int_str)
+        text = value.int_str
+        if u_parse_int(text) < 0 and u_slice(text, 0, 1) != "-" { return }
     } else if tag == "bool" {
-        if value.bool { v = 1 }
+        if value.bool { text = "1" } else { text = "0" }
     } else if tag == "string" {
         let i = asm_inst("loadstr", asm_kind_data())
         asm_with_ops(i, [trv_v(dst_slot), ".LS" + string(value.string)])
@@ -45,7 +48,7 @@ fn trv_load_const(dst_slot, value, out) {
         return
     }
     let i = asm_inst("loadconst", asm_kind_data())
-    asm_with_ops(i, [trv_v(dst_slot), string(v)])
+    asm_with_ops(i, [trv_v(dst_slot), text])
     asm_with_defs(i, [trv_v(dst_slot)])
     out.push(i)
 }

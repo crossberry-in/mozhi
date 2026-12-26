@@ -62,6 +62,13 @@ fn pipe_build(text, target, opt, out_path, dump_asm) {
     if float_fn != "" {
         return pipe_fail("NAT003", "float constants are outside the integer subset (function '" + float_fn + "')")
     }
+    # An "int"-tagged constant with no exact decimal text (outside the
+    # f64-exact range, e.g. a json-float ≥ 2^53) can never be rendered
+    # exactly; refuse instead of emitting an approximate constant.
+    let int_fn = pipe_find_inexact_int(prog)
+    if int_fn != "" {
+        return pipe_fail("NAT005", "integer constant is outside the f64-exact range (function '" + int_fn + "'); the interchange must use int_str")
+    }
 
     let report = { rollback: false, ok: false, prog: prog, folds: 0, strength: 0, dead: 0, cfg: 0, iters: 0 }
     ops_run(prog, opt, report)
@@ -177,6 +184,32 @@ fn pipe_find_float(prog) {
                 let inst = b.instructions[ii]
                 if inst.op == "const" and mop_const_tag(inst.value) == "float_bits" {
                     return f.name
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    return ""
+}
+
+# First function holding an "int" constant with no exact decimal text
+# (see mop_int_text). Empty string when every integer constant is exact.
+fn pipe_find_inexact_int(prog) {
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let bi = 0
+        while bi < f.blocks.len() {
+            let b = f.blocks[bi]
+            let ii = 0
+            while ii < b.instructions.len() {
+                let inst = b.instructions[ii]
+                if inst.op == "const" and mop_const_tag(inst.value) == "int" {
+                    if mop_int_text(inst.value) == null {
+                        return f.name
+                    }
                 }
                 ii = ii + 1
             }

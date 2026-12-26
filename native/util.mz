@@ -28,6 +28,35 @@ fn u_parse_int(s) {
     return v
 }
 
+# Exact 16-bit lanes (low first, four lanes = 64 bits) of a non-negative
+# decimal string. u_parse_int accumulates through f64 and loses precision
+# at 2^53; long division by 65536 over the digit string keeps every
+# intermediate below 10*65535 < 2^53, so all four lanes are exact. Needed by
+# the ARM64 movz/movk expansion of large int_str constants.
+fn u_lanes_from_text(s) {
+    let cur = s
+    let lanes = []
+    let li = 0
+    while li < 4 {
+        let q = ""
+        let r = 0
+        let i = 0
+        while i < cur.len() {
+            let acc = r * 10 + (ord(cur, i) - 48)
+            let qd = floor(acc / 65536)
+            r = acc - qd * 65536
+            if q.len() > 0 or qd > 0 {
+                q = q + string(qd)
+            }
+            i = i + 1
+        }
+        lanes.push(r)
+        if q == "" { cur = "0" } else { cur = q }
+        li = li + 1
+    }
+    return lanes
+}
+
 # Decimal → lowercase hexadecimal (no prefix), for diagnostics only.
 fn u_hex(n) {
     if n == 0 { return "0" }

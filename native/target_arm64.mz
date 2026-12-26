@@ -34,8 +34,11 @@ fn t64_v(slot) {
 fn t64_load_const(dst_slot, value, out) {
     let tag = mop_const_tag(value)
     if tag == "int" {
+        # Exact decimal text (json floats render "%g" junk — mop_int_text).
+        let text = mop_int_text(value)
+        if text == null { return }
         let i = asm_inst("loadconst", asm_kind_data())
-        asm_with_ops(i, [t64_v(dst_slot), string(value.int)])
+        asm_with_ops(i, [t64_v(dst_slot), text])
         asm_with_defs(i, [t64_v(dst_slot)])
         out.push(i)
         return
@@ -596,25 +599,22 @@ fn t64_emit_data3(op, t, assign, spill_base, lines) {
 
 # 64-bit constant into d: movz + movk lanes (GNU as accepts plain decimals).
 fn t64_emit_loadconst(d, dec_text, lines) {
-    let v = u_parse_int(dec_text)
-    if v < 0 {
-        # Materialize |v| then negate (the runtime lane math above 2^53 is
-        # unreliable in f64 arithmetic, so keep negatives exact this way).
-        t64_emit_loadconst(d, u_slice(dec_text, 1, dec_text.len()), lines)
-        lines.push("    neg " + d + ", " + d)
-        return
-    }
-    if v == 0 {
-        lines.push("    mov " + d + ", xzr")
-        return
-    }
-    let lanes = []
-    let x = v
+    let neg = u_slice(dec_text, 0, 1) == "-"
+    let mag = dec_text
+    if neg { mag = u_slice(dec_text, 1, dec_text.len()) }
+    # Lanes come from the decimal TEXT (u_lanes_from_text): exact for every
+    # 64-bit magnitude, including int_str constants at and beyond 2^53 where
+    # u_parse_int's f64 accumulation would round.
+    let lanes = u_lanes_from_text(mag)
+    let zero = true
     let i = 0
     while i < 4 {
-        lanes.push(x % 65536)
-        x = (x - (x % 65536)) / 65536
+        if lanes[i] != 0 { zero = false }
         i = i + 1
+    }
+    if zero {
+        lines.push("    mov " + d + ", xzr")
+        return
     }
     let first = -1
     let i = 0
@@ -639,5 +639,8 @@ fn t64_emit_loadconst(d, dec_text, lines) {
             }
         }
         i = i + 1
+    }
+    if neg {
+        lines.push("    neg " + d + ", " + d)
     }
 }

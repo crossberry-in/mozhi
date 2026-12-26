@@ -26,13 +26,20 @@ fn t86_v(slot) {
 
 fn t86_load_const(dst_slot, value, out) {
     let tag = mop_const_tag(value)
-    let v = 0
+    # Exact decimal text only: the runtime JSON parser returns floats for
+    # literals beyond its int threshold and string() of a float renders
+    # "%g" text ("4.29497e+09") that would inject junk into the assembly.
+    # mop_int_text normalizes exact f64-range values; larger ints must have
+    # arrived as int_str (the pipeline refuses otherwise).
+    let text = ""
     if tag == "int" {
-        v = value.int
+        text = mop_int_text(value)
+        if text == null { return }
     } else if tag == "int_str" {
-        v = u_parse_int(value.int_str)
+        text = value.int_str
+        if u_parse_int(text) < 0 and u_slice(text, 0, 1) != "-" { return }
     } else if tag == "bool" {
-        if value.bool { v = 1 }
+        if value.bool { text = "1" } else { text = "0" }
     } else if tag == "string" {
         let i = asm_inst("loadstr", asm_kind_data())
         asm_with_ops(i, [t86_v(dst_slot), ".LS" + string(value.string)])
@@ -43,7 +50,7 @@ fn t86_load_const(dst_slot, value, out) {
         return
     }
     let i = asm_inst("loadconst", asm_kind_data())
-    asm_with_ops(i, [t86_v(dst_slot), string(v)])
+    asm_with_ops(i, [t86_v(dst_slot), text])
     asm_with_defs(i, [t86_v(dst_slot)])
     out.push(i)
 }
@@ -477,8 +484,17 @@ fn t86_emit_inst(t, assign, lines) {
             lines.push("    movabsq $" + t.ops[1] + ", %r11")
             t86_store_spill("%r11", t.ops[0], assign, lines)
         } else {
-            let v = u_parse_int(t.ops[1])
-            if v >= -2147483648 and v <= 2147483647 {
+            # imm32 (sign-extended movq) fits [-2147483648, 2147483647];
+            # magnitude parsed from text keeps negatives exact (u_parse_int
+            # rejects the sign) and any magnitude above 2^53 is inexact but
+            # always far beyond imm32, so movabsq is still chosen.
+            let neg = u_slice(t.ops[1], 0, 1) == "-"
+            let mag = t.ops[1]
+            if neg { mag = u_slice(t.ops[1], 1, t.ops[1].len()) }
+            let v = u_parse_int(mag)
+            let small = v <= 2147483647
+            if neg { small = v <= 2147483648 }
+            if small {
                 lines.push("    movq $" + t.ops[1] + ", " + d)
             } else {
                 lines.push("    movabsq $" + t.ops[1] + ", " + d)

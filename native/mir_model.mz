@@ -108,6 +108,24 @@ fn mop_const_safe_int(value) {
     return v < limit
 }
 
+# Exact decimal text for an "int"-tagged constant. The runtime JSON parser
+# returns floats for literals beyond its int threshold, and string() of a
+# float renders "%g" text ("4.29497e+09") that would inject junk into
+# assembly. Values within the f64-exact integer range are normalized through
+# int() first (exact); anything outside the range has no exact text and the
+# caller must refuse (the interchange writer emits int_str for those).
+# Returns null when no exact rendering exists.
+fn mop_int_text(value) {
+    if mop_const_tag(value) != "int" { return null }
+    let v = value.int
+    if typeof(v) == "int" { return string(v) }
+    let av = v
+    if av < 0 { av = -av }
+    if av >= 9007199254740992 { return null }
+    if v != floor(v) { return null }
+    return string(int(v))
+}
+
 fn mop_const_type(value) {
     let tag = mop_const_tag(value)
     if tag == "int" { return "Number" }
