@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=Noto+Serif+SC:wght@400;700;900&family=Inter:wght@300;400;500&family=Noto+Sans+SC:wght@300;400;500&display=swap" rel="stylesheet">
+  <style>
+    @page { size: 794px 1123px; margin: 0; }
+    :root {
+      --c-bg: #0a0b0b;
+      --c-accent: #79bee0;
+      --c-text: #e7e8e9;
+      --c-muted: #82898c;
+      --c-footer: #6f777b;
+    }
+    html, body { margin: 0; padding: 0; width: 794px; height: 1123px; background: var(--c-bg); color: var(--c-text); font-family: 'Inter', 'Noto Sans SC', sans-serif; }
+    @media screen {
+      html { height: auto; display: flex; justify-content: center; min-height: 100vh; background: var(--c-bg); }
+      body { transform-origin: top center; scale: min(1, calc(100vw / 794), calc(100vh / 1123)); margin: 0 auto; box-shadow: 0 0 60px rgba(0,0,0,0.3); }
+    }
+    .cover { width: 794px; height: 1123px; position: relative; box-sizing: border-box; }
+    .glow-a { position: absolute; left: 0; top: 0; width: 420px; height: 420px;
+              background: radial-gradient(circle at 0% 0%, rgba(121,190,224,0.07) 0%, rgba(121,190,224,0) 72%); }
+    .glow-b { position: absolute; right: 0; bottom: 0; width: 480px; height: 480px;
+              background: radial-gradient(circle at 100% 100%, rgba(121,190,224,0.06) 0%, rgba(121,190,224,0) 72%); }
+    .vline { position: absolute; left: 57px; top: 76px; bottom: 76px; width: 2.5px; background: var(--c-accent); }
+    .content { position: absolute; left: 101px; right: 76px; top: 0; bottom: 0; }
+    .label { position: absolute; top: 132px; font-size: 9pt; color: var(--c-accent); letter-spacing: 3px; text-transform: uppercase; font-weight: 500; }
+    .title { position: absolute; top: 210px; font-size: 34pt; font-weight: 700; line-height: 1.28; font-family: 'Playfair Display', 'Noto Serif SC', serif; color: var(--c-text); max-width: 580px; }
+    .subtitle { position: absolute; top: 520px; font-size: 12pt; line-height: 1.6; color: var(--c-muted); max-width: 520px; }
+    .authors { position: absolute; top: 700px; font-size: 12pt; color: var(--c-text); letter-spacing: 0.5px; }
+    .institution { position: absolute; top: 748px; font-size: 10pt; color: var(--c-muted); line-height: 1.5; max-width: 520px; }
+    .footer { position: absolute; bottom: 76px; left: 0; right: 0; display: flex; justify-content: space-between; font-size: 9pt; color: var(--c-footer); letter-spacing: 1px; }
+  </style>
+</head>
+<body>
+  <div class="cover">
+    <div class="glow-a"></div>
+    <div class="glow-b"></div>
+    <div class="vline"></div>
+    <div class="content">
+      <div class="label">Technical Report &middot; Release Readiness</div>
+      <div class="title">Mozhi 3.20<br>Native Compiler<br>Evolution</div>
+      <div class="subtitle">Verified optimizer passes, register allocation and backend correctness fixes for the Pure-Mozhi native backend &mdash; differential testing against the reference interpreter, fail-closed verification, and measured before/after evidence on the full workload matrix from 1M to 100M iterations.</div>
+      <div class="authors">crossberry-in / mozhi</div>
+      <div class="institution">Repository: crossberry-in/mozhi &middot; Tag v3.20.0<br>Benchmarks: benchmarks/results/native-evolution-*</div>
+      <div class="footer">
+        <span>MOZHI v3.20.0</span>
+        <span>DECEMBER 2026</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -163,6 +163,32 @@ Every timed run's stdout was verified against the interpreter reference
 levels and sizes. O0 is unchanged by design; the interpreter, bytecode
 VM, MZX format, install.sh and all public APIs are unchanged.
 
+### Extended run (final-ext: recursion, arrays, allocation + profiling)
+
+`benchmarks/native_evolution.py` grew three workloads for the release
+report and one rusage profile pass per engine (peak RSS via /proc VmHWM;
+CPU utilization from wait4; wall time untouched, medians still come from
+the pure timed passes). `benchmarks/results/native-evolution-final-ext/`
+re-runs the five workloads above on the released tree (calls 100M shows
+run-to-run variance against the `final` table: 733.0 ms at O3, 1.24x vs
+baseline; the 2.74x/2.41x arithmetic/LCG results reproduce) and adds:
+
+| Workload | N=10M interp | VM | C -O2 | native O3 |
+| --- | ---: | ---: | ---: | ---: |
+| recursion (depth 8) | 14466.0 ms | 68408.3 ms | 131.1 ms | 667.7 ms |
+| arrays (256-slot) | 2087.3 ms | 3209.2 ms | 34.4 ms | unsupported (SHM001) |
+| allocation (per-iter) | 4005.8 ms | 4100.7 ms | 41.7 ms | unsupported (SHM001) |
+
+Arrays and allocation are outside the scalar MIR profile (no heap model
+in the v1 integer subset), so their native rows are recorded as
+unsupported — never skipped silently. The VM recursion row at 50M
+exceeded the harness's 300 s per-run timeout and is recorded as a
+timeout. Profiling highlights at 10M: interpreter allocation peaks at
+2.8 GB RSS versus 1.4 MB for the VM; the native backend runs loop
+workloads at 98-100% CPU on a 1.0-1.1 MB footprint. The release PDF
+(scripts/report/, committed at mozhi-3.20-release-report.pdf) is
+generated from these JSONs by scripts/report/generate_release_report.py.
+
 ## Known limits and future work
 
 - Remainder/division by constants uses `idivq`/`sdiv`; magic-number

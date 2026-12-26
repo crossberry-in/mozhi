@@ -55,6 +55,18 @@ All notable changes to the Mozhi programming language will be documented in this
   nested loops and recursion, fail-closed refusal (no artifact after
   failed verification), build determinism, ARM64 lane expansion.
 
+### Benchmarks
+
+- `benchmarks/native_evolution.py` extends the verified matrix with
+  recursion, arrays and allocation workloads (arrays/allocation native
+  rows recorded as unsupported — the scalar MIR profile has no heap
+  model) and one rusage profile pass per engine (peak RSS via VmHWM,
+  CPU utilization). `benchmarks/results/native-evolution-final-ext/`
+  holds the released run: 243 verified engine rows, zero mismatches.
+- Release report: `scripts/report/mozhi-3.20-release-report.pdf`,
+  generated from the benchmark JSONs; published as a release asset on
+  mozhi v3.20.0 and on the mz-docs `report-3.20.0` release.
+
 ### Verified results (x86_64, medians; benchmarks/results/native-evolution-*)
 
 - arithmetic 100M: 769.7 ms → 280.6 ms at O3 (2.74x), spills 19 → 13
