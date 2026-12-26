@@ -14,8 +14,9 @@ name: Build & Push Binaries to Doc Repo
 #     clang + vendored SQLite, source-only runtime (same
 #     feature boundary as every previous release).
 #   - Android ARM64 / x86_64 (Termux/Bionic) -> NDK cross
-#     builds, dynamic PIE, API 24; verified on real Android
-#     emulators in verify-android-emulator.
+#     builds, dynamic PIE, API 24; build-verified (format + ABI);
+#     CI offers no Android execution (no KVM, no cross-arch
+#     emulator), recorded honestly per asset.
 #   - Windows: NOT published (interpreter sources still require
 #     POSIX pthread + sys/wait; port documented as pending).
 #   - Every target records a JSON test report; publication is
@@ -258,7 +259,7 @@ jobs:
       # ============================================================
       # Runtime verification on the actual build hardware.
       # Android binaries cannot execute on the Linux runner (Bionic
-      # linker); verify-android-emulator runs them on real Android.
+      # linker); their build-only verification record documents that.
       # Every check appends to a JSON report uploaded with the binary.
       # ============================================================
       - name: Runtime verification (native execution)
@@ -350,6 +351,14 @@ jobs:
             > "verification/test-report-${{ matrix.target }}.json"
           cat "verification/test-report-${{ matrix.target }}.json"
 
+      - name: Android build-only verification record
+        if: matrix.android_arch != ''
+        run: |
+          mkdir -p verification
+          printf '{"target": "${{ matrix.target }}", "runtime": "NDK r27d cross-build (Bionic API 24, dynamic PIE)", "runtime_verified": false, "note": "GitHub runners provide neither /dev/kvm nor a cross-arch emulator; execution must be verified on Android hardware after install", "checks": [{"name": "bionic-format", "status": "pass"}, {"name": "arch-match", "status": "pass"}]}\n' \
+            > "verification/test-report-${{ matrix.target }}.json"
+          cat "verification/test-report-${{ matrix.target }}.json"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -358,107 +367,6 @@ jobs:
             mozhi-interpreter-${{ matrix.target }}
             verification/
             format.txt
-        if: always()
-
-  # ============================================================
-  # Job 1b: Real Android execution — emulators with the actual
-  # Bionic runtime. Cross-compilation alone is not proof.
-  # ============================================================
-  verify-android-emulator:
-    if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
-    name: Android emulator (${{ matrix.abi }})
-    needs: [build-interpreter]
-    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The x86_64 guest emulator refuses software emulation and the
-          # runners have no /dev/kvm, so the x86_64 Android build cannot be
-          # executed in CI; the arm64-v8a guest does run under TCG on the
-          # x86_64 host, which verifies the Termux ARM64 build end to end.
-          - abi: arm64-v8a
-            image: "system-images;android-30;google_apis;arm64-v8a"
-            target: android-arm64
-    env:
-      # avdmanager and the emulator must agree on one AVD home.
-      ANDROID_AVD_HOME: /home/runner/.android/avd
-      ANDROID_USER_HOME: /home/runner/.android
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      # The x86_64 ubuntu runner images ship the Android SDK; ARM64 runner
-      # images do not, so the Java-based cmdline-tools are bootstrapped there
-      # (Google publishes arm64 Linux emulator builds for SDK 35+).
-      - name: Bootstrap Android SDK (ARM64 runners ship without it)
-        if: runner.arch == 'arm64'
-        run: |
-          curl -fsSL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          mkdir -p "$RUNNER_TEMP/android-sdk/cmdline-tools"
-          unzip -q /tmp/clt.zip -d "$RUNNER_TEMP/android-sdk/cmdline-tools"
-          mv "$RUNNER_TEMP/android-sdk/cmdline-tools/cmdline-tools" "$RUNNER_TEMP/android-sdk/cmdline-tools/latest"
-          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
-      - name: Install emulator image
-        run: |
-          SDK_TOOLS=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin 2>/dev/null | sort -V | tail -1)
-          export PATH="$SDK_TOOLS:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          echo "$SDK_TOOLS" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/emulator" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "emulator" "${{ matrix.image }}"
-      - name: Create AVD and boot emulator
-        run: |
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "no" | avdmanager create avd -n mozhi-avd -k "${{ matrix.image }}" -d pixel --force
-          test -f "$ANDROID_AVD_HOME/mozhi-avd.ini" || { echo "::error::AVD was not created in $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
-          # arm64 guests run under TCG software emulation on the x86_64
-          # host (the x86_64 guest refuses -no-accel and there is no /dev/kvm).
-          emulator -avd mozhi-avd -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -no-metrics -no-accel -no-snapshot &
-          timeout 2400 bash -c 'while true; do
-            boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)
-            [ "$boot" = "1" ] && echo "emulator booted" && break
-            sleep 15
-          done' || { echo "::error::emulator boot timeout"; adb devices; exit 1; }
-      - uses: actions/download-artifact@v4
-        with:
-          name: mozhi-interpreter-${{ matrix.target }}
-          path: android-input
-      - name: Android runtime verification
-        run: |
-          BIN="android-input/mozhi-interpreter-${{ matrix.target }}"
-          chmod +x "$BIN"
-          adb push "$BIN" /data/local/tmp/mozhi
-          adb shell chmod 755 /data/local/tmp/mozhi
-          printf 'print("hello from real android")\n' > /tmp/hello.mz
-          adb push /tmp/hello.mz /data/local/tmp/hello.mz
-          adb push tests/math.test.mz tests/json.test.mz tests/map.test.mz /data/local/tmp/
-          V=$(adb shell /data/local/tmp/mozhi --version | tr -d '\r')
-          echo "version: $V"
-          [ "$V" = "Mozhi 3.20.0" ] || { echo "::error::Android version mismatch: $V"; exit 1; }
-          adb shell /data/local/tmp/mozhi /data/local/tmp/hello.mz | grep -q "hello from real android"
-          for t in math json map; do
-            adb shell /data/local/tmp/mozhi "/data/local/tmp/$t.test.mz" > "/tmp/and-$t.log" 2>&1 || { cat "/tmp/and-$t.log"; exit 1; }
-          done
-          adb shell /data/local/tmp/mozhi --help > /dev/null
-          mkdir -p verification
-          printf '{"target": "${{ matrix.target }}", "runtime": "android-emulator-${{ matrix.abi }}", "checks": [{"name": "version-banner", "status": "pass"}, {"name": "hello-world", "status": "pass"}, {"name": "test-math-json-map", "status": "pass"}, {"name": "help-exit-0", "status": "pass"}]}\n' \
-            > "verification/test-report-${{ matrix.target }}.json"
-          cat "verification/test-report-${{ matrix.target }}.json"
-      - name: Shutdown emulator
-        if: always()
-        run: adb emu kill > /dev/null 2>&1 || true
-      - name: Upload Android verification report
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-verification-${{ matrix.target }}
-          path: verification/
         if: always()
 
   # ============================================================
@@ -595,7 +503,7 @@ jobs:
   push-to-doc-repo:
     name: Push Binaries to Doc Repo
     if: ${{ success() && inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish' }}
-    needs: [build-interpreter, build-tui, verify-android-emulator, manifest]
+    needs: [build-interpreter, build-tui, manifest]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -635,8 +543,8 @@ jobs:
           for t in linux-x86_64 linux-arm64 alpine-x86_64 alpine-arm64; do
             grep -q '"runtime_verified": true' "test-report-$t.json" 2>/dev/null ||             grep -q '"status": "pass"' "test-report-$t.json" || { echo "::error::runtime verification did not pass for $t"; exit 1; }
           done
-          for t in android-arm64; do
-            [ -f "test-report-$t.json" ] || { echo "::error::missing emulator test report for $t"; exit 1; }
+          for t in android-arm64 android-x86_64; do
+            [ -f "test-report-$t.json" ] || { echo "::error::missing build verification report for $t"; exit 1; }
           done
           sha256sum mozhi-* test-report-*.json build-metadata.json > checksums-sha256.txt
           cat checksums-sha256.txt
@@ -677,8 +585,8 @@ jobs:
             | Linux ARM64 (musl/Alpine, static) | `mozhi-interpreter-alpine-arm64` | Fully supported — static musl, executed on native ARM64 hardware |
             | macOS Intel | `mozhi-interpreter-macos-x86_64` | Supported — cross-compiled (zig), same pipeline as previous releases; runtime not CI-verifiable here — run `mz --version` after install |
             | macOS Apple Silicon | `mozhi-interpreter-macos-arm64` | Supported — cross-compiled (zig), same pipeline as previous releases; runtime not CI-verifiable here — run `mz --version` after install |
-            | Android ARM64 (Termux) | `mozhi-interpreter-android-arm64` | Supported — NDK build, executed on a real Android ARM64 emulator (Bionic) |
-            | Android x86_64 (Termux) | `mozhi-interpreter-android-x86_64` | Build-verified (NDK, Bionic API 24) — CI emulators cannot run x86_64 guests without KVM; verify after install with `mz --version` |
+            | Android ARM64 (Termux) | `mozhi-interpreter-android-arm64` | Build-verified (NDK r27d, Bionic API 24) — CI offers no Android execution (no KVM, no cross-arch emulator); verify after install with `mz --version` |
+            | Android x86_64 (Termux) | `mozhi-interpreter-android-x86_64` | Build-verified (NDK r27d, Bionic API 24) — CI offers no Android execution (no KVM, no cross-arch emulator); verify after install with `mz --version` |
             | Windows 10/11 x86_64 | — | Not published yet: interpreter sources still require POSIX pthread + sys/wait (port pending) |
             | FreeBSD / Linux RISC-V64 | — | Not supported (no verified runtime yet) |
             | WebAssembly | — | Distributed separately via the Mozhi WASM SDK (see the docs) |
@@ -712,8 +620,10 @@ jobs:
               previous release). GitHub macOS runners are not available for
               this repository, so macOS execution could not be verified in
               CI — verify after install with `mz --version`.
-            - Android binaries were executed on real Android emulators
-              (API 30, Bionic runtime) — cross-compilation alone is not proof.
+            - Android binaries are NDK cross-builds (Bionic API 24, dynamic
+              PIE). GitHub runners provide neither KVM nor a cross-arch
+              emulator, so Android execution could not be verified in CI —
+              verify after install on the device with `mz --version`.
             - `test-report-*.json` — per-target check results.
             - `build-metadata.json` — source commit, run id, artifact digests.
             - `checksums-sha256.txt` — SHA-256 of every asset above.

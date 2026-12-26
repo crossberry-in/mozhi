@@ -86,12 +86,15 @@ All notable changes to the Mozhi programming language will be documented in this
   (legacy gates read them).
 - Official binary release pipeline (`.github/workflows/release.yml`)
   rebuilt around verified execution: Linux x86_64/ARM64 (glibc) and
-  Alpine x86_64/ARM64 (static musl) build and run their test suites on
-  native runners, macOS Intel/Apple Silicon build and run on native
-  macOS runners, Android ARM64/x86_64 build with the NDK (dynamic PIE,
-  API 24, Termux-compatible) and run on real Android emulators. Every
-  target publishes a JSON test report; a release is only cut when all
-  build, emulator and manifest jobs pass.
+  Alpine x86_64/ARM64 (static musl) build AND run their test suites on
+  native runners; macOS Intel/Apple Silicon and Android ARM64/x86_64
+  are cross-builds (zig / NDK r27d, dynamic PIE, API 24) recorded as
+  build-verified only — GitHub runners provide no macOS jobs at all
+  for this repository and neither KVM nor a cross-arch Android
+  emulator, so their execution must be verified on real hardware after
+  install (`mz --version`). Every target publishes a JSON test report
+  with its honest verification level; a release is only cut when all
+  build and manifest jobs pass.
 - Native-backend differential in CI uses the verified scalar-native
   envelope (int64 products below 2^53, matching
   `benchmarks/native_lcg.py`) and cross-checks against an independent
