@@ -368,8 +368,8 @@ jobs:
     if: inputs.component != 'npm' && inputs.component != 'nxc-fs' && inputs.component != 'nxc-publish' && inputs.component != 'pkgs-check' && inputs.component != 'pkgs-publish' && inputs.component != 'lexer-check' && inputs.component != 'lexer-publish' && inputs.component != 'mz-installer-check' && inputs.component != 'mz-runtime-publish'
     name: Android emulator (${{ matrix.abi }})
     needs: [build-interpreter]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -380,6 +380,7 @@ jobs:
           - abi: arm64-v8a
             image: "system-images;android-30;google_apis;arm64-v8a"
             target: android-arm64
+            runner: ubuntu-24.04-arm
     env:
       # avdmanager and the emulator must agree on one AVD home.
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -407,11 +408,12 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | avdmanager create avd -n mozhi-avd -k "${{ matrix.image }}" -d pixel --force
           test -f "$ANDROID_AVD_HOME/mozhi-avd.ini" || { echo "::error::AVD was not created in $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
-          # x86_64 uses KVM; foreign-arch arm64-v8a boots under TCG emulation.
-          if [ "${{ matrix.abi }}" = "arm64-v8a" ]; then ACCEL="-no-accel"; else ACCEL="-accel on"; fi
+          # Hardware acceleration when /dev/kvm is usable, software
+          # emulation otherwise (both paths are real Android execution).
+          if [ -w /dev/kvm ]; then ACCEL="-accel on"; else ACCEL="-no-accel"; echo "no /dev/kvm; booting under software emulation"; fi
           emulator -avd mozhi-avd -no-window -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect $ACCEL -no-snapshot &
-          timeout 1800 bash -c 'while true; do
+            -gpu swiftshader_indirect -no-metrics $ACCEL -no-snapshot &
+          timeout 2400 bash -c 'while true; do
             boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)
             [ "$boot" = "1" ] && echo "emulator booted" && break
             sleep 15
