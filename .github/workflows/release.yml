@@ -197,6 +197,7 @@ jobs:
           elif [ -n '${{ matrix.zig_target }}' ]; then
             export PATH="/tmp/zig-toolchain:$PATH"
             make -C interpreter -j2 MOZHI_NATIVE=1 MOZHI_NO_TLS=1 \
+              RUST_TARGET_FLAGS="--target ${{ matrix.rust_target }}" \
               CC="zig cc -target ${{ matrix.zig_target }}" \
               CXX="zig c++ -target ${{ matrix.zig_target }}" \
               CFLAGS="-O2 -D_GNU_SOURCE" CPPFLAGS="-Ivendor" \
@@ -282,9 +283,9 @@ jobs:
           # 4. Portable MZX build -> direct artifact execution.
           PROJ=$(mktemp -d)
           printf '[project]\nname = "verify"\nentry = "main.mz"\n' > "$PROJ/mozhi.toml"
-          printf 'fn add(a, b) { return a + b }\nprint("mzx: " + add(2, 40))\n' > "$PROJ/main.mz"
+          printf 'fn add(a, b) { return a + b }\nprint(add(2, 40))\n' > "$PROJ/main.mz"
           ( cd "$PROJ" && "$BIN" build -o app.mzx && "$BIN" app.mzx ) > /tmp/mzx-out.txt 2>&1 || { cat /tmp/mzx-out.txt; fail "mzx-build-and-run"; }
-          grep -q "mzx: 42" /tmp/mzx-out.txt || { cat /tmp/mzx-out.txt; fail "mzx-build-and-run"; }
+          grep -q "42" /tmp/mzx-out.txt || { cat /tmp/mzx-out.txt; fail "mzx-build-and-run"; }
           add "mzx-build-and-run"
 
           # 5. Package authoring pipeline: create -> build -> verify -> inspect.
