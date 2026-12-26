@@ -391,9 +391,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      # The ubuntu runner images ship the Android SDK (sdkmanager, emulator,
-      # adb on PATH via ANDROID_HOME); android-actions/setup-android@v3 fails
-      # with cmdline-tools 16.0 ("sdkmanager tools" package no longer exists).
+      # The x86_64 ubuntu runner images ship the Android SDK; ARM64 runner
+      # images do not, so the Java-based cmdline-tools are bootstrapped there
+      # (Google publishes arm64 Linux emulator builds for SDK 35+).
+      - name: Bootstrap Android SDK (ARM64 runners ship without it)
+        if: runner.arch == 'arm64'
+        run: |
+          curl -fsSL -o /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          mkdir -p "$RUNNER_TEMP/android-sdk/cmdline-tools"
+          unzip -q /tmp/clt.zip -d "$RUNNER_TEMP/android-sdk/cmdline-tools"
+          mv "$RUNNER_TEMP/android-sdk/cmdline-tools/cmdline-tools" "$RUNNER_TEMP/android-sdk/cmdline-tools/latest"
+          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> $GITHUB_ENV
       - name: Install emulator image
         run: |
           SDK_TOOLS=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin 2>/dev/null | sort -V | tail -1)
