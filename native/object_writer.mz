@@ -102,6 +102,8 @@ fn obj_summary(target, opt, stats) {
         opt_stores: stats.stores,
         opt_global: stats.global,
         opt_rewrote: stats.rewrote,
+        opt_hoisted: stats.hoisted,
+        opt_unrolled: stats.unrolled,
         opt_iters: stats.iters,
         opt_rollback: stats.rollback,
         peephole_removed: stats.peephole,

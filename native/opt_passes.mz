@@ -22,6 +22,8 @@ import opt_dead_code
 import opt_dse
 import opt_gcp
 import opt_loop
+import opt_licm
+import opt_unroll
 
 fn ops_run(prog, level, report) {
     let rank = mcfg_opt_rank(level)
@@ -36,6 +38,8 @@ fn ops_run(prog, level, report) {
     report.stores = 0
     report.global = 0
     report.rewrote = 0
+    report.hoisted = 0
+    report.unrolled = 0
     if rank <= 0 {
         report.ok = true
         report.prog = prog
@@ -66,8 +70,16 @@ fn ops_run(prog, level, report) {
             r8 = olp_module(r7.prog)
         }
 
+        # --- loop chain (O3): LICM then constant-shape unrolling ---------
+        let r9 = { prog: r8.prog, hoisted: 0 }
+        let r10 = { prog: r8.prog, unrolled: 0 }
+        if rank >= 3 {
+            r9 = oli_module(r8.prog)
+            r10 = oun_module(r9.prog)
+        }
+
         # Re-verify the transformed module; refuse on any violation.
-        let v = mvf_module(r8.prog)
+        let v = mvf_module(r10.prog)
         if !v.ok {
             report.rollback = true
             report.prog = current
@@ -83,11 +95,13 @@ fn ops_run(prog, level, report) {
         report.cse = report.cse + r4.replaced
         report.stores = report.stores + r6.removed
         report.global = report.global + r7.rewritten
-        current = r8.prog
+        report.hoisted = report.hoisted + r9.hoisted
+        report.unrolled = report.unrolled + r10.unrolled
+        current = r10.prog
 
         let total = r1.folded + r2.rewritten + r3.propagated + r4.replaced
         total = total + r5.removed + r6.removed + r7.folded + r7.rewritten
-        total = total + r7.cfg + r8.changed
+        total = total + r7.cfg + r8.changed + r9.hoisted + r10.unrolled
         if total == 0 {
             break
         }

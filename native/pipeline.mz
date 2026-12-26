@@ -117,6 +117,8 @@ fn pipe_build(text, target, opt, out_path, dump_asm) {
         stores: report.stores,
         global: report.global,
         rewrote: report.rewrote,
+        hoisted: report.hoisted,
+        unrolled: report.unrolled,
         iters: report.iters,
         rollback: report.rollback,
         peephole: peephole_removed

@@ -1,0 +1,415 @@
+# Mz Universal Backend — conservative constant-shape loop unrolling
+# (opt_unroll.mz).
+#
+# Unrolls the exact shape the scalar frontend emits for counted while
+# loops: header H computes `truthy(cond, lt(iv_h, N))` and branches to the
+# single body block B or the exit X; B increments the induction variable
+# once (`add t, iv, 1` + `copy iv, t`) and jumps back to H. N is an integer
+# constant defined in H. The rewrite splits the loop into
+#
+#   main loop:  while iv < N - (u-1):  body x u   (u = 4)
+#   remainder:  while iv < N:          body x 1
+#
+# which executes the body exactly max(N - iv0, 0) times for EVERY entry
+# value iv0 (4*floor((N-iv0)/4) + (N-iv0)%4 = N-iv0), leaves iv == N on the
+# exit path, and preserves the exact body side-effect order. Loop-entry
+# values above N run zero bodies, exactly like the original. Body clones
+# reuse the original slot ids: the clones are sequential, so every
+# temporary is redefined before use (the frontend's must-init discipline).
+#
+# Gates (any miss = the loop is left untouched):
+#   single back edge, body = {header, latch}, linear body, one iv update,
+#   iv not redefined in the header, bound is an integer constant in the
+#   header, preheader jump, body <= 16 instructions, N >= 16.
+# Unreachable originals are cleaned by olp_module in the same pass. A
+# module the verifier rejects rolls the whole chain back (fail-closed).
+# Functional pass: returns a transformed copy. Prefix: `oun_`.
+
+import mir_model
+import opt_loop
+import opt_licm
+
+fn oun_has(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn oun_clone_inst(inst) {
+    if inst.op == "const" {
+        return { op: "const", dst: inst.dst, value: inst.value }
+    }
+    if inst.op == "copy" {
+        return { op: "copy", dst: inst.dst, src: inst.src }
+    }
+    if inst.op == "truthy" or inst.op == "not" or inst.op == "neg" {
+        return { op: inst.op, dst: inst.dst, src: inst.src }
+    }
+    if inst.op == "print" {
+        return { op: "print", src: inst.src }
+    }
+    if inst.op == "call" {
+        let args = []
+        let i = 0
+        while i < inst.args.len() {
+            args.push(inst.args[i])
+            i = i + 1
+        }
+        return { op: "call", dst: inst.dst, function: inst.function, args: args }
+    }
+    if mop_is_bin(inst.op) {
+        return { op: inst.op, dst: inst.dst, lhs: inst.lhs, rhs: inst.rhs }
+    }
+    return inst
+}
+
+fn oun_clone_block_insts(b) {
+    let out = []
+    let i = 0
+    while i < b.instructions.len() {
+        out.push(oun_clone_inst(b.instructions[i]))
+        i = i + 1
+    }
+    return out
+}
+
+# Locate the comparison feeding the branch condition: truthy-wrapped or
+# direct. Returns { lt: inst, index } or null.
+fn oun_find_lt(head_insts, cond) {
+    let i = head_insts.len() - 1
+    while i >= 0 {
+        let inst = head_insts[i]
+        if inst.op == "truthy" and inst.dst == cond {
+            # the truthy source must be an lt defined earlier
+            let j = i - 1
+            while j >= 0 {
+                let cand = head_insts[j]
+                if cand.op == "lt" and cand.dst == inst.src {
+                    return { lt: cand, index: j }
+                }
+                if mop_dst(cand) == inst.src { return null }
+                j = j - 1
+            }
+            return null
+        }
+        if inst.op == "lt" and inst.dst == cond {
+            return { lt: inst, index: i }
+        }
+        if mop_dst(inst) == cond { return null }
+        i = i - 1
+    }
+    return null
+}
+
+# Resolve the induction variable: the lt's LHS, or the slot it copies from.
+# Returns { iv, ivh, ivh_index } or null.
+fn oun_resolve_iv(head_insts, lt) {
+    let lhs = lt.lhs
+    let i = oun_find_index_of_def(head_insts, lhs)
+    if i < 0 {
+        # the lt's LHS is the IV itself (updated in the body)
+        return { iv: lhs, ivh: lhs, ivh_index: -1 }
+    }
+    let def = head_insts[i]
+    if def.op == "copy" {
+        return { iv: def.src, ivh: lhs, ivh_index: i }
+    }
+    return null
+}
+
+fn oun_find_index_of_def(insts, slot) {
+    let i = insts.len() - 1
+    while i >= 0 {
+        if mop_dst(insts[i]) == slot { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+# The bound must be an integer constant defined in the header or — after
+# LICM has hoisted it — in the preheader.
+fn oun_resolve_bound(head_insts, pre_insts, lt) {
+    let i = oun_find_index_of_def(head_insts, lt.rhs)
+    if i >= 0 {
+        let def = head_insts[i]
+        if def.op == "const" and mop_const_tag(def.value) == "int" {
+            let v = def.value.int
+            if v >= 0 { return v }
+        }
+        return -1
+    }
+    let j = oun_find_index_of_def(pre_insts, lt.rhs)
+    if j >= 0 {
+        let def = pre_insts[j]
+        if def.op == "const" and mop_const_tag(def.value) == "int" {
+            let v = def.value.int
+            if v >= 0 { return v }
+        }
+    }
+    return -1
+}
+
+# Resolve an operand slot through one copy definition within the body
+# (the scalar frontend lowers `i + 1` as copy t1, i; add t2, t1, one).
+fn oun_resolve_operand(body_insts, upto, slot) {
+    let i = upto - 1
+    while i >= 0 {
+        let inst = body_insts[i]
+        if mop_dst(inst) == slot {
+            if inst.op == "copy" { return inst.src }
+            return slot
+        }
+        i = i - 1
+    }
+    return slot
+}
+
+# Count iv updates in the body: `add t, iv, 1` + `copy iv, t` (operands
+# may travel through copies). Returns the number of update pairs (must be
+# exactly 1).
+fn oun_count_updates(body_insts, iv) {
+    let pairs = 0
+    let i = 0
+    while i < body_insts.len() {
+        let inst = body_insts[i]
+        if inst.op == "add" {
+            let lhs = oun_resolve_operand(body_insts, i, inst.lhs)
+            let rhs = oun_resolve_operand(body_insts, i, inst.rhs)
+            if lhs == iv and rhs == iv { return 0 }
+            let iv_side = -1
+            let other = -1
+            if lhs == iv {
+                iv_side = inst.lhs
+                other = inst.rhs
+            } else if rhs == iv {
+                iv_side = inst.rhs
+                other = inst.lhs
+            }
+            if iv_side >= 0 {
+                # the other operand must resolve to the constant 1
+                let j = oun_find_index_of_def_before(body_insts, i, other)
+                if j >= 0 {
+                    let d = body_insts[j]
+                    if d.op == "const" and mop_const_tag(d.value) == "int" and d.value.int == 1 {
+                        if inst.dst == iv {
+                            pairs = pairs + 1
+                        } else {
+                            let k = i + 1
+                            while k < body_insts.len() {
+                                let later = body_insts[k]
+                                if later.op == "copy" and later.dst == iv and later.src == inst.dst {
+                                    pairs = pairs + 1
+                                }
+                                if mop_dst(later) == iv or mop_dst(later) == inst.dst {
+                                    k = body_insts.len()
+                                }
+                                k = k + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return pairs
+}
+
+fn oun_find_index_of_def_before(insts, upto, slot) {
+    let i = upto - 1
+    while i >= 0 {
+        if mop_dst(insts[i]) == slot { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+# Whole-module unrolling. Returns { prog, unrolled }.
+fn oun_module(prog) {
+    let unrolled = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let nblocks = f.blocks.len()
+        let back = olp_back_edges(f)
+        let done = []
+        if back.len() == 0 {
+            fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: f.blocks })
+            fi = fi + 1
+            continue
+        }
+        let preds = oli_preds(nblocks, f.blocks)
+        let blocks = []
+        let bi = 0
+        while bi < nblocks {
+            blocks.push({ instructions: f.blocks[bi].instructions, term: f.blocks[bi].term })
+            bi = bi + 1
+        }
+        let hi = 0
+        while hi < back.len() {
+            let latch = back[hi][0]
+            let header = back[hi][1]
+            if oun_has(done, header) {
+                hi = hi + 1
+                continue
+            }
+            let body = oli_loop_body(blocks.len(), blocks, latch, header)
+            if body.len() != 2 or latch == header {
+                hi = hi + 1
+                continue
+            }
+            # find the body block that is not the header
+            let B = -1
+            let bii = 0
+            while bii < body.len() {
+                if body[bii] != header { B = body[bii] }
+                bii = bii + 1
+            }
+            let head = blocks[header]
+            let bodyb = blocks[B]
+            # header terminator: branch with one edge to B
+            if head.term.op != "branch" or bodyb.term.op != "jump" {
+                hi = hi + 1
+                continue
+            }
+            if bodyb.term.block != header {
+                hi = hi + 1
+                continue
+            }
+            let to_body = -1
+            let to_exit = -1
+            if head.term.yes == B {
+                to_body = head.term.yes
+                to_exit = head.term.no
+            } else if head.term.no == B {
+                to_body = head.term.no
+                to_exit = head.term.yes
+            } else {
+                hi = hi + 1
+                continue
+            }
+            # condition chain
+            let lt = oun_find_lt(head.instructions, head.term.cond)
+            if lt == null {
+                hi = hi + 1
+                continue
+            }
+            let iv = oun_resolve_iv(head.instructions, lt.lt)
+            if iv == null {
+                hi = hi + 1
+                continue
+            }
+            # exactly one iv update in the body; iv not redefined in header
+            let updates = oun_count_updates(bodyb.instructions, iv.iv)
+            if updates != 1 {
+                hi = hi + 1
+                continue
+            }
+            let hdefs = 0
+            let ii = 0
+            while ii < head.instructions.len() {
+                if mop_dst(head.instructions[ii]) == iv.iv { hdefs = hdefs + 1 }
+                ii = ii + 1
+            }
+            if hdefs > 1 {
+                hi = hi + 1
+                continue
+            }
+            # unique out-of-loop predecessor (preheader) with a jump term
+            let out_pred = -1
+            let out_count = 0
+            let pi = 0
+            while pi < preds[header].len() {
+                if !oun_has(body, preds[header][pi]) {
+                    out_count = out_count + 1
+                    out_pred = preds[header][pi]
+                }
+                pi = pi + 1
+            }
+            if out_count != 1 {
+                hi = hi + 1
+                continue
+            }
+            let pre = blocks[out_pred]
+            if pre.term.op != "jump" or pre.term.block != header {
+                hi = hi + 1
+                continue
+            }
+            # bound const (header or preheader) and profitability gates
+            let n = oun_resolve_bound(head.instructions, pre.instructions, lt.lt)
+            if n < 16 {
+                hi = hi + 1
+                continue
+            }
+            # body size gate
+            if bodyb.instructions.len() > 16 {
+                hi = hi + 1
+                continue
+            }
+
+            # --- build the unrolled shape -------------------------------
+            let u = 4
+            let nb = blocks.len()
+            let Hmain = nb
+            let Bmain = nb + 1
+            let Hrem = nb + 2
+            let Brem = nb + 3
+
+            # header clones: same cond chain, bound const adjusted in main
+            let head_main = oun_clone_block_insts(head)
+            let bound_slot = lt.lt.rhs
+            let k = 0
+            while k < head_main.len() {
+                let inst = head_main[k]
+                if inst.op == "const" and inst.dst == bound_slot {
+                    head_main[k] = { op: "const", dst: inst.dst,
+                                     value: { int: n - (u - 1) } }
+                }
+                k = k + 1
+            }
+            let head_rem = oun_clone_block_insts(head)
+
+            # body clones: u for main, 1 for remainder
+            let body_main = []
+            let c = 0
+            while c < u {
+                let clone = oun_clone_block_insts(bodyb)
+                let ci = 0
+                while ci < clone.len() {
+                    body_main.push(clone[ci])
+                    ci = ci + 1
+                }
+                c = c + 1
+            }
+            let body_rem = oun_clone_block_insts(bodyb)
+
+            blocks.push({ instructions: head_main,
+                          term: { op: "branch", cond: head.term.cond, yes: Bmain, no: Hrem } })
+            blocks.push({ instructions: body_main,
+                          term: { op: "jump", block: Hmain } })
+            blocks.push({ instructions: head_rem,
+                          term: { op: "branch", cond: head.term.cond, yes: Brem, no: to_exit } })
+            blocks.push({ instructions: body_rem,
+                          term: { op: "jump", block: Hrem } })
+
+            # rewire the preheader to the main header
+            blocks[out_pred] = { instructions: pre.instructions,
+                                 term: { op: "jump", block: Hmain } }
+            done.push(header)
+            unrolled = unrolled + 1
+            hi = hi + 1
+        }
+        let rebuilt = { entry: prog.entry, strings: prog.strings,
+                        functions: [{ name: f.name, params: f.params, slots: f.slots, blocks: blocks }] }
+        # clean unreachable originals (edge renumbering included)
+        let cleaned = olp_module(rebuilt)
+        let fns_blocks = cleaned.prog.functions[0].blocks
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: fns_blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, unrolled: unrolled }
+}

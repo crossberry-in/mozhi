@@ -1,0 +1,266 @@
+# Mz Universal Backend — loop invariant code motion (opt_licm.mz).
+#
+# Hoists pure computations out of natural loops into the preheader.
+# Natural loops come from the back-edge analysis in opt_loop.mz (latch ->
+# header, body = everything that reaches the latch without passing the
+# header). The transformation applies only when the shape is provably safe:
+#
+#   1. The header has exactly ONE predecessor outside the loop — that block
+#      is the preheader, so every loop entry passes through it. No new
+#      blocks are created (the conservative fallback is to skip).
+#   2. Only instructions in the HEADER are hoisted. The header dominates
+#      every loop block, so a def there runs before any read of its slot
+#      inside the loop.
+#   3. The instruction is pure and non-trapping (const/copy/commutative-
+#      safe binary except div/rem, truthy, not, neg). Division can trap on
+#      x86-64; hoisting it could move a trap the original never hit.
+#   4. Every operand is defined outside the loop (not written by any loop
+#      instruction), so the value is genuinely invariant.
+#   5. The destination is written nowhere else in the loop.
+#   6. The destination is not read anywhere OUTSIDE the loop. This last
+#      rule is what keeps the transformation exact on the loop-exit path:
+#      hoisting executes the def even when the loop runs zero iterations,
+#      which would otherwise change the slot's post-loop value.
+#   7. The destination is not read earlier in the header before the hoisted
+#      position.
+#
+# Anything that fails a rule is left in place; a hoist that the verifier
+# later rejects is rolled back by the dispatcher (fail-closed).
+# Functional pass: returns a transformed copy. Prefix: `oli_`.
+
+import mir_model
+import opt_loop
+
+fn oli_pure_nontrap(op) {
+    if op == "const" { return true }
+    if op == "copy" { return true }
+    if op == "truthy" { return true }
+    if op == "not" { return true }
+    if op == "neg" { return true }
+    if op == "add" { return true }
+    if op == "sub" { return true }
+    if op == "mul" { return true }
+    if op == "eq" { return true }
+    if op == "ne" { return true }
+    if op == "lt" { return true }
+    if op == "le" { return true }
+    if op == "gt" { return true }
+    if op == "ge" { return true }
+    return false
+}
+
+fn oli_has(arr, v) {
+    let i = 0
+    while i < arr.len() {
+        if arr[i] == v { return true }
+        i = i + 1
+    }
+    return false
+}
+
+# Natural loop body for back edge latch -> header: everything that reaches
+# the latch without passing through the header, plus the header.
+fn oli_loop_body(nblocks, blocks, latch, header) {
+    let body = [header]
+    if latch == header {
+        return body
+    }
+    let stack = [latch]
+    let si = 0
+    while si < stack.len() {
+        let b = stack[si]
+        si = si + 1
+        if oli_has(body, b) { continue }
+        body.push(b)
+        # predecessors of b
+        let bi = 0
+        while bi < nblocks {
+            if !oli_has(body, bi) {
+                let edges = mop_term_edges(blocks[bi].term)
+                if oli_has(edges, b) {
+                    stack.push(bi)
+                }
+            }
+            bi = bi + 1
+        }
+    }
+    return body
+}
+
+# Predecessor lists. Each list is built locally and pushed as a whole:
+# pushing into a nested array element (preds[e].push(src)) mutates a copy
+# and loses the entry (runtime copies nested reads).
+fn oli_preds(nblocks, blocks) {
+    let preds = []
+    let bi = 0
+    while bi < nblocks {
+        let pl = []
+        let src = 0
+        while src < nblocks {
+            let edges = mop_term_edges(blocks[src].term)
+            let ei = 0
+            while ei < edges.len() {
+                if edges[ei] == bi and !oli_has(pl, src) { pl.push(src) }
+                ei = ei + 1
+            }
+            src = src + 1
+        }
+        preds.push(pl)
+        bi = bi + 1
+    }
+    return preds
+}
+
+# Whole-module LICM. Returns { prog, hoisted }.
+fn oli_module(prog) {
+    let hoisted = 0
+    let fns = []
+    let fi = 0
+    while fi < prog.functions.len() {
+        let f = prog.functions[fi]
+        let nblocks = f.blocks.len()
+        let back = olp_back_edges(f)
+        if back.len() == 0 {
+            fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: f.blocks })
+            fi = fi + 1
+            continue
+        }
+        let preds = oli_preds(nblocks, f.blocks)
+        # Work on rebuilt block arrays (the runtime copies nested reads).
+        let blocks = []
+        let bi = 0
+        while bi < nblocks {
+            blocks.push({ instructions: f.blocks[bi].instructions, term: f.blocks[bi].term })
+            bi = bi + 1
+        }
+        let hi = 0
+        while hi < back.len() {
+            let latch = back[hi][0]
+            let header = back[hi][1]
+            let body = oli_loop_body(nblocks, blocks, latch, header)
+            # unique out-of-loop predecessor of the header
+            let out_pred = -1
+            let out_count = 0
+            let pi = 0
+            while pi < preds[header].len() {
+                if !oli_has(body, preds[header][pi]) {
+                    out_count = out_count + 1
+                    out_pred = preds[header][pi]
+                }
+                pi = pi + 1
+            }
+            if out_count != 1 or out_pred == header {
+                hi = hi + 1
+                continue
+            }
+            # slots defined anywhere in the loop
+            let loop_defs = []
+            let bii = 0
+            while bii < body.len() {
+                let b = blocks[body[bii]]
+                let ii = 0
+                while ii < b.instructions.len() {
+                    let d = mop_dst(b.instructions[ii])
+                    if d >= 0 and !oli_has(loop_defs, d) { loop_defs.push(d) }
+                    ii = ii + 1
+                }
+                bii = bii + 1
+            }
+            # slots read anywhere OUTSIDE the loop (instructions + terminators)
+            let outside_uses = []
+            let bii = 0
+            while bii < nblocks {
+                if !oli_has(body, bii) {
+                    let b = blocks[bii]
+                    let ii = 0
+                    while ii < b.instructions.len() {
+                        let us = mop_uses(b.instructions[ii])
+                        let ui = 0
+                        while ui < us.len() {
+                            if !oli_has(outside_uses, us[ui]) { outside_uses.push(us[ui]) }
+                            ui = ui + 1
+                        }
+                        let tu = mop_term_uses(b.term)
+                        let ti = 0
+                        while ti < tu.len() {
+                            if !oli_has(outside_uses, tu[ti]) { outside_uses.push(tu[ti]) }
+                            ti = ti + 1
+                        }
+                        ii = ii + 1
+                    }
+                }
+                bii = bii + 1
+            }
+            # scan the header for hoistable instructions (in order)
+            let head = blocks[header]
+            let insts = head.instructions
+            let hoist = []
+            let keep = []
+            let ii = 0
+            while ii < insts.len() {
+                let inst = insts[ii]
+                let ok = false
+                let d = mop_dst(inst)
+                if oli_pure_nontrap(inst.op) and d >= 0 {
+                    ok = true
+                    # operands defined outside the loop
+                    let us = mop_uses(inst)
+                    let ui = 0
+                    while ui < us.len() {
+                        if oli_has(loop_defs, us[ui]) { ok = false }
+                        ui = ui + 1
+                    }
+                    # dst written nowhere else in the loop
+                    let bii = 0
+                    let defs_of_d = 0
+                    while bii < body.len() {
+                        let b = blocks[body[bii]]
+                        let jj = 0
+                        while jj < b.instructions.len() {
+                            if mop_dst(b.instructions[jj]) == d { defs_of_d = defs_of_d + 1 }
+                            jj = jj + 1
+                        }
+                        bii = bii + 1
+                    }
+                    if defs_of_d != 1 { ok = false }
+                    # dst not read outside the loop (exact exit-path rule)
+                    if oli_has(outside_uses, d) { ok = false }
+                    # dst not read earlier in the header
+                    let jj = 0
+                    while jj < ii {
+                        if oli_has(mop_uses(insts[jj]), d) { ok = false }
+                        jj = jj + 1
+                    }
+                }
+                if ok {
+                    hoist.push(inst)
+                    hoisted = hoisted + 1
+                } else {
+                    keep.push(inst)
+                }
+                ii = ii + 1
+            }
+            if hoist.len() > 0 {
+                # rebuild: preheader keeps its insts, then the hoisted ones
+                let pre = blocks[out_pred]
+                let pre_insts = []
+                let pii = 0
+                while pii < pre.instructions.len() {
+                    pre_insts.push(pre.instructions[pii])
+                    pii = pii + 1
+                }
+                let hii = 0
+                while hii < hoist.len() {
+                    pre_insts.push(hoist[hii])
+                    hii = hii + 1
+                }
+                blocks[out_pred] = { instructions: pre_insts, term: pre.term }
+                blocks[header] = { instructions: keep, term: head.term }
+            }
+            hi = hi + 1
+        }
+        fns.push({ name: f.name, params: f.params, slots: f.slots, blocks: blocks })
+        fi = fi + 1
+    }
+    return { prog: { entry: prog.entry, strings: prog.strings, functions: fns }, hoisted: hoisted }
+}
