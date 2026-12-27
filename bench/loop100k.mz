@@ -1,0 +1,9 @@
+# 100,000 loop iterations — pure interpreted loop + accumulator arithmetic.
+# Expected output verified by bench/perf_suite.py before timing.
+total = 0
+i = 1
+while i <= 100000 {
+    total = total + i
+    i = i + 1
+}
+print(total)

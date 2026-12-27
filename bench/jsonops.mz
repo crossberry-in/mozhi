@@ -1,0 +1,14 @@
+# JSON operations — native json module parse + stringify in a loop.
+# Expected output verified by bench/perf_suite.py before timing.
+import json
+let sample = "{\"name\": \"bench\", \"n\": 42, \"values\": [1, 2, 3, 4, 5], \"nested\": {\"ok\": true}}"
+acc = 0
+i = 0
+while i < 2000 {
+    let m = json.parse(sample)
+    acc = acc + m.n + len(m.values)
+    let out = json.stringify(m)
+    acc = acc + len(out)
+    i = i + 1
+}
+print(acc)
