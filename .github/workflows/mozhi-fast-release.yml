@@ -63,7 +63,20 @@ jobs:
           wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
           cd /tmp && tar xf zig.tar.xz
           echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
-          printf '#!/usr/bin/env bash\nexec zig cc --target=aarch64-linux-gnu "$@"\n' > /usr/local/bin/zig-aarch64
+          # rustc injects -mfix-cortex-a53-843419 for the aarch64-unknown-linux-gnu
+          # target; zig cc (clang driver) rejects that GCC-only spelling, so the
+          # linker shim rewrites it into the equivalent lld linker flag.
+          printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'args=()' \
+            'for a in "$@"; do' \
+            '  case "$a" in' \
+            '    -mfix-cortex-a53-843419) args+=("-Wl,--fix-cortex-a53-843419") ;;' \
+            '    *) args+=("$a") ;;' \
+            '  esac' \
+            'done' \
+            'exec zig cc --target=aarch64-linux-gnu "${args[@]}"' \
+            > /usr/local/bin/zig-aarch64
           chmod +x /usr/local/bin/zig-aarch64
 
       - name: Build mozhi-fast (release)
@@ -149,7 +162,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.DOC_REPO }}
-          tag_name: ${{ steps.version.outputs.version }}
+          # Dedicated tag: this workflow shares DOC_REPO with the interpreter
+          # release pipeline, whose releases carry their own
+          # checksums-sha256.txt — a shared tag would overwrite it (and the
+          # body/prerelease flag) and break installer verification.
+          tag_name: mozhi-fast-${{ steps.version.outputs.version }}
           name: "Mozhi ${{ steps.version.outputs.version }} — mozhi-fast (Rust bytecode VM)"
           body: |
             # Mozhi ${{ steps.version.outputs.version }} — mozhi-fast (Rust bytecode VM)
@@ -220,7 +237,7 @@ jobs:
           files: |
             release-assets/*
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(steps.version.outputs.version, 'alpha') || contains(steps.version.outputs.version, 'beta') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         continue-on-error: true
@@ -228,8 +245,8 @@ jobs:
       - name: Update latest-fast tag
         if: success()
         run: |
-          echo "Release ${{ steps.version.outputs.version }} created successfully"
-          echo "Binaries uploaded to https://github.com/${{ env.DOC_REPO }}/releases/tag/${{ steps.version.outputs.version }}"
+          echo "Release mozhi-fast-${{ steps.version.outputs.version }} created successfully"
+          echo "Binaries uploaded to https://github.com/${{ env.DOC_REPO }}/releases/tag/mozhi-fast-${{ steps.version.outputs.version }}"
 
   # ============================================================
   # Push binaries to pkgs-mz repo (for mzpkg install -g)
@@ -271,6 +288,10 @@ jobs:
         run: |
           REPO="${{ env.PKGS_MZ_REPO }}"
           TOKEN="${{ env.PKGS_MZ_TOKEN }}"
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::PKGS_MZ_TOKEN is not configured; skipping the pkgs-mz cloud upload (doc-repo release is unaffected)."
+            exit 0
+          fi
           TAG="interpreter-${VERSION}"
 
           # Check if release exists
