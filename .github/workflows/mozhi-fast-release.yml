@@ -156,6 +156,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.DOC_REPO }}
+          # softprops reads the token INPUT (default: this repo's github.token,
+          # which cannot touch DOC_REPO) — it does not read the GITHUB_TOKEN
+          # env var, so the cross-repo PAT must be passed here.
+          token: ${{ secrets.MOZHI_DOCS_TOKEN }}
           # Dedicated tag: this workflow shares DOC_REPO with the interpreter
           # release pipeline, whose releases carry their own
           # checksums-sha256.txt — a shared tag would overwrite it (and the
@@ -234,7 +238,6 @@ jobs:
           prerelease: ${{ contains(steps.version.outputs.version, 'alpha') || contains(steps.version.outputs.version, 'beta') }}
         env:
           GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
-        continue-on-error: true
 
       - name: Update latest-fast tag
         if: success()
