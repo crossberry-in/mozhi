@@ -2265,8 +2265,10 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
      * pattern: `m = {}; ...; return m`), ownership is transferred by
      * unbinding it from the frame — the caller receives THAT object and
      * mutations stay visible through references stored during the call.
-     * Anything else (literals, nested reads) is deep-cloned so env_free
-     * cannot free data the caller still holds. */
+     * Immutable scalars are handed over with their existing reference
+     * (strings since v3.20.0; INT/FLOAT already shared through
+     * object_clone) so env_free cannot affect data the caller holds —
+     * mutable aggregates from nested reads are still deep-cloned. */
     Object* retval = NULL;
     int is_return = (result->type == OBJ_RETURN);
     if (is_return) {
@@ -2280,6 +2282,13 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
                     Object* owned = object_clone(retval);
                     retval = owned;
                 }
+            } else if (retval->type == OBJ_STRING) {
+                /* v3.20.0 performance: strings are immutable (no in-place
+                 * mutation exists), so sharing the shell is observationally
+                 * identical to the previous deep clone — the same sharing
+                 * rule object_clone already applies to INT/FLOAT. Reference
+                 * counts keep the object alive after env_free(call_env). */
+                /* hand the shell over with its existing reference */
             } else {
                 Object* owned = object_clone(retval);
                 retval = owned;
@@ -2316,10 +2325,16 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     Object* fn_obj = eval_expression(interp, call->function);
     if (fn_obj->type == OBJ_ERROR) return fn_obj;
     
+    /* v3.20.0 performance: literal and identifier arguments skip the
+     * generic dispatcher via eval_operand_fast (NULL falls back to the
+     * identical generic path). The args array stays heap-allocated: the
+     * call machinery owns and frees it, so stack storage is not safe
+     * here. */
     Object** args = static_cast<Object**>(malloc(sizeof(Object*) * call->arg_count));
     ASTNode* arg_expr = call->arguments;
     for (int i = 0; i < call->arg_count; i++) {
-        args[i] = eval_expression(interp, arg_expr);
+        args[i] = eval_operand_fast(interp, arg_expr);
+        if (!args[i]) args[i] = eval_expression(interp, arg_expr);
         if (args[i]->type == OBJ_ERROR) {
             Object* err = args[i];  /* Save before freeing args array */
             for (int j = 0; j < i; j++) safe_free(args[j]);
