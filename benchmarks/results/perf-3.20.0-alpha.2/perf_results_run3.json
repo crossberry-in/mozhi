@@ -1,0 +1,234 @@
+{
+  "machine": {
+    "uname": "Linux c-6b308f74-1463cd94-311f9723d19b 5.10.134-013.16.2.kangaroo.al8.x86_64 #1 SMP Fri Oct 9 05:39:47 UTC 2026 x86_64",
+    "machine": "x86_64"
+  },
+  "reps": 31,
+  "warmup": 3,
+  "results": {
+    "3.20.0-alpha.1": {
+      "startup": {
+        "median_ms": 2.171911,
+        "mean_ms": 2.1774046129032256,
+        "min_ms": 2.108937,
+        "max_ms": 2.290898,
+        "stdev_ms": 0.038711899504482616,
+        "median_rss_kb": 11936,
+        "reps": 31,
+        "warmup": 3
+      },
+      "int_arith": {
+        "median_ms": 46.62145,
+        "mean_ms": 46.7456785483871,
+        "min_ms": 46.162026,
+        "max_ms": 48.023298,
+        "stdev_ms": 0.43644698805871346,
+        "median_rss_kb": 11940,
+        "reps": 31,
+        "warmup": 3
+      },
+      "loop100k": {
+        "median_ms": 6.734189,
+        "mean_ms": 6.736820290322581,
+        "min_ms": 6.644556,
+        "max_ms": 6.897685,
+        "stdev_ms": 0.057161604856869705,
+        "median_rss_kb": 11940,
+        "reps": 31,
+        "warmup": 3
+      },
+      "loop1m": {
+        "median_ms": 45.632598,
+        "mean_ms": 45.78955970967742,
+        "min_ms": 45.348584,
+        "max_ms": 47.447151,
+        "stdev_ms": 0.5385009573054436,
+        "median_rss_kb": 11944,
+        "reps": 31,
+        "warmup": 3
+      },
+      "funcalls": {
+        "median_ms": 34.538845,
+        "mean_ms": 34.67719719354839,
+        "min_ms": 34.369054,
+        "max_ms": 38.325579,
+        "stdev_ms": 0.6913040456404311,
+        "median_rss_kb": 17692,
+        "reps": 31,
+        "warmup": 3
+      },
+      "strings": {
+        "median_ms": 6.855114,
+        "mean_ms": 6.867014096774193,
+        "min_ms": 6.754057,
+        "max_ms": 7.238601,
+        "stdev_ms": 0.09276624330446738,
+        "median_rss_kb": 11944,
+        "reps": 31,
+        "warmup": 3
+      },
+      "jsonops": {
+        "median_ms": 7.272889,
+        "mean_ms": 7.361450774193549,
+        "min_ms": 7.038545,
+        "max_ms": 8.131047,
+        "stdev_ms": 0.2616260017584529,
+        "median_rss_kb": 11944,
+        "reps": 31,
+        "warmup": 3
+      },
+      "fileio": {
+        "median_ms": 12.794921,
+        "mean_ms": 12.820303225806452,
+        "min_ms": 12.551011,
+        "max_ms": 13.178251,
+        "stdev_ms": 0.16543952734674375,
+        "median_rss_kb": 11944,
+        "reps": 31,
+        "warmup": 3
+      },
+      "pkg_build": {
+        "median_ms": 2.520744,
+        "mean_ms": 2.528790580645161,
+        "min_ms": 2.437105,
+        "max_ms": 2.66806,
+        "stdev_ms": 0.06447015380198515,
+        "median_rss_kb": 11944,
+        "reps": 31,
+        "warmup": 3
+      },
+      "pkg_verify": {
+        "median_ms": 2.337565,
+        "mean_ms": 2.34893864516129,
+        "min_ms": 2.273157,
+        "max_ms": 2.590615,
+        "stdev_ms": 0.06219437800934982,
+        "median_rss_kb": 11948,
+        "reps": 31,
+        "warmup": 3
+      },
+      "test_exec": {
+        "median_ms": 2.948579,
+        "mean_ms": 2.9932668387096775,
+        "min_ms": 2.865707,
+        "max_ms": 4.060642,
+        "stdev_ms": 0.20783406069331634,
+        "median_rss_kb": 11948,
+        "reps": 31,
+        "warmup": 3
+      }
+    },
+    "3.20.0-alpha.2": {
+      "startup": {
+        "median_ms": 2.177299,
+        "mean_ms": 2.184056193548387,
+        "min_ms": 2.107372,
+        "max_ms": 2.301183,
+        "stdev_ms": 0.04630627484507858,
+        "median_rss_kb": 11952,
+        "reps": 31,
+        "warmup": 3
+      },
+      "int_arith": {
+        "median_ms": 46.65232,
+        "mean_ms": 47.00778164516129,
+        "min_ms": 46.353849,
+        "max_ms": 50.487609,
+        "stdev_ms": 1.0134926075902264,
+        "median_rss_kb": 11952,
+        "reps": 31,
+        "warmup": 3
+      },
+      "loop100k": {
+        "median_ms": 6.759108,
+        "mean_ms": 6.770517516129033,
+        "min_ms": 6.620743,
+        "max_ms": 7.039994,
+        "stdev_ms": 0.11433275474796394,
+        "median_rss_kb": 11952,
+        "reps": 31,
+        "warmup": 3
+      },
+      "loop1m": {
+        "median_ms": 45.548982,
+        "mean_ms": 45.60167,
+        "min_ms": 45.179871,
+        "max_ms": 46.888564,
+        "stdev_ms": 0.3196723301805569,
+        "median_rss_kb": 11956,
+        "reps": 31,
+        "warmup": 3
+      },
+      "funcalls": {
+        "median_ms": 34.306239,
+        "mean_ms": 34.31940641935484,
+        "min_ms": 33.989225,
+        "max_ms": 35.079487,
+        "stdev_ms": 0.20994952891886118,
+        "median_rss_kb": 17712,
+        "reps": 31,
+        "warmup": 3
+      },
+      "strings": {
+        "median_ms": 6.84771,
+        "mean_ms": 6.869596193548387,
+        "min_ms": 6.725369,
+        "max_ms": 7.129512,
+        "stdev_ms": 0.10561819259717825,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      },
+      "jsonops": {
+        "median_ms": 7.074671,
+        "mean_ms": 7.1295814516129035,
+        "min_ms": 6.962305,
+        "max_ms": 7.512462,
+        "stdev_ms": 0.12783800012954905,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      },
+      "fileio": {
+        "median_ms": 12.62116,
+        "mean_ms": 12.674785677419354,
+        "min_ms": 12.422548,
+        "max_ms": 13.248218,
+        "stdev_ms": 0.17610711943726867,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      },
+      "pkg_build": {
+        "median_ms": 2.440169,
+        "mean_ms": 2.444272580645161,
+        "min_ms": 2.365919,
+        "max_ms": 2.661656,
+        "stdev_ms": 0.05277218736024635,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      },
+      "pkg_verify": {
+        "median_ms": 2.247087,
+        "mean_ms": 2.2527003225806452,
+        "min_ms": 2.214787,
+        "max_ms": 2.343703,
+        "stdev_ms": 0.029667286919419184,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      },
+      "test_exec": {
+        "median_ms": 2.878116,
+        "mean_ms": 2.8732966774193547,
+        "min_ms": 2.829285,
+        "max_ms": 2.946282,
+        "stdev_ms": 0.03161226968587473,
+        "median_rss_kb": 11960,
+        "reps": 31,
+        "warmup": 3
+      }
+    }
+  }
+}
