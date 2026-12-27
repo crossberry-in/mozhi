@@ -1454,11 +1454,21 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
 
     if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
         if (infix->base.token->type == TOKEN_PLUS) {
-            int len = strlen(left->as.string_val) + strlen(right->as.string_val) + 1;
-            char* result = static_cast<char*>(malloc(len));
-            snprintf(result, len, "%s%s", left->as.string_val, right->as.string_val);
-            Object* obj = object_string_new(result);
-            free(result);
+            /* v3.20.0 performance: single allocation, two exact copies.
+             * The previous path malloc'd a temporary, snprintf-copied both
+             * sides into it, strdup'd it again inside object_string_new and
+             * freed the temporary — two allocations and two full copies per
+             * concatenation. The payload contract is unchanged: a plain
+             * NUL-terminated malloc'd char buffer owned by the Object. */
+            const char* a = left->as.string_val;
+            const char* b = right->as.string_val;
+            size_t la = strlen(a);
+            size_t lb = strlen(b);
+            Object* obj = object_new(OBJ_STRING);
+            obj->as.string_val = static_cast<char*>(malloc(la + lb + 1));
+            memcpy(obj->as.string_val, a, la);
+            memcpy(obj->as.string_val + la, b, lb);
+            obj->as.string_val[la + lb] = 0;
             safe_free(left);
             safe_free(right);
             return obj;
