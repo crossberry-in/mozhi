@@ -1454,11 +1454,21 @@ static Object* eval_infix(Interpreter* interp, InfixExpression* infix) {
 
     if (left->type == OBJ_STRING && right->type == OBJ_STRING) {
         if (infix->base.token->type == TOKEN_PLUS) {
-            int len = strlen(left->as.string_val) + strlen(right->as.string_val) + 1;
-            char* result = static_cast<char*>(malloc(len));
-            snprintf(result, len, "%s%s", left->as.string_val, right->as.string_val);
-            Object* obj = object_string_new(result);
-            free(result);
+            /* v3.20.0 performance: single allocation, two exact copies.
+             * The previous path malloc'd a temporary, snprintf-copied both
+             * sides into it, strdup'd it again inside object_string_new and
+             * freed the temporary — two allocations and two full copies per
+             * concatenation. The payload contract is unchanged: a plain
+             * NUL-terminated malloc'd char buffer owned by the Object. */
+            const char* a = left->as.string_val;
+            const char* b = right->as.string_val;
+            size_t la = strlen(a);
+            size_t lb = strlen(b);
+            Object* obj = object_new(OBJ_STRING);
+            obj->as.string_val = static_cast<char*>(malloc(la + lb + 1));
+            memcpy(obj->as.string_val, a, la);
+            memcpy(obj->as.string_val + la, b, lb);
+            obj->as.string_val[la + lb] = 0;
             safe_free(left);
             safe_free(right);
             return obj;
@@ -2255,8 +2265,10 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
      * pattern: `m = {}; ...; return m`), ownership is transferred by
      * unbinding it from the frame — the caller receives THAT object and
      * mutations stay visible through references stored during the call.
-     * Anything else (literals, nested reads) is deep-cloned so env_free
-     * cannot free data the caller still holds. */
+     * Immutable scalars are handed over with their existing reference
+     * (strings since v3.20.0; INT/FLOAT already shared through
+     * object_clone) so env_free cannot affect data the caller holds —
+     * mutable aggregates from nested reads are still deep-cloned. */
     Object* retval = NULL;
     int is_return = (result->type == OBJ_RETURN);
     if (is_return) {
@@ -2270,6 +2282,13 @@ static Object* call_function_object_impl(Interpreter* interp, Object* fn_obj,
                     Object* owned = object_clone(retval);
                     retval = owned;
                 }
+            } else if (retval->type == OBJ_STRING) {
+                /* v3.20.0 performance: strings are immutable (no in-place
+                 * mutation exists), so sharing the shell is observationally
+                 * identical to the previous deep clone — the same sharing
+                 * rule object_clone already applies to INT/FLOAT. Reference
+                 * counts keep the object alive after env_free(call_env). */
+                /* hand the shell over with its existing reference */
             } else {
                 Object* owned = object_clone(retval);
                 retval = owned;
@@ -2306,10 +2325,16 @@ static Object* eval_call(Interpreter* interp, CallExpression* call) {
     Object* fn_obj = eval_expression(interp, call->function);
     if (fn_obj->type == OBJ_ERROR) return fn_obj;
     
+    /* v3.20.0 performance: literal and identifier arguments skip the
+     * generic dispatcher via eval_operand_fast (NULL falls back to the
+     * identical generic path). The args array stays heap-allocated: the
+     * call machinery owns and frees it, so stack storage is not safe
+     * here. */
     Object** args = static_cast<Object**>(malloc(sizeof(Object*) * call->arg_count));
     ASTNode* arg_expr = call->arguments;
     for (int i = 0; i < call->arg_count; i++) {
-        args[i] = eval_expression(interp, arg_expr);
+        args[i] = eval_operand_fast(interp, arg_expr);
+        if (!args[i]) args[i] = eval_expression(interp, arg_expr);
         if (args[i]->type == OBJ_ERROR) {
             Object* err = args[i];  /* Save before freeing args array */
             for (int j = 0; j < i; j++) safe_free(args[j]);
