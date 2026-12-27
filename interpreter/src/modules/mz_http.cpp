@@ -1629,8 +1629,7 @@ Object* mz_web_module(void) {
  * (default 15s) for the total request, both configurable per call. */
 
 #ifdef MZ_HAVE_OPENSSL
-#include <openssl/ssl.h>
-#include <openssl/err.h>
+#include "mz_tls.h"  /* lazy TLS loader: libssl/libcrypto dlopen'd on first use */
 #endif
 #include <fcntl.h>
 
@@ -1729,35 +1728,44 @@ static int client_connect_with_timeout(int fd, struct sockaddr_in* addr,
 
 #ifdef MZ_HAVE_OPENSSL
 /* TLS handshake over an established TCP socket. Certificate chain and
- * hostname verification are always ON (SSL_VERIFY_PEER + SSL_set1_host);
+ * hostname verification are always ON (MZ_TLS_VERIFY_PEER + SSL_set1_host);
  * trusted roots come from the OS store. Returns the SSL handle (which owns
- * a reference to its CTX) or NULL with a message in errbuf. */
+ * a reference to its CTX) or NULL with a message in errbuf.
+ *
+ * v3.20.0: libssl/libcrypto are dlopen'd lazily here (mz_tls.h) — when the
+ * shared libraries are absent at runtime this returns NULL with a clear
+ * message, exactly like a TLS handshake failure. */
 static SSL* client_tls_connect(int fd, const char* host, char* errbuf, size_t errlen) {
-    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+    if (mz_tls_init() != 0) {
+        snprintf(errbuf, errlen, "https:// requires TLS libraries (libssl/libcrypto), "
+                                 "which are not available on this system; use http://");
+        return NULL;
+    }
+    SSL_CTX* ctx = mz_tls_CTX_new(mz_tls_client_method());
     if (!ctx) {
         snprintf(errbuf, errlen, "TLS context allocation failed");
         return NULL;
     }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    SSL_CTX_set_default_verify_paths(ctx);
-    SSL* ssl = SSL_new(ctx);
-    if (!ssl || SSL_set_fd(ssl, fd) != 1 ||
-        SSL_set_tlsext_host_name(ssl, host) != 1 ||
-        SSL_set1_host(ssl, host) != 1 || SSL_connect(ssl) != 1) {
-        unsigned long e = ERR_get_error();
+    mz_tls_CTX_set_verify(ctx, MZ_TLS_VERIFY_PEER, NULL);
+    mz_tls_CTX_set_default_verify_paths(ctx);
+    SSL* ssl = mz_tls_new(ctx);
+    if (!ssl || mz_tls_set_fd(ssl, fd) != 1 ||
+        mz_tls_set_tlsext_host_name(ssl, host) != 1 ||
+        mz_tls_set1_host(ssl, host) != 1 || mz_tls_connect(ssl) != 1) {
+        unsigned long e = mz_tls_ERR_get_error();
         char buf[256] = {0};
-        ERR_error_string_n(e, buf, sizeof(buf));
+        mz_tls_ERR_error_string_n(e, buf, sizeof(buf));
         snprintf(errbuf, errlen, "TLS handshake failed: %s",
                  buf[0] ? buf : "certificate or protocol error");
-        if (ssl) SSL_free(ssl);
-        SSL_CTX_free(ctx);
+        if (ssl) mz_tls_free(ssl);
+        mz_tls_CTX_free(ctx);
         return NULL;
     }
-    return ssl;  /* CTX is reference-counted by SSL_new; released with SSL_free */
+    return ssl;  /* CTX is reference-counted by mz_tls_new; released with mz_tls_free */
 }
 
 static void client_tls_free(SSL* ssl) {
-    if (ssl) SSL_free(ssl);  /* also releases the referenced CTX */
+    if (ssl) mz_tls_free(ssl);  /* also releases the referenced CTX */
 }
 #endif
 
@@ -1784,14 +1792,14 @@ static int client_read_all(int fd, void* tls, int timeout_sec,
 #ifdef MZ_HAVE_OPENSSL
         if (tls) {
             SSL* ssl = (SSL*)tls;
-            n = SSL_read(ssl, buf + len, (int)(cap - len - 1));
+            n = mz_tls_read(ssl, buf + len, (int)(cap - len - 1));
             if (n < 0) {
-                int se = SSL_get_error(ssl, (int)n);
-                if (se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE) continue;
+                int se = mz_tls_get_error(ssl, (int)n);
+                if (se == MZ_TLS_ERR_WANT_READ || se == MZ_TLS_ERR_WANT_WRITE) continue;
                 free(buf);
-                unsigned long e = ERR_get_error();
+                unsigned long e = mz_tls_ERR_get_error();
                 char msg[192] = {0};
-                ERR_error_string_n(e, msg, sizeof(msg));
+                mz_tls_ERR_error_string_n(e, msg, sizeof(msg));
                 snprintf(errbuf, errlen, "error while reading response: %s",
                          msg[0] ? msg : "TLS read failed");
                 return 0;
@@ -1973,7 +1981,7 @@ static Object* client_do_ex(const char* method, const char* url, const char* bod
     if (ssl) {
         int total = 0, r;
         while (total < (int)n) {
-            r = SSL_write(ssl, req + total, (int)(n - (size_t)total));
+            r = mz_tls_write(ssl, req + total, (int)(n - (size_t)total));
             if (r <= 0) { send_ok = 0; break; }
             total += r;
         }

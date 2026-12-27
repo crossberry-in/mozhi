@@ -38,9 +38,7 @@
 #include <arpa/inet.h>
 
 #ifdef MZ_HAVE_OPENSSL
-#include <openssl/ssl.h>
-#include <openssl/err.h>
-#include <openssl/x509v3.h>
+#include "mz_tls.h"  /* lazy TLS loader: libssl/libcrypto dlopen'd on first use */
 #endif
 
 #define MZ_AI_DEFAULT_TIMEOUT_MS 20000
@@ -399,24 +397,27 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
     SSL_CTX* ssl_ctx = NULL;
     SSL* ssl = NULL;
     if (is_tls) {
-        ssl_ctx = SSL_CTX_new(TLS_client_method());
+        if (mz_tls_init() != 0) { /* TLS libraries absent at runtime: no-TLS behavior */
+            close(fd); alarm(0); sigaction(SIGALRM, &oldsa, NULL); return res;
+        }
+        ssl_ctx = mz_tls_CTX_new(mz_tls_client_method());
         if (!ssl_ctx) { close(fd); alarm(0); sigaction(SIGALRM, &oldsa, NULL); return res; }
-        SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, NULL);
-        SSL_CTX_set_default_verify_paths(ssl_ctx);
-        ssl = SSL_new(ssl_ctx);
-        if (!ssl || SSL_set_fd(ssl, fd) != 1 ||
-            SSL_set_tlsext_host_name(ssl, host) != 1 ||
-            SSL_set1_host(ssl, host) != 1 || SSL_connect(ssl) != 1) {
-            if (ssl) SSL_free(ssl);
-            SSL_CTX_free(ssl_ctx);
+        mz_tls_CTX_set_verify(ssl_ctx, MZ_TLS_VERIFY_PEER, NULL);
+        mz_tls_CTX_set_default_verify_paths(ssl_ctx);
+        ssl = mz_tls_new(ssl_ctx);
+        if (!ssl || mz_tls_set_fd(ssl, fd) != 1 ||
+            mz_tls_set_tlsext_host_name(ssl, host) != 1 ||
+            mz_tls_set1_host(ssl, host) != 1 || mz_tls_connect(ssl) != 1) {
+            if (ssl) mz_tls_free(ssl);
+            mz_tls_CTX_free(ssl_ctx);
             close(fd);
             alarm(0);
             sigaction(SIGALRM, &oldsa, NULL);
             return res;
         }
     }
-#define MZ_SEND(b, n) (is_tls ? SSL_write(ssl, b, (int)(n)) : (int)send(fd, b, n, 0))
-#define MZ_RECV(b, n) (is_tls ? SSL_read(ssl, b, (int)(n)) : (int)recv(fd, b, n, 0))
+#define MZ_SEND(b, n) (is_tls ? mz_tls_write(ssl, b, (int)(n)) : (int)send(fd, b, n, 0))
+#define MZ_RECV(b, n) (is_tls ? mz_tls_read(ssl, b, (int)(n)) : (int)recv(fd, b, n, 0))
 #else
     if (is_tls) { close(fd); return res; } /* no TLS in this build */
 #define MZ_SEND(b, n) (int)send(fd, b, n, 0)
@@ -455,7 +456,7 @@ static HttpResult http_post(const MZAiConfig* cfg, const char* body) {
     alarm(0);
     sigaction(SIGALRM, &oldsa, NULL);
 #ifdef MZ_HAVE_OPENSSL
-    if (is_tls) { SSL_free(ssl); SSL_CTX_free(ssl_ctx); }
+    if (is_tls) { mz_tls_free(ssl); mz_tls_CTX_free(ssl_ctx); }
 #endif
     close(fd);
 
@@ -508,7 +509,7 @@ fail_too_large:
     alarm(0);
     sigaction(SIGALRM, &oldsa, NULL);
 #ifdef MZ_HAVE_OPENSSL
-    if (is_tls) { SSL_free(ssl); SSL_CTX_free(ssl_ctx); }
+    if (is_tls) { mz_tls_free(ssl); mz_tls_CTX_free(ssl_ctx); }
 #endif
     close(fd);
     return res;
@@ -517,7 +518,7 @@ fail:
     alarm(0);
     sigaction(SIGALRM, &oldsa, NULL);
 #ifdef MZ_HAVE_OPENSSL
-    if (is_tls) { SSL_free(ssl); SSL_CTX_free(ssl_ctx); }
+    if (is_tls) { mz_tls_free(ssl); mz_tls_CTX_free(ssl_ctx); }
 #endif
     close(fd);
     return res;
