@@ -122,8 +122,12 @@ jobs:
     name: Push Binaries to Doc Repo
     needs: build
     runs-on: ubuntu-latest
+    # MOZHI_DOCS_TOKEN (a cross-repo PAT) lives in the 'release' environment;
+    # the default GITHUB_TOKEN is scoped to THIS repository and cannot create
+    # releases on DOC_REPO.
+    environment: release
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -239,7 +243,7 @@ jobs:
           draft: false
           prerelease: ${{ contains(steps.version.outputs.version, 'alpha') || contains(steps.version.outputs.version, 'beta') }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
         continue-on-error: true
 
       - name: Update latest-fast tag
