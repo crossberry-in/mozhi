@@ -450,10 +450,11 @@ jobs:
           }
           rows = []
           seen = set()
+          recorded_tui = set()
           for dirpath, _, files in sorted(os.walk('manifest-input')):
               for fn in sorted(files):
                   p = os.path.join(dirpath, fn)
-                  if not os.path.isfile(p) or fn not in expected:
+                  if not os.path.isfile(p) or fn not in expected or fn in seen:
                       continue
                   fmt = subprocess.run(['file', '-b', p], capture_output=True, text=True).stdout.strip()
                   ok = expected[fn][0] in fmt and expected[fn][1] in fmt
@@ -470,9 +471,10 @@ jobs:
           for dirpath, _, files in sorted(os.walk('manifest-input')):
               for fn in sorted(files):
                   p = os.path.join(dirpath, fn)
-                  if not os.path.isfile(p) or not fn.startswith('mozhi-tui-'):
+                  if not os.path.isfile(p) or not fn.startswith('mozhi-tui-') or fn in recorded_tui:
                       continue
                   fmt = subprocess.run(['file', '-b', p], capture_output=True, text=True).stdout.strip()
+                  recorded_tui.add(fn)
                   tuis.append({'file': fn, 'bytes': os.path.getsize(p), 'format': fmt,
                                'sha256': hashlib.sha256(open(p, 'rb').read()).hexdigest()})
           meta = {
