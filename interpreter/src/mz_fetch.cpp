@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>   /* strncasecmp */
 #include <ctime>
 #include <string>
 #include <vector>

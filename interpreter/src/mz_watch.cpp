@@ -95,10 +95,22 @@ static int stat_file(const char* path, long* mtime, long* size, long* ino) {
        Linux (glibc and musl) exposes nanosecond mtime as st_mtim;
        macOS names the same field st_mtimespec; anything else falls
        back to whole seconds. */
-#if defined(__APPLE__)
+#if defined(__linux__) || defined(__GLIBC__)
+    long long ms = (long long)st.st_mtim.tv_sec * 1000 +
+                   st.st_mtim.tv_nsec / 1000000;
+#elif defined(__APPLE__)
+    /* Apple exposes nanosecond mtime under two views: st_mtimespec in
+       the Darwin view and st_mtime+st_mtimensec in the strict
+       _POSIX_C_SOURCE view (which the Makefile defines). Both give the
+       same millisecond precision here. */
+#if defined(_POSIX_C_SOURCE) && !defined(_DARWIN_C_SOURCE)
+    long long ms = (long long)st.st_mtime * 1000 +
+                   st.st_mtimensec / 1000000;
+#else
     long long ms = (long long)st.st_mtimespec.tv_sec * 1000 +
                    st.st_mtimespec.tv_nsec / 1000000;
-#elif defined(__linux__) || defined(st_mtim)
+#endif
+#elif defined(st_mtim)
     long long ms = (long long)st.st_mtim.tv_sec * 1000 +
                    st.st_mtim.tv_nsec / 1000000;
 #else
