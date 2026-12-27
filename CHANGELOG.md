@@ -298,6 +298,20 @@ All notable changes to the Mozhi programming language will be documented in this
   (best-of-3 medians) before failing — shared-runner noise no longer trips
   the `strings` workload guard on ubuntu-24.04-arm.
 
+## [3.20.0-alpha.1] — 2026-12-27 — Performance experimental release (alpha channel)
+
+> **Experimental / pre-release.** Built from the `perf/3.20-optimizations`
+> interpreter performance round, released on the alpha channel for early
+> testing. It must not replace stable 3.20.0 installations without testing;
+> the stable 3.20.0 release and `main` branch are unchanged, and the
+> optimization pull request (#19) remains open and unmerged.
+
+The interpreter performance round, unchanged from the reviewed branch and
+now version-stamped `3.20.0-alpha.1` (`mz --version`, CLI banner, AI
+diagnosis User-Agent). Full method and data:
+`docs/INTERPRETER_PERFORMANCE.md` and
+`benchmarks/results/perf-3.20.0-optimization/`.
+
 ## [Unreleased] — 3.20.0 interpreter performance round
 
 ### Performance (all Pure-C++ interpreter work, no language/CLI/package changes)
