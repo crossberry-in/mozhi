@@ -298,6 +298,27 @@ All notable changes to the Mozhi programming language will be documented in this
   (best-of-3 medians) before failing — shared-runner noise no longer trips
   the `strings` workload guard on ubuntu-24.04-arm.
 
+## [3.20.0-alpha.2] — 2026-12-27 — Cross-platform experimental build (alpha channel)
+
+> **Experimental / pre-release.** Second alpha cut directly from the
+> `release/3.20.0-alpha.1` source with no runtime-code changes: the
+> interpreter round is unchanged, and this release extends the published
+> artifact matrix to the officially supported platform targets.
+
+### Added (release engineering)
+
+- Cross-compiled experimental artifacts via the existing Zig-based
+  release path (interpreter mode, `MOZHI_NO_TLS=1`, `MOZHI_NO_DB`):
+  linux-arm64 (glibc), alpine-x86_64 / alpine-arm64 (musl),
+  macos-x86_64 / macos-arm64, windows-x86_64. Cross targets are
+  build-verified (object format, architecture, entry symbol) and, where a
+  runtime is available (linux-x86_64 native, linux-arm64 musl via
+  qemu-user), smoke-run with output verification. Targets without a
+  runnable environment (macOS, Windows) are documented as build-verified
+  only.
+- The linux-x86_64 artifact remains the full native build (embedded
+  compiler, lazy OpenSSL) and carries the complete test-suite evidence.
+
 ## [3.20.0-alpha.1] — 2026-12-27 — Performance experimental release (alpha channel)
 
 > **Experimental / pre-release.** Built from the `perf/3.20-optimizations`
