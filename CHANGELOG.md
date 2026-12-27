@@ -298,6 +298,49 @@ All notable changes to the Mozhi programming language will be documented in this
   (best-of-3 medians) before failing — shared-runner noise no longer trips
   the `strings` workload guard on ubuntu-24.04-arm.
 
+## [Unreleased] — 3.20.0 interpreter performance round
+
+### Performance (all Pure-C++ interpreter work, no language/CLI/package changes)
+
+Measured with `bench/perf_suite.py` (31 reps, warm-up, output-verified,
+per-run peak RSS): v3.18.0 (fec6666) vs v3.20.0 (v3.20.0 tag) vs this
+round, same machine (`benchmarks/results/perf-3.20.0-optimization/`):
+
+- **CLI startup −34%** (3.279 → 2.151 ms median): libssl/libcrypto are no
+  longer linked into the interpreter; `src/mz_tls.cpp` dlopen()s them on
+  the first HTTPS request. Every CLI invocation stops paying the dynamic
+  loader + OpenSSL init cost. HTTPS behavior is unchanged (verified live:
+  cert verification on, HTTP 200; degradation to the documented no-TLS
+  error when the libraries are absent).
+- **String concatenation −49%** (13.461 → 6.874 ms, −53.6% excluding the
+  startup delta): `eval_infix '+'` now allocates the payload once and
+  memcpy's both sides (previously malloc + snprintf + strdup + free — two
+  allocations and two full copies per concat).
+- **pkg build −32% / pkg verify −33% / `mz test` −27%** (totals; the
+  startup reduction applies to every CLI invocation).
+- **Function calls: args dispatch through `eval_operand_fast`** (literals
+  and identifiers skip the generic dispatcher; identical fallback), and
+  **string returns share the immutable shell** instead of a strdup clone
+  (same rule `object_clone` already applies to int/float). funcalls
+  workload 35.104 → 34.221 ms; peak RSS for the funcalls workload
+  20012 → 17696 KB (−11.6%).
+- Arithmetic/loop iteration compute: −1 to −2% (the per-iteration fast
+  paths — borrowed-reference loop guards, fused int assignments, pooled
+  shells — already landed in earlier rounds; no further safe headroom
+  found inside the tree-walking design).
+- Peak RSS on all other workloads unchanged (±0.3%).
+
+Same-machine reproduction found **no measurable 3.18.0 → 3.20.0
+regression** (startup 3.320 vs 3.279 ms; int_arith 47.254 vs 46.863 ms —
+inside noise, consistent with the 2-file interpreter diff between the
+releases touching only slow-path builtins).
+
+### Fixed
+
+- **Version stamp**: `mz_version.h` still declared 3.18.0, so every
+  3.19.x/3.20.0 binary reported `Mozhi 3.18.0` (flagged by the v3.20.0
+  release audit). The interpreter now reports 3.20.0.
+
 ## [Unreleased] — interpreter performance round
 
 ### Performance (interpreted `mz run`, measured on the dev container, verified loop 1..1,000,000)
