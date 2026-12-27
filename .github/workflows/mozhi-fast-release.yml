@@ -57,32 +57,22 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
-      - name: Install Zig (for linux-arm64 cross-link)
+      - name: Install GNU aarch64 cross toolchain (linux-arm64)
         if: matrix.target == 'linux-arm64'
         run: |
-          wget -q https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -O /tmp/zig.tar.xz
-          cd /tmp && tar xf zig.tar.xz
-          echo "/tmp/zig-linux-x86_64-0.13.0" >> $GITHUB_PATH
-          # rustc injects -mfix-cortex-a53-843419 for the aarch64-unknown-linux-gnu
-          # target; zig cc (clang driver) rejects that GCC-only spelling, so the
-          # linker shim rewrites it into the equivalent lld linker flag.
-          printf '%s\n' \
-            '#!/usr/bin/env bash' \
-            'args=()' \
-            'for a in "$@"; do' \
-            '  case "$a" in' \
-            '    -mfix-cortex-a53-843419) args+=("-Wl,--fix-cortex-a53-843419") ;;' \
-            '    *) args+=("$a") ;;' \
-            '  esac' \
-            'done' \
-            'exec zig cc --target=aarch64-linux-gnu "${args[@]}"' \
-            > /usr/local/bin/zig-aarch64
-          chmod +x /usr/local/bin/zig-aarch64
+          # rustc injects -mfix-cortex-a53-843419 for the aarch64-gnu target.
+          # zig cc rejects that flag in every spelling (unknown Clang option /
+          # unsupported linker arg), so link with Ubuntu's GNU aarch64
+          # cross-GCC instead, which supports the erratum workaround natively
+          # and ships the aarch64 glibc sysroot.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
 
       - name: Build mozhi-fast (release)
         working-directory: mozhi-fast
         env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: zig-aarch64
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
           cargo build --release --target ${{ matrix.rust_target }}
 
