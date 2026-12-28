@@ -76,6 +76,13 @@ fn ops_run(prog, level, report) {
         if rank >= 3 {
             r9 = oli_module(r8.prog)
             r10 = oun_module(r9.prog)
+            # CFG cleanup after unrolling (unreachable originals + edge
+            # renumbering) — run here because opt_unroll.mz cannot import
+            # opt_loop.mz in both CWD contexts (see its header). The record
+            # shape is preserved: olp_module returns {prog, changed}, the
+            # chain contract stays {prog, unrolled}.
+            let cleaned = olp_module(r10.prog)
+            r10 = { prog: cleaned.prog, unrolled: r10.unrolled }
         }
 
         # Re-verify the transformed module; refuse on any violation.

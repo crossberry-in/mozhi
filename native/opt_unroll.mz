@@ -21,8 +21,15 @@
 #   single back edge, body = {header, latch}, linear body, one iv update,
 #   iv not redefined in the header, bound is an integer constant in the
 #   header, preheader jump, body <= 16 instructions, N >= 16.
-# Unreachable originals are cleaned by olp_module in the same pass. A
-# module the verifier rejects rolls the whole chain back (fail-closed).
+# Unreachable originals: the rebuild leaves them in place and the CALLER
+# runs the CFG cleanup (opt_passes.mz in the native chain, opt_evolution.mz
+# in the frontend adapter). This module cannot clean them itself: it would
+# have to import opt_loop.mz, and no single import form resolves in both
+# CWD contexts (a plain import breaks under selfhost/frontend, a
+# path-qualified from-import breaks under native/ — the documented runtime
+# resolution limitation; both callers already hold olp_module in scope).
+# Callers re-verify every chain result, so the fail-closed contract is
+# unchanged. A module the verifier rejects rolls the whole chain back.
 # Functional pass: returns a transformed copy. Prefix: `oun_`.
 
 import mir_model
@@ -568,11 +575,11 @@ fn oun_module(prog) {
             ext.push("Number")
             out_slots = ext
         }
+        # unreachable originals stay for the caller's CFG cleanup (see the
+        # header: no import form resolves olp_module in both CWD contexts)
         let rebuilt = { entry: prog.entry, strings: prog.strings,
                         functions: [{ name: f.name, params: f.params, slots: out_slots, blocks: blocks }] }
-        # clean unreachable originals (edge renumbering included)
-        let cleaned = olp_module(rebuilt)
-        let fns_blocks = cleaned.prog.functions[0].blocks
+        let fns_blocks = rebuilt.functions[0].blocks
         fns.push({ name: f.name, params: f.params, slots: out_slots, blocks: fns_blocks })
         fi = fi + 1
     }

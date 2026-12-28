@@ -1,0 +1,581 @@
+# binfmt.mz — byte-level primitives + the MZX 2.0 program container,
+# implemented in Mozhi (stage 5 mission, driver workstream S2).
+#
+# Purpose: the compiler driver's binary output formats. The container
+# layout mirrors compiler/mzx/src/package.rs (the production Rust writer)
+# byte for byte; the differential suite (diff_test.mz) asserts byte
+# equality against containers produced by the production toolchain.
+#
+# Layers here:
+#   byte arrays        — .mz arrays of int 0..255 (the fs.read_bytes /
+#                        fs.write_bytes / hash.sha256_bytes currency)
+#   u32                — 4-byte little-endian arrays; all arithmetic is
+#                        byte-wise so unsigned semantics are exact in the
+#                        interpreter's signed i64 (no 2^63 wraparound)
+#   crc32              — IEEE CRC-32 (the MZX payload checksum), table-
+#                        driven, table built at load from the bitwise
+#                        algorithm; byte-wise XOR via bit decomposition
+#   sha256             — delegated to the native `hash` module (substrate
+#                        primitive, same policy as the `cc` link contract)
+#   MZX 2.0 container  — encode/decode/verify per package.rs: "MZX\0"
+#                        magic, 96-byte header, manifest (name,
+#                        mozhi/entry.mzx, mozhi-native-scalar, "3.12.0"),
+#                        64-byte artifact index (kind 1, target 0, payload
+#                        sha-256), checksum = sha256(b[0..64] ++ 0^32 ++
+#                        b[96..])
+#
+# Diagnostics: every refusal carries a PKG001-class message prefixed
+# "PKG001: " (the production MZX error registry) so callers report one
+# code family across the Rust and Mozhi writers. Decode/verify refusals
+# that the production reader detects as corruption use PKG012 wording
+# (checksums) exactly like the C++ container reader.
+#
+# Prefix: `bf_`.
+
+import fs
+import hash
+
+# --- byte helpers -------------------------------------------------------------
+
+# string -> byte array (byte-exact; strings are byte-oriented via ord)
+fn bf_bytes_from_text(s) {
+    let out = []
+    let i = 0
+    while i < s.len() {
+        push(out, ord(s, i))
+        i = i + 1
+    }
+    return out
+}
+
+# byte array -> string. Byte-exact for 0..127 through char(). Bytes >= 128
+# have no single-byte .mz constructor (char() is 0..127 by design), so this
+# helper is for ASCII protocol fields (names, paths, versions) only —
+# arbitrary payloads stay byte arrays end to end.
+fn bf_text_from_ascii(bytes) {
+    let out = ""
+    let i = 0
+    while i < bytes.len() {
+        if bytes[i] > 127 {
+            return ""
+        }
+        out = out + char(bytes[i])
+        i = i + 1
+    }
+    return out
+}
+
+# byte array slice [start, end) (arrays have no builtin slice)
+fn bf_slice(bytes, start, end) {
+    let out = []
+    let i = start
+    while i < end {
+        push(out, bytes[i])
+        i = i + 1
+    }
+    return out
+}
+
+# byte array concatenation
+fn bf_concat(a, b) {
+    let out = []
+    let i = 0
+    while i < a.len() {
+        push(out, a[i])
+        i = i + 1
+    }
+    i = 0
+    while i < b.len() {
+        push(out, b[i])
+        i = i + 1
+    }
+    return out
+}
+
+# byte xor of two 0..255 values via bit decomposition (no bitwise operators
+# in the language; div/mod per bit is exact and cheap)
+fn bf_byte_and(x, y) {
+    let acc = 0
+    let bit = 1
+    let i = 0
+    while i < 8 {
+        if x % 2 == 1 and y % 2 == 1 {
+            acc = acc + bit
+        }
+        x = x / 2
+        y = y / 2
+        bit = bit * 2
+        i = i + 1
+    }
+    return acc
+}
+
+fn bf_byte_xor(x, y) {
+    return x + y - 2 * bf_byte_and(x, y)
+}
+
+# --- little-endian integer fields ----------------------------------------------
+
+# push u16/u32/u64 LE (values < 2^63; every field this driver emits is a
+# size/offset/index inside the file)
+fn bf_push_u16(b, v) {
+    push(b, v % 256)
+    push(b, v / 256 % 256)
+    return null
+}
+
+fn bf_push_u32(b, v) {
+    push(b, v % 256)
+    push(b, v / 256 % 256)
+    push(b, v / 65536 % 256)
+    push(b, v / 16777216 % 256)
+    return null
+}
+
+fn bf_push_u64(b, v) {
+    let k = 0
+    while k < 8 {
+        push(b, v / bf_pow256(k) % 256)
+        k = k + 1
+    }
+    return null
+}
+
+fn bf_pow256(k) {
+    let p = 1
+    let i = 0
+    while i < k {
+        p = p * 256
+        i = i + 1
+    }
+    return p
+}
+
+fn bf_rd16(b, at) {
+    return b[at] + b[at + 1] * 256
+}
+
+fn bf_rd32(b, at) {
+    return b[at] + b[at + 1] * 256 + b[at + 2] * 65536 + b[at + 3] * 16777216
+}
+
+fn bf_rd64(b, at) {
+    return b[at] + b[at + 1] * 256 + b[at + 2] * 65536 + b[at + 3] * 16777216 + b[at + 4] * 4294967296 + b[at + 5] * 1099511627776 + b[at + 6] * 281474976710656 + b[at + 7] * 72057594037927936
+}
+
+# push u32 at offset (overwrite in place)
+fn bf_put_u32(b, at, v) {
+    b[at] = v % 256
+    b[at + 1] = v / 256 % 256
+    b[at + 2] = v / 65536 % 256
+    b[at + 3] = v / 16777216 % 256
+    return null
+}
+
+# push a length-prefixed ASCII string (u32 length + bytes)
+fn bf_push_text(b, s) {
+    bf_push_u32(b, s.len())
+    let i = 0
+    while i < s.len() {
+        push(b, ord(s, i))
+        i = i + 1
+    }
+    return null
+}
+
+# --- CRC-32 (IEEE, reflected, poly 0xEDB88320) ---------------------------------
+# The MZX payload checksum (compiler/mzx/src/lib.rs crc32). The u32 is held
+# as a 4-byte LE array so unsigned wraparound is exact; the 256-entry table
+# is derived from the bitwise algorithm at module load.
+
+fn bf_crc_poly() {
+    # 0xEDB88320 LE
+    return [32, 131, 184, 237]
+}
+
+fn bf_u32_shr1(c) {
+    # c >> 1 on the 4-byte LE representation (bit crosses bytes upward)
+    let carry = 0
+    let out = [0, 0, 0, 0]
+    let k = 3
+    while k >= 0 {
+        out[k] = c[k] / 2 + carry * 128
+        carry = c[k] % 2
+        k = k - 1
+    }
+    return out
+}
+
+fn bf_u32_xor(a, b) {
+    return [bf_byte_xor(a[0], b[0]), bf_byte_xor(a[1], b[1]),
+            bf_byte_xor(a[2], b[2]), bf_byte_xor(a[3], b[3])]
+}
+
+fn bf_crc_table() {
+    let tbl = []
+    let i = 0
+    while i < 256 {
+        let c = [i, 0, 0, 0]
+        let j = 0
+        while j < 8 {
+            let lsb = c[0] % 2
+            c = bf_u32_shr1(c)
+            if lsb == 1 {
+                c = bf_u32_xor(c, bf_crc_poly())
+            }
+            j = j + 1
+        }
+        push(tbl, c)
+        i = i + 1
+    }
+    return tbl
+}
+
+let bf_tbl = bf_crc_table()
+
+# CRC-32 of a byte array. Per-byte step: crc = table[(crc[0] ^ b) & 0xFF]
+# ^ (crc >> 8), all in the 4-byte LE representation; the final !c inversion
+# is applied at the end (matches the Rust crc32: !0 init, !c result). (The
+# MIR payload writer zeroes bytes 40..44 before the pass, matching the
+# Rust crc32's skip of that field.)
+fn bf_crc32(bytes) {
+    let c = [255, 255, 255, 255]
+    let i = 0
+    while i < bytes.len() {
+        c = bf_crc32_step(c, bytes[i])
+        i = i + 1
+    }
+    return [255 - c[0], 255 - c[1], 255 - c[2], 255 - c[3]]
+}
+
+# Single CRC step.
+fn bf_crc32_step(c, b) {
+    let idx = bf_byte_xor(c[0], b)
+    let t = bf_tbl[idx]
+    return bf_u32_xor(t, [c[1], c[2], c[3], 0])
+}
+
+# --- SHA-256 (native hash module) ----------------------------------------------
+
+# sha256 of a byte array -> 32-byte array
+fn bf_sha256(bytes) {
+    return hash.sha256_bytes(bytes)
+}
+
+# sha256 -> lowercase hex string (for reports/inspect output)
+fn bf_sha256_hex(bytes) {
+    let d = bf_sha256(bytes)
+    let out = ""
+    let i = 0
+    while i < d.len() {
+        out = out + bf_hex_digit(d[i] / 16) + bf_hex_digit(d[i] % 16)
+        i = i + 1
+    }
+    return out
+}
+
+fn bf_hex_digit(v) {
+    let hexd = "0123456789abcdef"
+    return slice(hexd, v, v + 1)
+}
+
+# hex string (16 digits, e.g. a float_bits field) -> 8-byte LE array
+fn bf_hex_to_bytes(s) {
+    let out = []
+    let i = 0
+    while i < s.len() {
+        push(out, bf_hex_val(ord(s, i)) * 16 + bf_hex_val(ord(s, i + 1)))
+        i = i + 2
+    }
+    return out
+}
+
+fn bf_hex_val(c) {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    return 0
+}
+
+# --- MZX 2.0 program container --------------------------------------------------
+
+fn bf_mzx_magic() { return [77, 90, 88, 0] }   # "MZX\0"
+fn bf_mzx_header_size() { return 96 }
+fn bf_mzx_index_size() { return 64 }
+fn bf_mzx_entry_name() { return "mozhi/entry.mzx" }
+fn bf_mzx_profile() { return "mozhi-native-scalar" }
+fn bf_mzx_min_runtime() { return "3.12.0" }
+fn bf_mzx_runtime_abi() { return 1 }
+fn bf_mzx_max_file() { return 1073741824 }     # 1 << 30
+fn bf_mzx_manifest_cap() { return 1024 }
+
+# name validity (package.rs valid_name): 1..128 chars of [A-Za-z0-9_-]
+fn bf_mzx_name_ok(s) {
+    if s.len() < 1 or s.len() > 128 {
+        return false
+    }
+    let i = 0
+    while i < s.len() {
+        let c = ord(s, i)
+        let alnum = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        if !alnum and c != 45 and c != 95 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# Container checksum: sha256(b[0..64] ++ 0x00*32 ++ b[96..]) — the checksum
+# field itself (64..96) participates as zeros.
+fn bf_mzx_checksum(bytes) {
+    let head = bf_slice(bytes, 0, 64)
+    let zeros = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let tail = bf_slice(bytes, bf_mzx_header_size(), bytes.len())
+    return bf_sha256(bf_concat(bf_concat(head, zeros), tail))
+}
+
+# MZX 2.0 encode: payload = binary MIR 1.0 (mirbin.mz), name = container
+# name. Mirrors package.rs::encode field for field. Returns {ok, errors,
+# bytes} — on refusal nothing is emitted.
+fn bf_mzx_encode(payload, name) {
+    if !bf_mzx_name_ok(name) {
+        return { ok: false, errors: ["PKG001: package name must be 1..128 ASCII letters/digits/_/-"], bytes: [] }
+    }
+    if payload.len() == 0 {
+        return { ok: false, errors: ["PKG001: empty MIR payload"], bytes: [] }
+    }
+    # manifest: name, entry, profile, minimum_runtime
+    let manifest = []
+    bf_push_text(manifest, name)
+    bf_push_text(manifest, bf_mzx_entry_name())
+    bf_push_text(manifest, bf_mzx_profile())
+    bf_push_text(manifest, bf_mzx_min_runtime())
+    if manifest.len() > bf_mzx_manifest_cap() {
+        return { ok: false, errors: ["PKG001: manifest/artifact count limit"], bytes: [] }
+    }
+    let index_at = bf_mzx_header_size() + manifest.len()
+    let payload_at = index_at + bf_mzx_index_size()
+    let total = payload_at + payload.len()
+    if total > bf_mzx_max_file() {
+        return { ok: false, errors: ["PKG001: package exceeds the MZX file budget"], bytes: [] }
+    }
+    let b = []
+    let k = 0
+    while k < bf_mzx_header_size() {
+        push(b, 0)
+        k = k + 1
+    }
+    b[0] = 77
+    b[1] = 90
+    b[2] = 88
+    b[3] = 0
+    bf_put_u32(b, 4, 2)                    # major version (u16) + minor 0
+    bf_put_u32(b, 8, bf_mzx_header_size())
+    bf_put_u32(b, 12, bf_mzx_runtime_abi())
+    bf_push_u64_into(b, 16, total)
+    bf_put_u32(b, 24, manifest.len())
+    bf_put_u32(b, 28, 1)
+    bf_push_u64_into(b, 32, index_at)
+    bf_push_u64_into(b, 40, payload_at)
+    # 48..64 reserved flags/compression/signature: zero (phase 1)
+    let out = bf_concat(b, manifest)
+    let index = []
+    let k2 = 0
+    while k2 < bf_mzx_index_size() {
+        push(index, 0)
+        k2 = k2 + 1
+    }
+    bf_put_u32(index, 0, 1)                # kind: verified Mozhi MIR 1.0
+    bf_put_u32(index, 4, 0)                # target: arch-independent scalar MIR
+    bf_push_u64_into(index, 8, payload_at)
+    bf_push_u64_into(index, 16, payload.len())
+    # index[24..56] = sha256(payload); index[56..64] zero
+    let psha = bf_sha256(payload)
+    let si = 0
+    while si < 32 {
+        index[24 + si] = psha[si]
+        si = si + 1
+    }
+    out = bf_concat(out, index)
+    out = bf_concat(out, payload)
+    let sum = bf_mzx_checksum(out)
+    let ci = 0
+    while ci < 32 {
+        out[64 + ci] = sum[ci]
+        ci = ci + 1
+    }
+    return { ok: true, errors: [], bytes: out }
+}
+
+# u64 write into an existing byte array at an offset (sizes/offsets only,
+# all < 2^63)
+fn bf_push_u64_into(b, at, v) {
+    let k = 0
+    while k < 8 {
+        b[at + k] = v / bf_pow256(k) % 256
+        k = k + 1
+    }
+    return null
+}
+
+# MZX 2.0 decode + full structural verification (mirrors package.rs::decode
+# and the C++ reader's corruption checks). Returns {ok, errors, name, entry,
+# profile, minimum_runtime, kind, target, payload, payload_sha256}.
+fn bf_mzx_decode(bytes) {
+    if bytes.len() < bf_mzx_header_size() {
+        return { ok: false, errors: ["PKG001: invalid package size"], bytes: [] }
+    }
+    if bytes.len() > bf_mzx_max_file() {
+        return { ok: false, errors: ["PKG001: invalid package size"], bytes: [] }
+    }
+    if bytes[0] != 77 or bytes[1] != 90 or bytes[2] != 88 or bytes[3] != 0 {
+        return { ok: false, errors: ["PKG001: unsupported package format; expected MZX 2.0"], bytes: [] }
+    }
+    if bf_rd16(bytes, 4) != 2 or bf_rd16(bytes, 6) != 0 {
+        return { ok: false, errors: ["PKG001: unsupported package format; expected MZX 2.0"], bytes: [] }
+    }
+    if bf_rd32(bytes, 8) != bf_mzx_header_size() {
+        return { ok: false, errors: ["PKG001: header size/runtime ABI/length mismatch"], bytes: [] }
+    }
+    if bf_rd32(bytes, 12) != bf_mzx_runtime_abi() {
+        return { ok: false, errors: ["PKG001: header size/runtime ABI/length mismatch"], bytes: [] }
+    }
+    if bf_rd64(bytes, 16) != bytes.len() {
+        return { ok: false, errors: ["PKG001: header size/runtime ABI/length mismatch"], bytes: [] }
+    }
+    # reserved flags/compression/signature (48..64) must be zero
+    let i = 48
+    while i < 64 {
+        if bytes[i] != 0 {
+            return { ok: false, errors: ["PKG001: unsupported flags/compression/signature"], bytes: [] }
+        }
+        i = i + 1
+    }
+    let sum = bf_mzx_checksum(bytes)
+    let ci = 0
+    while ci < 32 {
+        if bytes[64 + ci] != sum[ci] {
+            return { ok: false, errors: ["PKG001: package SHA256 mismatch"], bytes: [] }
+        }
+        ci = ci + 1
+    }
+    let manifest_size = bf_rd32(bytes, 24)
+    if manifest_size > bf_mzx_manifest_cap() or bf_rd32(bytes, 28) != 1 {
+        return { ok: false, errors: ["PKG001: manifest/artifact count limit"], bytes: [] }
+    }
+    let index_at = bf_mzx_header_size() + manifest_size
+    let payload_at = index_at + bf_mzx_index_size()
+    if bf_rd64(bytes, 32) != index_at or bf_rd64(bytes, 40) != payload_at or payload_at >= bytes.len() {
+        return { ok: false, errors: ["PKG001: noncanonical/overlapping package offsets"], bytes: [] }
+    }
+    # manifest: four length-prefixed strings
+    let mp = bf_mzx_header_size()
+    let r1 = bf_read_text(bytes, mp)
+    if !r1.ok { return { ok: false, errors: r1.errors, bytes: [] } }
+    let name = r1.text
+    let r2 = bf_read_text(bytes, r1.pos)
+    if !r2.ok { return { ok: false, errors: r2.errors, bytes: [] } }
+    let entry = r2.text
+    let r3 = bf_read_text(bytes, r2.pos)
+    if !r3.ok { return { ok: false, errors: r3.errors, bytes: [] } }
+    let profile = r3.text
+    let r4 = bf_read_text(bytes, r3.pos)
+    if !r4.ok { return { ok: false, errors: r4.errors, bytes: [] } }
+    let minrt = r4.text
+    if r4.pos != index_at {
+        return { ok: false, errors: ["PKG001: unsupported or invalid manifest/profile/runtime"], bytes: [] }
+    }
+    if !bf_mzx_name_ok(name) or entry != bf_mzx_entry_name() or profile != bf_mzx_profile() or minrt != bf_mzx_min_runtime() {
+        return { ok: false, errors: ["PKG001: unsupported or invalid manifest/profile/runtime"], bytes: [] }
+    }
+    # artifact index
+    if bf_rd32(bytes, index_at) != 1 or bf_rd32(bytes, index_at + 4) != 0 {
+        return { ok: false, errors: ["PKG001: unsupported artifact kind/target or invalid index"], bytes: [] }
+    }
+    if bf_rd64(bytes, index_at + 8) != payload_at or bf_rd64(bytes, index_at + 16) != bytes.len() - payload_at {
+        return { ok: false, errors: ["PKG001: unsupported artifact kind/target or invalid index"], bytes: [] }
+    }
+    let i2 = index_at + 56
+    while i2 < index_at + 64 {
+        if bytes[i2] != 0 {
+            return { ok: false, errors: ["PKG001: unsupported artifact kind/target or invalid index"], bytes: [] }
+        }
+        i2 = i2 + 1
+    }
+    let psha = bf_slice(bytes, index_at + 24, index_at + 56)
+    let payload = bf_slice(bytes, payload_at, bytes.len())
+    let actual = bf_sha256(payload)
+    let ci2 = 0
+    while ci2 < 32 {
+        if psha[ci2] != actual[ci2] {
+            return { ok: false, errors: ["PKG001: artifact SHA256 mismatch"], bytes: [] }
+        }
+        ci2 = ci2 + 1
+    }
+    return { ok: true, errors: [], name: name, entry: entry, profile: profile,
+             minimum_runtime: minrt, kind: 1, target: 0,
+             payload: payload, payload_sha256: bf_sha256_hex(payload) }
+}
+
+# one length-prefixed ASCII string read at pos; returns {ok, errors, text, pos}
+fn bf_read_text(bytes, pos) {
+    if pos + 4 > bytes.len() {
+        return { ok: false, errors: ["PKG001: truncated metadata"], text: "", pos: pos }
+    }
+    let n = bf_rd32(bytes, pos)
+    if n > 128 {
+        return { ok: false, errors: ["PKG001: manifest string limit"], text: "", pos: pos }
+    }
+    let end = pos + 4 + n
+    if end > bytes.len() {
+        return { ok: false, errors: ["PKG001: manifest overflow"], text: "", pos: pos }
+    }
+    let raw = bf_slice(bytes, pos + 4, end)
+    let text = bf_text_from_ascii(raw)
+    if text == "" and n > 0 {
+        return { ok: false, errors: ["PKG001: manifest must be UTF-8"], text: "", pos: pos }
+    }
+    return { ok: true, errors: [], text: text, pos: end }
+}
+
+# --- container file I/O ---------------------------------------------------------
+
+# encode + write to path; returns the driver-facing result record
+fn bf_mzx_write(payload, name, path) {
+    let r = bf_mzx_encode(payload, name)
+    if !r.ok {
+        return r
+    }
+    fs.write_bytes(path, r.bytes)
+    return { ok: true, errors: [], bytes: r.bytes, path: path }
+}
+
+# read + decode + verify a container file; returns the bf_mzx_decode record
+# plus the file size
+fn bf_mzx_read(path) {
+    if !file_exists(path) {
+        return { ok: false, errors: ["PKG001: cannot open container '" + path + "'"], bytes: [] }
+    }
+    let bytes = fs.read_bytes(path)
+    if typeof(bytes) != "array" {
+        # fs errors return error objects (maps), not arrays
+        return { ok: false, errors: ["PKG001: cannot open container '" + path + "'"], bytes: [] }
+    }
+    let r = bf_mzx_decode(bytes)
+    r.size = bytes.len()
+    return r
+}
+
+# Shape probe: does this file start with the MZX 2.0 program-container
+# magic ("MZX\0")? Used by the driver's verify dispatch (interchange JSON
+# documents and containers both arrive at `mzc verify`).
+fn bf_is_mzx_path(path) {
+    if !file_exists(path) {
+        return false
+    }
+    let head = fs.read_bytes(path)
+    if typeof(head) != "array" or head.len() < 4 {
+        return false
+    }
+    return head[0] == 77 and head[1] == 90 and head[2] == 88 and head[3] == 0
+}

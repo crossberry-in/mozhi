@@ -44,6 +44,9 @@ import mir_check
 import opt
 import mir_safety
 import modload
+import binfmt
+import mirbin
+import mir_interp
 
 # --- stats --------------------------------------------------------------------
 
@@ -277,4 +280,391 @@ fn drv_render(result, name) {
         i = i + 1
     }
     return out
+}
+
+# ===========================================================================
+# Stage 5 (tera mission) — output formats, execution, container inspection.
+#
+# The functions above are the proven stage-5 SHF driver API and stay
+# untouched (compatibility contract: same signatures, same artifacts).
+# Everything below ADDS output formats and verbs on the same pipeline:
+#
+#   drv_build_mzx(path, opts)   compile [+ optimize] -> binary MIR 1.0
+#                               payload (mirbin.mz) -> MZX 2.0 program
+#                               container (binfmt.mz) -> write opts.out
+#                               or <path>.mzx. The container layout is
+#                               byte-compatible with the production Rust
+#                               writer (diff_test.mz asserts byte equality
+#                               against frozen production containers).
+#   drv_run_file(path)          compile -> verify -> execute the module on
+#                               the reference MIR evaluator (mir_interp),
+#                               capturing program output and exit status.
+#   drv_build_bin(path, opts)   compile [+ optimize] -> interchange ->
+#                               native backend (native/pipeline.mz, run as
+#                               a child interpreter with cwd=native/) ->
+#                               assembly -> assemble+link through the
+#                               versioned cc contract the backend prints
+#                               (native/main.mz linkcmd — object_elf.mz
+#                               stays the single source of the contract).
+#   drv_inspect_mzx(path)       structural dump of an MZX 2.0 container
+#                               (header fields, manifest, index, payload
+#                               digest, payload MIR shape).
+#   drv_verify_file(path)       verify an interchange document (.mir.json)
+#                               or an MZX container (.mzx) by shape.
+#
+# Diagnostics: DRV00x for driver-level refusals (existing family), MZX001
+# for binary-payload/payload-budget refusals (the production MZX registry),
+# PKG001 for container-level refusals (production package registry),
+# NAT/BLD codes pass through from the backend verbatim.
+# ===========================================================================
+
+# The interpreter binary used to run the native backend child process and
+# the linker contract. MOZHI_BIN (absolute path) overrides; the default is
+# derived from the driver's absolute location (selfhost/frontend is two
+# levels below the repository root), because the child process runs with
+# cwd=native/ and a relative path would resolve differently there.
+fn drv_mozhi_bin(cwd) {
+    let b = env("MOZHI_BIN")
+    # env() returns null for unset variables — treat that as "not set"
+    if typeof(b) == "string" and b != "" {
+        return b
+    }
+    return cwd + "/../../interpreter/build/mozhi"
+}
+
+# Compile [+ optimize] a file and return the module (shared first stage of
+# every output format). Returns the drv_compile_file-style record with the
+# module populated, or the failure record untouched.
+fn drv_compile_optimized(path, opts) {
+    let r = drv_compile_file(path)
+    if !r.ok {
+        return r
+    }
+    let level = "O0"
+    if opts.has("level") { level = opts.level }
+    if level != "O0" {
+        let rep = oft_run(r.module, level, {})
+        if !rep.ok {
+            let norm = []
+            let i = 0
+            while i < rep.errors.len() {
+                push(norm, ["SHM010", "optimizer refused: " + rep.errors[i], 0, 0])
+                i = i + 1
+            }
+            return { ok: false, stage: "optimize", errors: norm, warnings: r.warnings,
+                     module: null, stats: r.stats }
+        }
+        return { ok: true, stage: "done", errors: [], warnings: r.warnings,
+                 module: rep.prog, stats: r.stats, modules: r.modules }
+    }
+    return r
+}
+
+# --- MZX 2.0 program container output -----------------------------------------
+
+fn drv_build_mzx(path, opts) {
+    if !file_exists(path) {
+        return { ok: false, stage: "io", errors: [["CLI001", "cannot read '" + path + "': no such file", 0, 0]],
+                 warnings: [], module: null, stats: {}, artifact: null, bytes: 0 }
+    }
+    let r = drv_compile_optimized(path, opts)
+    if !r.ok {
+        return { ok: false, stage: r.stage, errors: r.errors, warnings: r.warnings,
+                 module: null, stats: r.stats, artifact: null, bytes: 0 }
+    }
+    let name = ""
+    if opts.has("name") { name = opts.name }
+    if name == "" {
+        # container name from the source file name (package.rs valid_name:
+        # [A-Za-z0-9_-], dots stripped)
+        let base = path
+        let si = base.len() - 1
+        while si >= 0 {
+            if ord(base, si) == 47 {
+                base = slice(base, si + 1, base.len())
+                si = -1
+            } else {
+                si = si - 1
+            }
+        }
+        let di = base.len() - 1
+        while di >= 0 {
+            if ord(base, di) == 46 {
+                base = slice(base, 0, di)
+                di = -1
+            } else {
+                di = di - 1
+            }
+        }
+        name = base
+        let ci = 0
+        let cleaned = ""
+        while ci < name.len() {
+            let c = ord(name, ci)
+            let alnum = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+            if alnum or c == 45 or c == 95 {
+                cleaned = cleaned + char(c)
+            } else {
+                cleaned = cleaned + "_"
+            }
+            ci = ci + 1
+        }
+        name = cleaned
+        if name == "" { name = "app" }
+    }
+    let payload = mb_encode(r.module)
+    if !payload.ok {
+        let norm = []
+        let i = 0
+        while i < payload.errors.len() {
+            push(norm, [mb_error_code(payload.errors[i]), payload.errors[i], 0, 0])
+            i = i + 1
+        }
+        return { ok: false, stage: "emit", errors: norm, warnings: r.warnings,
+                 module: null, stats: r.stats, artifact: null, bytes: 0 }
+    }
+    let container = bf_mzx_encode(payload.bytes, name)
+    if !container.ok {
+        let norm = []
+        let i = 0
+        while i < container.errors.len() {
+            push(norm, [mb_error_code(container.errors[i]), container.errors[i], 0, 0])
+            i = i + 1
+        }
+        return { ok: false, stage: "emit", errors: norm, warnings: r.warnings,
+                 module: null, stats: r.stats, artifact: null, bytes: 0 }
+    }
+    let artifact = ""
+    if opts.has("out") { artifact = opts.out }
+    if artifact == "" { artifact = path + ".mzx" }
+    fs.write_bytes(artifact, container.bytes)
+    return { ok: true, stage: "done", errors: [], warnings: r.warnings,
+             module: r.module, stats: r.stats, artifact: artifact,
+             bytes: container.bytes.len(), name: name }
+}
+
+# Error records arriving from binfmt/mirbin already carry their registry
+# prefix ("PKG001: ..." / "MZX001: ..."); split it into the diagnostic code
+# so the rendered line keeps the production shape sev[CODE] file:l:c: msg.
+fn mb_error_code(message) {
+    if message.len() > 7 and slice(message, 0, 7) == "MZX001:" {
+        return "MZX001"
+    }
+    if message.len() > 7 and slice(message, 0, 7) == "PKG001:" {
+        return "PKG001"
+    }
+    if message.len() > 7 and slice(message, 0, 7) == "PKG012 " {
+        return "PKG012"
+    }
+    return "DRV001"
+}
+
+# --- run (execute on the reference evaluator) ----------------------------------
+
+fn drv_run_file(path) {
+    if !file_exists(path) {
+        return { ok: false, code: 1, out: ["error[CLI001] " + path + ":0:0: cannot read '" + path + "': no such file"] }
+    }
+    let r = drv_compile_file(path)
+    if !r.ok {
+        return { ok: false, code: 1, out: drv_render(r, path) }
+    }
+    let v = mc_module(r.module)
+    if !v.ok {
+        let lines = []
+        let i = 0
+        while i < v.errors.len() {
+            push(lines, "error[SHM010] " + path + ":0:0: " + v.errors[i])
+            i = i + 1
+        }
+        return { ok: false, code: 1, out: lines }
+    }
+    let res = msi_run(r.module, {})
+    if !res.ok {
+        let lines = []
+        let i = 0
+        while i < res.errors.len() {
+            push(lines, "error[RT001] " + path + ":0:0: " + res.errors[i])
+            i = i + 1
+        }
+        return { ok: false, code: 1, out: lines }
+    }
+    return { ok: true, code: 0, out: res.output, truncated: res.truncated, ret: res.ret }
+}
+
+# --- native binary output (backend child process + cc contract) ----------------
+
+# Absolute path of the current directory (for the backend's fs sandbox root).
+fn drv_abs_cwd() {
+    return run("pwd")
+}
+
+fn drv_build_bin(path, opts) {
+    if !file_exists(path) {
+        return { ok: false, code: 1, out: ["error[CLI001] " + path + ":0:0: cannot read '" + path + "': no such file"] }
+    }
+    let target = "x86_64"
+    if opts.has("target") { target = opts.target }
+    let r = drv_compile_optimized(path, opts)
+    if !r.ok {
+        return { ok: false, code: 1, out: drv_render(r, path) }
+    }
+    let text = ml_to_interchange(r.module)
+    if text == "" {
+        return { ok: false, code: 1, out: ["error[SHM010] " + path + ":0:0: interchange writer refused an unsupported instruction"] }
+    }
+    # stage the interchange where the backend child (fs sandbox rooted at
+    # this directory) can read it, and the assembly next to it
+    let stem = path
+    let di = stem.len() - 1
+    while di >= 0 {
+        if ord(stem, di) == 46 {
+            stem = slice(stem, 0, di)
+            di = -1
+        } else {
+            di = di - 1
+        }
+    }
+    let mir_file = stem + ".mir.json"
+    let asm_file = stem + ".s"
+    let out_path = stem
+    if opts.has("out") { out_path = opts.out }
+    write_file(mir_file, text)
+    let cwd = drv_abs_cwd()
+    while cwd.len() > 0 and ord(cwd, cwd.len() - 1) == 10 {
+        cwd = slice(cwd, 0, cwd.len() - 1)
+    }
+    let bin = drv_mozhi_bin(cwd)
+    # backend child: cwd=native (its imports resolve there), fs sandbox
+    # rooted at the caller's directory (--cwd), artifacts written through it
+    let build_cmd = "cd ../../native && " + bin + " main.mz build \"" + mir_file + "\" --target " + target + " --opt " + opts_level_of(opts) + " --out \"" + asm_file + "\" --cwd \"" + cwd + "\" 2>&1"
+    let build_out = run(build_cmd)
+    if !file_exists(asm_file) {
+        let lines = ["error[NAT001] " + path + ":0:0: native backend did not produce assembly"]
+        push(lines, "note: backend output: " + build_out)
+        return { ok: false, code: 1, out: lines }
+    }
+    # link through the versioned contract (single source: native/object_elf.mz)
+    let lc_cmd = "cd ../../native && " + bin + " main.mz linkcmd " + target + " --asm \"" + asm_file + "\" --out \"" + out_path + "\" 2>&1"
+    let lc_out = run(lc_cmd)
+    let contract = json.parse(lc_out)
+    if typeof(contract) != "map" {
+        return { ok: false, code: 1, out: ["error[NAT001] " + path + ":0:0: backend link contract unavailable (target '" + target + "')" ] }
+    }
+    let cmdline = contract["program"]
+    let ai = 0
+    while ai < contract["args"].len() {
+        cmdline = cmdline + " " + contract["args"][ai]
+        ai = ai + 1
+    }
+    run(cmdline + " 2>&1")
+    if !file_exists(out_path) {
+        return { ok: false, code: 1, out: ["error[BLD001] " + path + ":0:0: assemble/link failed for target '" + target + "' (command: " + cmdline + ")"] }
+    }
+    return { ok: true, code: 0, out: ["built " + out_path + " (native " + target + ", " + opts_level_of(opts) + ")"],
+             artifact: out_path, asm: asm_file, mir: mir_file }
+}
+
+fn opts_level_of(opts) {
+    if opts.has("level") {
+        return opts.level
+    }
+    return "O0"
+}
+
+# --- container inspection / verification ----------------------------------------
+
+fn drv_inspect_mzx(path) {
+    if !file_exists(path) {
+        return { ok: false, code: 1, out: ["error[CLI001] " + path + ":0:0: cannot read '" + path + "': no such file"] }
+    }
+    let r = bf_mzx_read(path)
+    if !r.ok {
+        let lines = []
+        let i = 0
+        while i < r.errors.len() {
+            push(lines, "error[" + mb_error_code(r.errors[i]) + "] " + path + ":0:0: " + r.errors[i])
+            i = i + 1
+        }
+        return { ok: false, code: 1, out: lines }
+    }
+    let out = []
+    push(out, "container: " + path + " (" + string(r.size) + " bytes)")
+    push(out, "format: MZX 2.0 (MZXL library excluded; program container)")
+    push(out, "name: " + r.name)
+    push(out, "entry: " + r.entry)
+    push(out, "profile: " + r.profile)
+    push(out, "minimum_runtime: " + r.minimum_runtime)
+    push(out, "artifact kind: " + string(r.kind) + " (verified Mozhi MIR 1.0), target " + string(r.target) + " (architecture-independent)")
+    push(out, "payload sha256: " + r.payload_sha256)
+    let pd = mb_decode(r.payload)
+    if !pd.ok {
+        push(out, "payload: decode refused (" + pd.errors[0] + ")")
+        return { ok: true, code: 0, out: out }
+    }
+    let m = pd.module
+    push(out, "payload MIR: entry " + string(m.entry) + ", " + string(m.strings.len()) + " strings, " + string(m.functions.len()) + " functions")
+    let fi = 0
+    while fi < m.functions.len() {
+        let f = m.functions[fi]
+        let blocks = 0
+        let insts = 0
+        let bi = 0
+        while bi < f.blocks.len() {
+            blocks = blocks + 1
+            insts = insts + f.blocks[bi].instructions.len()
+            bi = bi + 1
+        }
+        push(out, "  fn " + f.name + " (params " + string(f.params) + ", " + string(f.slots.len()) + " slots, " + string(blocks) + " blocks, " + string(insts) + " insts)")
+        fi = fi + 1
+    }
+    return { ok: true, code: 0, out: out }
+}
+
+# verify: dispatch on file shape — interchange documents and MZX containers.
+fn drv_verify_file(path) {
+    if !file_exists(path) {
+        return { ok: false, code: 1, out: ["error[CLI001] " + path + ":0:0: cannot read '" + path + "': no such file"] }
+    }
+    if bf_is_mzx_path(path) {
+        return drv_verify_mzx(path)
+    }
+    let r = drv_verify_text(read_file(path))
+    if !r.ok {
+        return { ok: false, code: 1, out: drv_render(r, path) }
+    }
+    let ver = "v1"
+    if r.stats.has("interchange_version") {
+        ver = "v" + string(r.stats["interchange_version"])
+    }
+    return { ok: true, code: 0, out: ["verified: interchange " + ver] }
+}
+
+fn drv_verify_mzx(path) {
+    let r = bf_mzx_read(path)
+    if !r.ok {
+        let lines = []
+        let i = 0
+        while i < r.errors.len() {
+            push(lines, "error[" + mb_error_code(r.errors[i]) + "] " + path + ":0:0: " + r.errors[i])
+            i = i + 1
+        }
+        return { ok: false, code: 1, out: lines }
+    }
+    # container-level integrity passed; now verify the payload MIR itself
+    let pd = mb_decode(r.payload)
+    if !pd.ok {
+        return { ok: false, code: 1, out: ["error[MZX001] " + path + ":0:0: " + pd.errors[0]] }
+    }
+    let v = mc_module(pd.module)
+    if !v.ok {
+        let lines = []
+        let i = 0
+        while i < v.errors.len() {
+            push(lines, "error[SHM010] " + path + ":0:0: " + v.errors[i])
+            i = i + 1
+        }
+        return { ok: false, code: 1, out: lines }
+    }
+    return { ok: true, code: 0, out: ["verified: MZX 2.0 container '" + r.name + "' (payload sha256 " + r.payload_sha256 + ", MIR verifier passed)"] }
 }
