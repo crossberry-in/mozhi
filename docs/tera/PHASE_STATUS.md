@@ -13,7 +13,7 @@ release is created while acceptance criteria remain open, and the pinned
 | 1 — non-.mz dependency inventory | Rust/C/C++/Go/JS mapping | **completed** | audit §2/§4 (443 .mz files; substrate blocks identified) |
 | 2 — component map | every component → its .mz counterpart | **completed** | audit §3 (stage-3/4 frontend complete; driver/runtime gaps named) |
 | 3 — pure .mz frontend | lexer, parser, semantic, MIR | **completed previously (stages 3–4)**, re-verified | `selfhost/frontend/*` — differential-tested against the production parser (see `docs/SELFHOST_STAGE3/4.md`); no regressions in this branch's suites |
-| 4 — pure .mz compiler + optimizer | driver + optimizer chain | **partially complete — blocked on .mz driver** | optimizer + codegen are .mz (`native/`); the dispatching driver is still C++ `main.cpp` (audit §3); stage-5 driver is the next milestone |
+| 4 — pure .mz compiler + optimizer | driver + optimizer chain | **completed at the stage-5 tera mission** | `selfhost/frontend/driver.mz` + `mzc.mz` (check/build/export/verify/run/inspect, `--format mzx`, `--format bin --mode native`) orchestrate lexer→parser→semantic→MIR→verify→optimize (O0–O3)→backend selection→code generation→linking; evidence: `docs/tera/STAGE5_IMPLEMENTATION.md`, `STAGE5_TEST_REPORT.md`; self-compilation boundary documented + machine-checked in `STAGE5_BOOTSTRAP_REPORT.md` |
 | 5 — pure .mz backend | native targets | **completed previously**, re-verified | `native/target_{x86_64,arm64,riscv64}.mz`, regalloc, peephole; evolution + differential suites pass on this branch |
 | 6 — runtime / interpreter / linker in .mz | largest remaining block | **planned — not started** | honest gap: the .mz sources run on the C+++Rust bootstrap substrate; no .mz runtime exists yet (audit §4) |
 | 7 — MZX build + verify system | container build/verify | **completed** | `mz pkg build --format mzx`, container integrity, ABI 1/2, platform stamps; `tests/mzx_module_test.sh` 80/80 on this branch; pipeline checks V05–V07/V13/V16 exercise it per package |
@@ -49,3 +49,39 @@ release is created while acceptance criteria remain open, and the pinned
 3. Live registry: health + search + idempotency block exercised against
    `https://mzlib.vercel.app`.
 4. Hermetic registry: 52-check mock-registry suite.
+
+## Stage 5 (tera driver mission) verification run — this branch
+
+5. Full selfhost battery: 15/15 suites pass (lexer, parser, semantic,
+   mir, opt, opt_equiv, import, driver, parity, safe, borrow, v2,
+   selfhost_parse, selfhost_pipeline, opt_adapters).
+6. Backend: `native/main.mz selftest` 6/6.
+7. New stage-5 suites: `diff_test.mz` (byte codecs + container
+   differential vs 8 frozen production containers) · `bootstrap_test.mz`
+   (two-stage round trip + self-compilation matrix) ·
+   `tests/stage5_driver_cli.sh` 15/15 (exit codes, container
+   byte-identity, tamper refusal, substrate agreement, native
+   executable output agreement).
+8. Performance: `bench/stage5_driver_bench.py` 31 reps/median/output-
+   validated vs the pinned `v3.20.0` tree — driver path +29%…+165%
+   (import-closure load cost, documented with follow-ups in
+   `STAGE5_PERFORMANCE.md`).
+
+## Stage 5 honest scorecard (mission §16)
+
+- [x] Source audit completed (`STAGE5_SOURCE_AUDIT.md`)
+- [x] Pure ".mz" compiler driver implemented (extended `driver.mz`)
+- [x] Existing frontend integrated (same pipeline modules, merge via modload)
+- [x] MIR pipeline integrated (lower + verifier + v2 safety verifier)
+- [x] Optimizer integrated (O0–O3, re-verified; pre-existing O3 breakage fixed)
+- [x] Backend dispatch integrated (`--format bin --mode native --target`)
+- [x] CLI compatibility verified (existing verbs byte-compatible; new verbs tested)
+- [x] Diagnostics verified (code families preserved; registry mapping documented)
+- [x] Existing test suites pass (15/15 + backend 6/6)
+- [x] Differential tests pass (container byte-identity, substrate agreement)
+- [x] Two-stage bootstrap verified (round trip + determinism; self-compilation
+      blocked at the shared MIR profile — documented and machine-checked)
+- [x] Performance comparison documented (STAGE5_PERFORMANCE.md, honest regression)
+- [x] Documentation completed (6 files under docs/tera/)
+- [x] Git changes reviewed (logical commits, no generated binaries committed
+      except the frozen test fixtures, no credentials in logs or files)

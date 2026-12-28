@@ -1,0 +1,108 @@
+{
+  "baseline_version": "Mozhi 3.18.0",
+  "experimental_version": "Mozhi 3.20.0-tera",
+  "reps": 31,
+  "warmup": 3,
+  "rows": [
+    {
+      "workload": "driver_startup",
+      "baseline_s": 0.01908462400024291,
+      "experimental_s": 0.05056532399976277,
+      "delta_pct": 164.95321049615214,
+      "baseline": {
+        "median_s": 0.01908462400024291,
+        "min_s": 0.01882118100002117,
+        "max_s": 0.02092108600118081,
+        "reps": 31,
+        "invalid_reps": 0
+      },
+      "experimental": {
+        "median_s": 0.05056532399976277,
+        "min_s": 0.05010272300023644,
+        "max_s": 0.05101991599985922,
+        "reps": 31,
+        "invalid_reps": 0
+      }
+    },
+    {
+      "workload": "check_p01_arith",
+      "baseline_s": 0.0293457000007038,
+      "experimental_s": 0.06339305199981027,
+      "delta_pct": 116.0216045222636,
+      "baseline": {
+        "median_s": 0.0293457000007038,
+        "min_s": 0.029086261998600094,
+        "max_s": 0.0304099570003018,
+        "reps": 31,
+        "invalid_reps": 0
+      },
+      "experimental": {
+        "median_s": 0.06339305199981027,
+        "min_s": 0.06298160500045924,
+        "max_s": 0.06411273599951528,
+        "reps": 31,
+        "invalid_reps": 0
+      }
+    },
+    {
+      "workload": "check_p10_multi",
+      "baseline_s": 0.04635002800023358,
+      "experimental_s": 0.08578261700131407,
+      "delta_pct": 85.07565303063413,
+      "baseline": {
+        "median_s": 0.04635002800023358,
+        "min_s": 0.04613698600041971,
+        "max_s": 0.05648616399957973,
+        "reps": 31,
+        "invalid_reps": 0
+      },
+      "experimental": {
+        "median_s": 0.08578261700131407,
+        "min_s": 0.08523339900057181,
+        "max_s": 0.0909230960005516,
+        "reps": 31,
+        "invalid_reps": 0
+      }
+    },
+    {
+      "workload": "check_parser",
+      "baseline_s": 1.2873708360002638,
+      "experimental_s": 1.6567401499996777,
+      "delta_pct": 28.691757158878044,
+      "baseline": {
+        "median_s": 1.2873708360002638,
+        "min_s": 1.280159879999701,
+        "max_s": 1.3783508479991724,
+        "reps": 31,
+        "invalid_reps": 0
+      },
+      "experimental": {
+        "median_s": 1.6567401499996777,
+        "min_s": 1.6483670380002877,
+        "max_s": 1.749986094999258,
+        "reps": 31,
+        "invalid_reps": 0
+      }
+    },
+    {
+      "workload": "build_p05_logic",
+      "baseline_s": 0.05156035500112921,
+      "experimental_s": 0.0914228940000612,
+      "delta_pct": 77.312382736812,
+      "baseline": {
+        "median_s": 0.05156035500112921,
+        "min_s": 0.05085804900045332,
+        "max_s": 0.05426515999897674,
+        "reps": 31,
+        "invalid_reps": 0
+      },
+      "experimental": {
+        "median_s": 0.0914228940000612,
+        "min_s": 0.09043190500051423,
+        "max_s": 0.0925824330006435,
+        "reps": 31,
+        "invalid_reps": 0
+      }
+    }
+  ]
+}
