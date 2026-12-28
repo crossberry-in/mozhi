@@ -2,6 +2,88 @@
 
 All notable changes to the Mozhi programming language will be documented in this file.
 
+## [3.20.0-tera] — 2026-12-28 — Pure-Mozhi ecosystem foundation (experimental prerelease)
+
+Self-hosting roadmap increment toward the tera target (master prompt:
+core = pure .mz, external implementations = independent package
+repositories, distribution = verified .mzx, registry = MZLib). Experimental
+prerelease — `v3.20.0` remains the compatibility baseline and the stable
+release; nothing about it changed.
+
+### Added (package ecosystem)
+
+- **Manifest migration (`mzpkg.toml`)**: the tera canonical external
+  manifest form, accepted everywhere with full backwards compatibility —
+  precedence `mzpkg.toml` > `mozhi.toml` > `mz.toml` > `package.toml` in
+  both import-time resolution and the package manager; the loaded form is
+  recorded in reports. New `[package] mozhi` version-family constraint
+  (unsatisfiable pins are PKG002), `[source] language`, `[targets]
+  architectures` (arm64 alias → aarch64, validated), `[registry] publish`
+  opt-out honored by publish.
+- **16-check verification pipeline** (`mz pkg verify --full`): manifest,
+  source parse, dependencies, build (source summary or MZX artifact), MZX
+  structure, ABI loadability, container-vs-manifest exports, checksums
+  (sha256 sidecar), unit tests (`mz test` re-exec), integration scripts,
+  compatibility pin, security scan (symlink escape / 8 MiB cap /
+  credential patterns — never executes package content), architecture
+  stamp vs `[targets]`, reproducible-build comparison (snapshot-restore,
+  advisory unless `--strict`), installation test (clean temp scope +
+  import probe), final artifact re-verification, and the MZLib registry
+  check. Machine-readable `build/verify-report.json` + `verify-report.md`;
+  a failed mandatory check exits 1 and marks the package NOT VERIFIED.
+- **`mz pkg publish`**: full pipeline — mandatory verification pass →
+  publish bundle (`registry-entry.json` in the exact MZLib package schema,
+  checksums, verify report, artifact) → idempotency check (an
+  already-published name+version is blocked, never overwritten; a new
+  version of a registered name publishes with a warning) → optional
+  GitHub release + asset upload (`--repo owner/repo`, standard token
+  chain, prerelease releases) → MZLib metadata submission → availability
+  re-check → `publish-report.json`. Exit codes: 0 released+registered,
+  2 staged (registry publish API missing — see below), 1 blocked.
+- **MZLib registry client** (`interpreter/src/mz_mzlib.{h,cpp}`): health,
+  search, exact-name lookup, name availability, publish submission
+  against `https://mzlib.vercel.app` (`MOZHI_MZLIB_URL` override for
+  hermetic tests). `mz search` now queries the live registry (offline →
+  note, not error).
+- **`mz pkg create` auto-verification**: every created package is
+  immediately checked (manifest, sources, registry name availability on
+  MZLib) per the tera requirement that package creation verifies
+  automatically; `--layout external` scaffolds the tera external-repo
+  shape (README, CHANGELOG, examples, verify workflow — no empty native/
+  dirs for pure-.mz packages); `--mzpkg` writes the canonical manifest
+  form.
+- **POST/PUT transport** (`mz_fetch_request`): one curl child per
+  request, body via a 0600 temp file, Authorization header still
+  GitHub-hosts-only, tokens never in argv/config/output.
+- **Tera documentation**: `docs/tera/PHASE0_AUDIT.md` (full source audit:
+  443 .mz files; component map; substrate classification),
+  `docs/tera/MZLIB_API_NOTES.md` (probed API, documented missing publish
+  endpoint, backward-compatible extension contract),
+  `docs/tera/TREE_MIGRATION_MAP.md` (audit-based layout mapping — no
+  blind moves), `docs/tera/PHASE_STATUS.md` (per-phase honest ledger),
+  and the new suite `tests/pkg_publish_test.py` (52 checks against a
+  local mock registry reproducing the probed API).
+
+### Fixed
+
+- Scaffold package tests previously called the package's own functions
+  without importing it (`mz pkg create` tests now import
+  `../src/main.mz` and pass under `mz pkg verify --full` out of the box).
+- Version-family comparison accepts prerelease suffixes (`3.20.0-tera`
+  satisfies `3.20`/`3.20.0`/`3.20.0-tera`).
+
+### Honest boundaries (not in this build)
+
+- The .mz compiler driver, runtime, and package manager remain bootstrap
+  substrate (C++/Rust) — self-hosting phases 4/6/11 are open, documented
+  in `docs/tera/PHASE_STATUS.md`.
+- The hosted MZLib registry serves no publish endpoint (probed,
+  documented); publishing reports "staged" with the metadata bundle
+  instead of faking success.
+- Tree restructure per master prompt §10 is mapped
+  (`docs/tera/TREE_MIGRATION_MAP.md`) but not executed — path moves are
+  gated on per-row migration procedure with full test gates.
+
 ## [3.20.0] — 2026-12-26 — Native backend optimizer evolution
 
 ### Added (native backend, all Pure Mozhi)
