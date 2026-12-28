@@ -18,6 +18,7 @@ import ods from "../../native/opt_dse.mz"
 import ogp from "../../native/opt_gcp.mz"
 import oli from "../../native/opt_licm.mz"
 import oun from "../../native/opt_unroll.mz"
+import olp from "../../native/opt_loop.mz"
 
 fn oev_has_memory_ops(prog) {
     let fi = 0
@@ -61,6 +62,14 @@ fn oev_chain(prog, rank) {
     if rank >= 3 and oev_has_memory_ops(r7.prog) == false {
         r9 = oli.oli_module(r7.prog)
         r10 = oun.oun_module(r9.prog)
+        # CFG cleanup after unrolling (unreachable originals + edge
+        # renumbering) — run here because opt_unroll.mz cannot import
+        # opt_loop.mz in both CWD contexts (see its header). olp_module
+        # is qualified: from-import modules evaluate in child environments.
+        # The record shape is preserved: olp_module returns {prog, changed},
+        # the chain contract stays {prog, unrolled}.
+        let cleaned = olp.olp_module(r10.prog)
+        r10 = { prog: cleaned.prog, unrolled: r10.unrolled }
     }
     return {
         prog: r10.prog,
