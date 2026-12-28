@@ -5,6 +5,8 @@
  * fs.read(path)             -> string
  * fs.write(path, content)   -> null (0644, no dir creation)
  * fs.append(path, content)  -> null
+ * fs.read_bytes(path)       -> array of int 0..255 (byte-exact; NUL-safe)
+ * fs.write_bytes(path, b)   -> null (b = array of int 0..255)
  * fs.exists(path)           -> boolean
  * fs.list(path)             -> array of maps: { name, type, size }
  * fs.mkdir(path)            -> null (creates parents, like mkdir -p)
@@ -238,6 +240,97 @@ static Object* fs_append(Object* args) {
     return object_null_new();
 }
 
+/* fs.read_bytes(path) → array of int 0..255 (byte-exact file read).
+ *
+ * read_file/append/write are string-based and C-string terminated, so a
+ * binary artifact (MZX container, ELF object) cannot round-trip through
+ * them: every NUL byte truncates. read_bytes/write_bytes are the byte
+ * counterpart of the existing text pair, returning/taking arrays of byte
+ * ints — the same value shape the `hash` module already uses for digest
+ * inputs/outputs — under the same path sandbox as every other fs call.
+ * (Stage 5 substrate extension: see docs/tera/STAGE5_SOURCE_AUDIT.md §4.1.) */
+static Object* fs_read_bytes(Object* args) {
+    const char* path = mz_arg_string(args, 0);
+    if (!path) return mz_errorf("fs.read_bytes(path): path must be a string");
+    char errbuf[512];
+    char* abs = mz_fs_resolve(path, errbuf, sizeof(errbuf));
+    if (!abs) return object_error_new(errbuf);
+    FILE* f = fopen(abs, "rb");
+    if (!f) {
+        Object* e = mz_errorf("fs.read_bytes: cannot open '%s': %s", path, strerror(errno));
+        free(abs);
+        return e;
+    }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        free(abs);
+        return mz_errorf("fs.read_bytes: cannot stat '%s'", path);
+    }
+    fseek(f, 0, SEEK_SET);
+    Object* out = object_array_new((size_t)size);
+    unsigned char* buf = static_cast<unsigned char*>(malloc((size_t)size ? (size_t)size : 1));
+    if (!buf) {
+        fclose(f);
+        free(abs);
+        return mz_errorf("fs.read_bytes: out of memory");
+    }
+    size_t rd = size ? fread(buf, 1, (size_t)size, f) : 0;
+    fclose(f);
+    if (rd != (size_t)size) {
+        free(buf);
+        free(abs);
+        return mz_errorf("fs.read_bytes: short read on '%s'", path);
+    }
+    for (long i = 0; i < size; i++) {
+        out->as.array.elements[i] = object_int_new((int)buf[i]);
+    }
+    free(buf);
+    free(abs);
+    return out;
+}
+
+/* fs.write_bytes(path, bytes) → null (bytes = array of int 0..255). */
+static Object* fs_write_bytes(Object* args) {
+    const char* path = mz_arg_string(args, 0);
+    if (!path) return mz_errorf("fs.write_bytes(path, bytes): path must be a string");
+    Object* arr = args && args->as.array.count >= 2 ? args->as.array.elements[1] : NULL;
+    if (!arr || arr->type != OBJ_ARRAY) {
+        return mz_errorf("fs.write_bytes(path, bytes): bytes must be an array of int 0..255");
+    }
+    char errbuf[512];
+    char* abs = mz_fs_resolve(path, errbuf, sizeof(errbuf));
+    if (!abs) return object_error_new(errbuf);
+    size_t n = arr->as.array.count;
+    unsigned char* buf = static_cast<unsigned char*>(malloc(n ? n : 1));
+    if (!buf) {
+        free(abs);
+        return mz_errorf("fs.write_bytes: out of memory");
+    }
+    for (size_t i = 0; i < n; i++) {
+        Object* el = arr->as.array.elements[i];
+        if (!el || el->type != OBJ_INT || el->as.int_val < 0 || el->as.int_val > 255) {
+            free(buf);
+            free(abs);
+            return mz_errorf("fs.write_bytes: byte %zu is not an int in 0..255", i);
+        }
+        buf[i] = (unsigned char)el->as.int_val;
+    }
+    FILE* f = fopen(abs, "wb");
+    if (!f) {
+        Object* e = mz_errorf("fs.write_bytes: cannot open '%s' for writing: %s", path, strerror(errno));
+        free(buf);
+        free(abs);
+        return e;
+    }
+    if (n) fwrite(buf, 1, n, f);
+    fclose(f);
+    free(buf);
+    free(abs);
+    return object_null_new();
+}
+
 static Object* fs_exists(Object* args) {
     const char* path = mz_arg_string(args, 0);
     if (!path) return mz_errorf("fs.exists(path): path must be a string");
@@ -416,6 +509,8 @@ Object* mz_fs_module(void) {
     env_set(menv, "read", object_builtin_new_fn("read", fs_read));
     env_set(menv, "write", object_builtin_new_fn("write", fs_write));
     env_set(menv, "append", object_builtin_new_fn("append", fs_append));
+    env_set(menv, "read_bytes", object_builtin_new_fn("read_bytes", fs_read_bytes));
+    env_set(menv, "write_bytes", object_builtin_new_fn("write_bytes", fs_write_bytes));
     env_set(menv, "exists", object_builtin_new_fn("exists", fs_exists));
     env_set(menv, "list", object_builtin_new_fn("list", fs_list));
     env_set(menv, "mkdir", object_builtin_new_fn("mkdir", fs_mkdir));

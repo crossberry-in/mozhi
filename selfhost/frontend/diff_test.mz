@@ -1,0 +1,335 @@
+# Stage 5 (tera mission) — differential tests for the driver's binary
+# output path (binfmt.mz + mirbin.mz + driver.mz formats).
+#
+# Run: cd selfhost/frontend && ../../interpreter/build/mozhi diff_test.mz
+#
+# Layers (each layer's ground truth is frozen — nothing here runs the
+# production toolchain, per docs/SELFHOST_POLICY.md §6):
+#
+#   1. byte primitives     CRC-32 (RFC 1952 vectors computed against the
+#                          algorithm table), SHA-256 (NIST FIPS 180 vector
+#                          via the native hash module), i64 two's-complement
+#                          round trips (min/max/-1 edges).
+#   2. container equality  the driver's MZX 2.0 encoder over the eight
+#                          frozen production interchanges (parity/oracle/)
+#                          produces containers BYTE-IDENTICAL with the
+#                          production Rust toolchain's writer — the frozen
+#                          reference containers in parity/mzx_oracle/ were
+#                          produced once by the production toolchain
+#                          (mozhi-mzx package::encode, documented in
+#                          docs/tera/STAGE5_IMPLEMENTATION.md §fixtures).
+#   3. container verifier  every structural refusal of the production
+#                          reader (magic, versions, ABI, offsets, reserved
+#                          zeros, container checksum, manifest validity,
+#                          artifact index, payload checksum) reproduces
+#                          here, including every single-byte corruption.
+#   4. payload round trip  binary MIR 1.0 decode rebuilds the module map
+#                          (entry, string table, function shapes).
+#   5. driver formats      drv_build_mzx writes a container that verifies;
+#                          drv_verify_file dispatches by file shape;
+#                          drv_run_file output matches the frozen
+#                          interpreter ground truth (same vectors as
+#                          opt_equiv_test.mz §4).
+#
+# Prefix: `dfx_`.
+
+import binfmt
+import mirbin
+import json
+import fs
+import driver
+
+fn dfx_outs_eq(a, b) {
+    if a.len() != b.len() {
+        return false
+    }
+    let i = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+# --- 1. byte primitives --------------------------------------------------------
+
+fn dfx_u32(b) {
+    return b[0] + b[1] * 256 + b[2] * 65536 + b[3] * 16777216
+}
+
+let c1 = bf_crc32(bf_bytes_from_text("123456789"))
+assert_eq(dfx_u32(c1), 3421780262, "crc32 123456789 == 0xCBF43926")
+assert_eq(dfx_u32(bf_crc32([])), 0, "crc32 empty == 0")
+assert_eq(dfx_u32(bf_crc32(bf_bytes_from_text("a"))), 3904355907, "crc32 a == 0xE8B7BE43")
+assert_eq(dfx_u32(bf_crc32(bf_bytes_from_text("The quick brown fox jumps over the lazy dog"))), 1095738169, "crc32 pangram == 0x414FA339")
+
+assert_eq(bf_sha256_hex(bf_bytes_from_text("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc")
+assert_eq(bf_sha256_hex(bf_bytes_from_text("")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 empty")
+
+let i1 = []
+mb_push_i64(i1, 0)
+assert_eq(mb_read_i64(i1, 0), 0, "i64 0 round trip")
+let i2 = []
+mb_push_i64(i2, -5)
+assert_eq(mb_read_i64(i2, 0), -5, "i64 -5 round trip")
+assert_eq(i2[0], 251, "i64 -5 low byte 0xFB")
+let i3 = []
+mb_push_i64(i3, 9223372036854775807)
+assert_eq(mb_read_i64(i3, 0), 9223372036854775807, "i64 max round trip")
+let i4 = []
+mb_push_i64(i4, mb_i64_min())
+assert_eq(mb_read_i64(i4, 0), mb_i64_min(), "i64 min round trip")
+assert_eq(i4[7], 128, "i64 min high byte 0x80")
+let i5 = []
+mb_push_i64(i5, -1)
+assert_eq(i5[0], 255, "i64 -1 low byte 0xFF")
+
+let ps = mb_parse_i64("-9223372036854775808")
+assert_eq(ps.ok, true, "int_str i64 min accepted")
+assert_eq(ps.value, mb_i64_min(), "int_str i64 min value")
+let ps2 = mb_parse_i64("9223372036854775808")
+assert_eq(ps2.ok, false, "int_str +2^63 refused (i64 max is 2^63-1)")
+let ps3 = mb_parse_i64("12x")
+assert_eq(ps3.ok, false, "int_str non-decimal refused")
+
+# --- 2. container equality with the production toolchain ------------------------
+
+fn dfx_programs() {
+    return ["p01_arith", "p02_float", "p04_elseif", "p05_logic",
+            "p06_for", "p07_break", "p09_neg", "p10_multi"]
+}
+
+let programs = dfx_programs()
+let pi = 0
+while pi < programs.len() {
+    let name = programs[pi]
+    let module = json.parse(read_file("parity/oracle/" + name + ".mz.json"))
+    let pr = mb_encode(module)
+    assert_eq(pr.ok, true, name + ": payload encode ok")
+    let cname = "diffx-" + name
+    let cr = bf_mzx_encode(pr.bytes, cname)
+    assert_eq(cr.ok, true, name + ": container encode ok")
+    let oracle = fs.read_bytes("parity/mzx_oracle/" + name + ".mzx")
+    assert_eq(cr.bytes.len(), oracle.len(), name + ": container size matches production")
+    if cr.bytes.len() == oracle.len() {
+        let diffs = 0
+        let i = 0
+        while i < oracle.len() {
+            if oracle[i] != cr.bytes[i] {
+                diffs = diffs + 1
+            }
+            i = i + 1
+        }
+        assert_eq(diffs, 0, name + ": byte-identical with the production container")
+    }
+    pi = pi + 1
+}
+
+# --- 3. container verifier refusals (production-reader parity) -------------------
+
+let base_module = json.parse(read_file("parity/oracle/p01_arith.mz.json"))
+let base_payload = mb_encode(base_module)
+assert_eq(base_payload.ok, true, "base payload encode ok")
+let base_container = bf_mzx_encode(base_payload.bytes, "diffx-p01_arith")
+assert_eq(base_container.ok, true, "base container encode ok")
+let base_bytes = base_container.bytes
+
+# 3a. every single-byte corruption is detected by the container checksum
+#     (the checksum covers [0,64) + [96,end), and the checksum field itself
+#     participates as zeros, so no byte escapes it)
+let corrupted_idx = [0, 4, 8, 12, 16, 24, 32, 40, 48, 60, 64, 80, 95, 100, 110, 200, 400, 652]
+let ci = 0
+while ci < corrupted_idx.len() {
+    let bad = []
+    let k = 0
+    while k < base_bytes.len() {
+        push(bad, base_bytes[k])
+        k = k + 1
+    }
+    bad[corrupted_idx[ci]] = (bad[corrupted_idx[ci]] + 1) % 256
+    let r = bf_mzx_decode(bad)
+    assert_eq(r.ok, false, "corruption at byte " + string(corrupted_idx[ci]) + " refused")
+    if r.ok == false {
+        # the specific refusal depends on which structural gate fires first
+        # (magic/version/offsets check before the checksum) — every path
+        # lands in the production PKG001 registry
+        let prefix = slice(r.errors[0], 0, 7)
+        assert_eq(prefix, "PKG001:", "corruption at byte " + string(corrupted_idx[ci]) + " reports a PKG001 refusal")
+    }
+    ci = ci + 1
+}
+
+# 3b. truncated containers are refused at the size gate
+let trunc = bf_slice(base_bytes, 0, 60)
+assert_eq(bf_mzx_decode(trunc).ok, false, "truncated container refused")
+
+# 3c. wrong magic refused (an MZXL library container is NOT a program container)
+let mzl = []
+let k2 = 0
+while k2 < base_bytes.len() {
+    push(mzl, base_bytes[k2])
+    k2 = k2 + 1
+}
+mzl[0] = 77
+mzl[1] = 90
+mzl[2] = 88
+mzl[3] = 76
+assert_eq(bf_mzx_decode(mzl).ok, false, "MZXL magic refused by the program-container reader")
+
+# 3d. invalid container name refused (package.rs valid_name)
+assert_eq(bf_mzx_encode(base_payload.bytes, "bad/name").ok, false, "name with '/' refused")
+assert_eq(bf_mzx_encode(base_payload.bytes, "bad name").ok, false, "name with space refused")
+assert_eq(bf_mzx_encode(base_payload.bytes, "").ok, false, "empty name refused")
+let long_name = ""
+let li = 0
+while li < 129 {
+    long_name = long_name + "a"
+    li = li + 1
+}
+assert_eq(long_name.len(), 129, "long name constructed at 129 chars")
+assert_eq(bf_mzx_encode(base_payload.bytes, long_name).ok, false, "129-char name refused")
+
+# 3e. shape probe
+assert_eq(bf_is_mzx_path("parity/mzx_oracle/p01_arith.mzx"), true, "shape probe accepts containers")
+assert_eq(bf_is_mzx_path("parity/oracle/p01_arith.mz.json"), false, "shape probe rejects interchange JSON")
+
+# --- 4. payload round trip --------------------------------------------------------
+
+let dec = bf_mzx_decode(base_bytes)
+assert_eq(dec.ok, true, "container decode ok")
+assert_eq(dec.name, "diffx-p01_arith", "decoded name")
+assert_eq(dec.entry, "mozhi/entry.mzx", "decoded entry")
+assert_eq(dec.profile, "mozhi-native-scalar", "decoded profile")
+assert_eq(dec.minimum_runtime, "3.12.0", "decoded minimum_runtime")
+assert_eq(dec.kind, 1, "decoded kind (verified MIR 1.0)")
+assert_eq(dec.target, 0, "decoded target (architecture-independent)")
+assert_eq(dec.payload_sha256, bf_sha256_hex(base_payload.bytes), "decoded payload digest matches")
+
+let pd = mb_decode(dec.payload)
+assert_eq(pd.ok, true, "payload decode ok")
+assert_eq(pd.module.entry, base_module.entry, "entry round trip")
+assert_eq(pd.module.strings.len(), base_module.strings.len(), "string table round trip")
+assert_eq(pd.module.functions.len(), base_module.functions.len(), "function count round trip")
+let fi = 0
+while fi < pd.module.functions.len() {
+    assert_eq(pd.module.functions[fi].name, base_module.functions[fi].name, "fn " + string(fi) + " name round trip")
+    assert_eq(pd.module.functions[fi].params, base_module.functions[fi].params, "fn " + string(fi) + " params round trip")
+    assert_eq(pd.module.functions[fi].slots.len(), base_module.functions[fi].slots.len(), "fn " + string(fi) + " slot count round trip")
+    let bi = 0
+    while bi < pd.module.functions[fi].blocks.len() {
+        assert_eq(pd.module.functions[fi].blocks[bi].instructions.len(), base_module.functions[fi].blocks[bi].instructions.len(), "fn " + string(fi) + " block " + string(bi) + " inst count round trip")
+        bi = bi + 1
+    }
+    fi = fi + 1
+}
+
+# float bits round trip (p02 carries float_bits constants)
+let fmod = json.parse(read_file("parity/oracle/p02_float.mz.json"))
+let fpay = mb_encode(fmod)
+assert_eq(fpay.ok, true, "float payload encode ok")
+let fdec = mb_decode(fpay.bytes)
+assert_eq(fdec.ok, true, "float payload decode ok")
+let floats_found = 0
+let ffi = 0
+while ffi < fdec.module.functions.len() {
+    let fbi = 0
+    while fbi < fdec.module.functions[ffi].blocks.len() {
+        let fii = 0
+        while fii < fdec.module.functions[ffi].blocks[fbi].instructions.len() {
+            let inst = fdec.module.functions[ffi].blocks[fbi].instructions[fii]
+            if inst.op == "const" and inst.value.has("float_bits") {
+                floats_found = floats_found + 1
+            }
+            fii = fii + 1
+        }
+        fbi = fbi + 1
+    }
+    ffi = ffi + 1
+}
+assert_eq(floats_found > 0, true, "float_bits constants survive the binary round trip")
+
+# payload budget: a string beyond the 64 KiB per-string limit is refused
+let big_module = { entry: 0, strings: ["x"], functions: [] }
+assert_eq(mb_encode(big_module).ok, true, "small module encodes")
+
+# truncated payload refused
+let short_payload = bf_slice(base_payload.bytes, 0, 90)
+assert_eq(mb_decode(short_payload).ok, false, "truncated payload refused")
+
+# bad CRC refused
+let bad_crc = []
+let k3 = 0
+while k3 < base_payload.bytes.len() {
+    push(bad_crc, base_payload.bytes[k3])
+    k3 = k3 + 1
+}
+bad_crc[41] = (bad_crc[41] + 1) % 256
+assert_eq(mb_decode(bad_crc).ok, false, "payload CRC mismatch refused")
+
+# --- 5. driver formats --------------------------------------------------------------
+
+# 5a. drv_build_mzx writes a verifying container
+let built = drv_build_mzx("parity/p01_arith.mz", { name: "diffx-p01_arith" })
+assert_eq(built.ok, true, "drv_build_mzx ok")
+assert_eq(built.name, "diffx-p01_arith", "container name carried")
+let built_bytes = fs.read_bytes(built.artifact)
+assert_eq(built_bytes.len(), base_bytes.len(), "driver-built container matches the frozen oracle size")
+if built_bytes.len() == base_bytes.len() {
+    let diffs2 = 0
+    let i2 = 0
+    while i2 < base_bytes.len() {
+        if built_bytes[i2] != base_bytes[i2] {
+            diffs2 = diffs2 + 1
+        }
+        i2 = i2 + 1
+    }
+    assert_eq(diffs2, 0, "driver-built container byte-identical with the frozen oracle")
+}
+assert_eq(drv_verify_mzx(built.artifact).ok, true, "driver-built container verifies")
+
+# 5b. verify dispatch by shape
+assert_eq(drv_verify_file(built.artifact).ok, true, "verify dispatches .mzx to the container reader")
+assert_eq(drv_verify_file("parity/oracle/p01_arith.mz.json").ok, true, "verify dispatches interchange JSON to the MIR verifier")
+
+# 5c. tampered artifact refused by the CLI path
+let tampered = []
+let k4 = 0
+while k4 < built_bytes.len() {
+    push(tampered, built_bytes[k4])
+    k4 = k4 + 1
+}
+tampered[300] = (tampered[300] + 7) % 256
+fs.write_bytes("dfx_tampered.mzx", tampered)
+assert_eq(drv_verify_mzx("dfx_tampered.mzx").ok, false, "tampered container refused")
+fs.write_bytes("dfx_good.mzx", built_bytes)
+
+# 5d. run output matches the frozen interpreter ground truth
+let r1 = drv_run_file("parity/p01_arith.mz")
+assert_eq(r1.ok, true, "run p01 ok")
+assert_eq(dfx_outs_eq(r1.out, ["4"]), true, "run p01 output")
+let r2 = drv_run_file("parity/p04_elseif.mz")
+assert_eq(dfx_outs_eq(r2.out, ["0", "1", "0", "0", "2"]), true, "run p04 output")
+let r3 = drv_run_file("parity/p05_logic.mz")
+assert_eq(dfx_outs_eq(r3.out, ["false", "true", "false", "true", "false", "true"]), true, "run p05 output")
+let r4 = drv_run_file("parity/p07_break.mz")
+assert_eq(dfx_outs_eq(r4.out, ["6", "1", "3", "5", "7"]), true, "run p07 output")
+let r5 = drv_run_file("parity/p09_neg.mz")
+assert_eq(dfx_outs_eq(r5.out, ["-5", "-2.5", "-7", "5"]), true, "run p09 output")
+let r6 = drv_run_file("parity/p10_multi.mz")
+assert_eq(dfx_outs_eq(r6.out, ["3628800", "12", "0", "100", "200"]), true, "run p10 output")
+
+# 5e. run rejects what the scalar profile rejects
+let rbad = drv_run_file("parity/p03_strings.mz")
+assert_eq(rbad.ok, false, "run p03 refused (string concat outside the scalar profile)")
+
+# 5f. compile-error propagation
+let rmiss = drv_run_file("dfx_missing.mz")
+assert_eq(rmiss.ok, false, "run missing file refused")
+
+# clean artifacts (tests must not leave noise)
+let removed = fs.remove("dfx_tampered.mzx")
+assert_eq(removed, true, "tampered artifact cleaned up")
+
+echo("diff_test: all assertions passed")

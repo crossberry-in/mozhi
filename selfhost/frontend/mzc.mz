@@ -1,20 +1,33 @@
 # SHF stage 5 — self-hosted compiler CLI (mission Phase A: "compiler driver
-# in .mz behind the mz contract").
+# in .mz behind the mz contract"), extended by the stage-5 tera mission:
 #
 # Mirrors the production `mz` scalar-toolchain verbs (compiler/main):
 #   mozhi mzc.mz check  <file.mz>            compile + verify, no artifact
 #   mozhi mzc.mz build  <file.mz> [-o OUT] [-O0|-O1|-O2|-O3]
 #                                            compile [+ optimize] + emit
 #                                            the interchange v1 document
+#   mozhi mzc.mz build  <file.mz> --format mzx [--name NAME] [-o OUT]
+#                                            compile [+ optimize] + emit the
+#                                            MZX 2.0 program container
+#   mozhi mzc.mz build  <file.mz> --format bin --mode native
+#                          [--target x86_64|arm64|riscv64] [-o OUT]
+#                                            compile [+ optimize] -> native
+#                                            backend -> assembly -> cc
 #   mozhi mzc.mz export <file.mz> [-o OUT]   compile + emit (never optimized)
-#   mozhi mzc.mz verify <doc.mir.json>       re-load and verify an artifact
+#   mozhi mzc.mz verify <file>               re-load and verify an interchange
+#                                            document OR an .mzx container
+#                                            (dispatch on the file magic)
+#   mozhi mzc.mz inspect <file.mzx>          structural dump of a container
+#   mozhi mzc.mz run    <file.mz>            compile + verify + execute on the
+#                                            reference MIR evaluator
 #
 # Exit codes (production contract): 0 success, 1 diagnostic failure,
 # 2 CLI misuse (CLI003-class). CLI001 = unreadable input file.
 #
 # All logic lives in mzc_run(argv) -> {"code", "out"} so the test suite can
 # drive the exact CLI surface without spawning processes; main() only prints
-# and exits.
+# and exits. The C++ bootstrap executable remains available as the fallback
+# toolchain during migration (docs/tera/STAGE5_IMPLEMENTATION.md).
 #
 # Run (cwd = selfhost/frontend — the package's plain-import root):
 #   ../../interpreter/build/mozhi mzc.mz check parity/p01_arith.mz
@@ -26,7 +39,9 @@ import driver
 fn mcz_usage() {
     return [
         "mzc — self-hosted Mozhi compiler driver (SHF stage 5)",
-        "usage: mzc.mz check|build|export|verify <path> [-o OUT] [-O0|-O1|-O2|-O3]"
+        "usage: mzc.mz check|build|export|verify|inspect|run <path> [-o OUT] [-O0|-O1|-O2|-O3]",
+        "       mzc.mz build <path> --format mzx [--name NAME] [-o OUT] [-O<n>]",
+        "       mzc.mz build <path> --format bin --mode native [--target T] [-o OUT] [-O<n>]"
     ]
 }
 
@@ -41,7 +56,8 @@ fn mzc_tail(arr) {
     return out
 }
 
-# Parses [-o OUT] and [-O<n>] flags; returns [rest, opts, misuse_message].
+# Parses [-o OUT], [-O<n>], [--format F], [--mode M], [--target T],
+# [--name N] flags; returns [rest, opts, misuse_message].
 fn mzc_flags(args) {
     let rest = []
     let opts = {}
@@ -53,6 +69,38 @@ fn mzc_flags(args) {
                 return [rest, opts, "CLI003: -o requires an output path"]
             }
             opts["out"] = args[i + 1]
+            i = i + 2
+        } else if a == "--format" {
+            if i + 1 >= args.len() {
+                return [rest, opts, "CLI003: --format requires a value (interchange, mzx or bin)"]
+            }
+            let f = args[i + 1]
+            if f != "interchange" and f != "mzx" and f != "bin" {
+                return [rest, opts, "CLI003: unknown format '" + f + "' (supported: interchange, mzx, bin)"]
+            }
+            opts["format"] = f
+            i = i + 2
+        } else if a == "--mode" {
+            if i + 1 >= args.len() {
+                return [rest, opts, "CLI003: --mode requires a value (native or interpreter)"]
+            }
+            let m = args[i + 1]
+            if m != "native" and m != "interpreter" {
+                return [rest, opts, "CLI003: mode must be native or interpreter"]
+            }
+            opts["mode"] = m
+            i = i + 2
+        } else if a == "--target" {
+            if i + 1 >= args.len() {
+                return [rest, opts, "CLI003: --target requires a value (x86_64, arm64 or riscv64)"]
+            }
+            opts["target"] = args[i + 1]
+            i = i + 2
+        } else if a == "--name" {
+            if i + 1 >= args.len() {
+                return [rest, opts, "CLI003: --name requires a container name"]
+            }
+            opts["name"] = args[i + 1]
             i = i + 2
         } else if a.len() >= 2 and a[0] == "-" and a[1] == "O" {
             # "-O2" -> "O2"
@@ -83,7 +131,7 @@ fn mzc_run(argv) {
         return {"code": 2, "out": mcz_usage()}
     }
     let cmd = argv[0]
-    if cmd != "check" and cmd != "build" and cmd != "export" and cmd != "verify" {
+    if cmd != "check" and cmd != "build" and cmd != "export" and cmd != "verify" and cmd != "run" and cmd != "inspect" {
         return {"code": 2, "out": mcz_usage_err(cmd)}
     }
     let fr = mzc_flags(mzc_tail(argv))
@@ -101,15 +149,15 @@ fn mzc_run(argv) {
     }
 
     if cmd == "verify" {
-        let r = drv_verify_text(read_file(path))
-        if !r.ok {
-            return {"code": 1, "out": drv_render_like(r, path)}
-        }
-        let ver = "v1"
-        if r.stats.has("interchange_version") {
-            ver = "v" + string(r.stats["interchange_version"])
-        }
-        return {"code": 0, "out": ["verified: interchange " + ver]}
+        # dispatch on the file shape: MZX 2.0 containers verify through the
+        # container reader, interchange documents through the MIR verifier
+        return mzc_result(drv_verify_file(path))
+    }
+    if cmd == "inspect" {
+        return mzc_result(drv_inspect_mzx(path))
+    }
+    if cmd == "run" {
+        return mzc_result(drv_run_file(path))
     }
 
     let level = "O0"
@@ -119,6 +167,18 @@ fn mzc_run(argv) {
         opts["level"] = "O0"
     } else {
         opts["level"] = level
+    }
+    if cmd == "build" and opts.has("format") {
+        if opts.format == "mzx" {
+            return mzc_result(mzc_mzx_out(drv_build_mzx(path, opts)))
+        }
+        if opts.format == "bin" {
+            if !opts.has("mode") or opts.mode != "native" {
+                return {"code": 2, "out": ["CLI003: --format bin requires --mode native"]}
+            }
+            return mzc_result(drv_build_bin(path, opts))
+        }
+        # format interchange falls through to the default build below
     }
     let r = drv_build_file(path, opts)
     if !r.ok {
@@ -133,6 +193,24 @@ fn mzc_run(argv) {
         return {"code": 0, "out": ["built " + r.artifact + " (interchange v1, " + string(r.bytes) + " bytes)"]}
     }
     return {"code": 0, "out": ["exported " + r.artifact + " (interchange v1)"]}
+}
+
+# driver records carrying {code, out} (run/inspect/verify/bin) map straight
+# to CLI results; the exit code drives the process status
+fn mzc_result(r) {
+    return {"code": r.code, "out": r.out}
+}
+
+# MZX build result -> CLI lines (artifact path + size + container name)
+fn mzc_mzx_out(r) {
+    if !r.ok {
+        let name = ""
+        if r.artifact != null {
+            name = r.artifact
+        }
+        return {"code": 1, "out": drv_render_like(r, name)}
+    }
+    return {"code": 0, "out": ["built " + r.artifact + " (MZX 2.0, " + string(r.bytes) + " bytes, name '" + r.name + "')"]}
 }
 
 # Renders driver-result diagnostics with the CLI's file naming.

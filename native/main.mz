@@ -44,8 +44,67 @@ fn mzb_main() {
     if cmd == "build" {
         return mzb_build(a)
     }
+    if cmd == "linkcmd" {
+        return mzb_linkcmd(a)
+    }
     echo(mcfg_diag("USG001", "unknown command '" + cmd + "' — run 'help'"))
     return 1
+}
+
+# linkcmd <target> --asm <file.s> --out <file>
+#
+# Prints the versioned assemble/link contract (object_elf.mz
+# drv_assemble_link) for the requested target as a JSON record
+# {"program": ..., "args": [...]}, with the --asm/--out paths substituted
+# into the argument list. The stage-5 compiler driver (selfhost/frontend)
+# consumes this instead of holding its own copy of the contract, so the
+# cc command lines stay defined in exactly one place (the Rust CLI reads
+# the same table directly).
+fn mzb_linkcmd(a) {
+    let target = ""
+    let asm = ""
+    let out = ""
+    let i = 1
+    while i < a.len() {
+        let t = a[i]
+        if t == "--asm" {
+            asm = a[i + 1]
+            i = i + 2
+        } else if t == "--out" {
+            out = a[i + 1]
+            i = i + 2
+        } else if t == "--target" {
+            target = a[i + 1]
+            i = i + 2
+        } else {
+            target = t
+            i = i + 1
+        }
+    }
+    if !mcfg_target_supported(target) {
+        echo(mcfg_diag("NAT001", "unsupported target '" + target + "' (supported: arm64, x86_64, riscv64)"))
+        return 1
+    }
+    if asm == "" or out == "" {
+        echo(mcfg_diag("USG001", "linkcmd needs --asm <file.s> and --out <file>"))
+        return 1
+    }
+    let contract = drv_assemble_link(target, asm, out)
+    if contract.program == "" {
+        echo(mcfg_diag("NAT001", "unsupported target '" + target + "'"))
+        return 1
+    }
+    let args_json = ""
+    let k = 0
+    while k < contract.args.len() {
+        if k > 0 {
+            args_json = args_json + ","
+        }
+        args_json = args_json + "\"" + contract.args[k] + "\""
+        k = k + 1
+    }
+    echo("{\"program\":\"" + contract.program + "\",\"args\":[" + args_json + "]}")
+    return 0
 }
 
 fn mzb_help() {
@@ -54,6 +113,8 @@ fn mzb_help() {
     echo("Commands:")
     echo("  build <file.mir.json> --target arm64|x86_64|riscv64 --opt O0|O1|O2|O3 --out <file.s>")
     echo("      Verify the interchange, optimize, select, allocate, emit assembly.")
+    echo("  linkcmd <target> --asm <file.s> --out <file>")
+    echo("      Print the versioned assemble/link contract (JSON) for a target.")
     echo("  verify <file.mir.json>")
     echo("      Validate the interchange and re-run the full MIR verifier.")
     echo("  selftest")

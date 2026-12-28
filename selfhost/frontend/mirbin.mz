@@ -1,0 +1,779 @@
+# mirbin.mz — binary MIR 1.0 payload writer/reader in Mozhi (stage 5
+# mission, driver workstream S3).
+#
+# The MZX 2.0 program container carries one verified scalar MIR 1.0 module
+# in the compact binary form of compiler/mir/src/lib.rs (the "legacy MIR
+# 1.0" encoder) — NOT the interchange JSON. This module converts between
+# the driver's in-memory module map (the structure ml_lower produces,
+# ml_to_interchange serializes) and those exact bytes:
+#
+#   header (72)  "MZX\0" u16(1,0) u32(48) u32(abi=1) u32(0) u32(1)
+#                u64(48) u64(total) u32(crc) u32(0) u32(1) u32(0)
+#                u64(72) u64(total-72)
+#   body         u32 entry · strings (u32 count, each u32 len + UTF-8)
+#                · functions (u32 count, each: name string, u32 params,
+#                  u32 slot count + 1 tag byte each [Number 0, Bool 1,
+#                  String 2], u32 block count, each: u32 inst count,
+#                  instructions, terminator)
+#   instructions tag byte: const 0 (u32 dst, u8 value tag [int 0 u64 |
+#                  float 1 u64 bits | bool 2 u8 | string 3 u32 index]),
+#                  copy 1 (dst, src), binary 2 (dst, u8 op [add 0 … ge 10],
+#                  lhs, rhs), truthy 3, not 4, neg 5, call 6 (dst, fn,
+#                  argc, args…), print 7 (src)
+#   terminators  return 0 (slot), jump 1 (block), branch 2 (cond, yes, no)
+#   crc32        IEEE over the whole payload with bytes 40..44 zero (the
+#                Rust crc32 skips that field); written LE at 40..44
+#
+# Byte-for-byte compatibility with the production writer is asserted by
+# diff_test.mz against containers built by the production Rust toolchain.
+#
+# Signed i64 constants: the interchange carries JSON ints (exact < 2^53)
+# and int_str decimals (exact up to the i64 range). Emission of a negative
+# i64 goes magnitude → two's-complement negation (byte-wise, exact); a
+# constant outside the i64 range is REFUSED with MZX001 (the binary format
+# has no wider representation — documented, never truncated).
+#
+# Prefix: `mb_`.
+
+import binfmt
+
+fn mb_max_file() { return 1073741824 }      # 1 << 30
+fn mb_max_string() { return 65536 }
+fn mb_max_string_bytes() { return 1048576 } # 1 << 20
+fn mb_max_strings() { return 1024 }
+fn mb_max_functions() { return 256 }
+fn mb_max_params() { return 32 }
+fn mb_max_slots() { return 256 }
+fn mb_max_blocks() { return 4096 }
+fn mb_max_insts() { return 100000 }
+
+# binary op name -> opcode byte (matches the Rust Bin enum order)
+fn mb_bin_op(name) {
+    if name == "add" { return 0 }
+    if name == "sub" { return 1 }
+    if name == "mul" { return 2 }
+    if name == "div" { return 3 }
+    if name == "rem" { return 4 }
+    if name == "eq" { return 5 }
+    if name == "ne" { return 6 }
+    if name == "lt" { return 7 }
+    if name == "le" { return 8 }
+    if name == "gt" { return 9 }
+    if name == "ge" { return 10 }
+    return -1
+}
+
+fn mb_slot_tag(t) {
+    if t == "Number" { return 0 }
+    if t == "Bool" { return 1 }
+    if t == "String" { return 2 }
+    return -1
+}
+
+# decimal string -> {ok, value, err}; exact within the i64 range, refused
+# outside it (overflow detection during digit accumulation)
+fn mb_i64_max() { return 9223372036854775807 }
+fn mb_i64_min() { return 0 - 9223372036854775807 - 1 }
+fn mb_parse_i64(s) {
+    if s.len() == 0 {
+        return { ok: false, value: 0, err: "empty integer" }
+    }
+    let neg = false
+    let i = 0
+    if ord(s, 0) == 45 {
+        neg = true
+        i = 1
+    }
+    if i >= s.len() {
+        return { ok: false, value: 0, err: "no digits" }
+    }
+    let acc = 0
+    while i < s.len() {
+        let d = ord(s, i) - 48
+        if d < 0 or d > 9 {
+            return { ok: false, value: 0, err: "non-decimal digit in '" + s + "'" }
+        }
+        # acc * 10 + d must stay <= 2^63-1 (and 2^63 for the negative edge,
+        # which the magnitude path represents exactly)
+        let cap = mb_i64_max()
+        if neg and acc == 922337203685477580 and d == 8 {
+            # magnitude 2^63 = |i64 min|: representable via magnitude bytes
+            acc = acc * 10 + d
+            i = i + 1
+            if i < s.len() {
+                return { ok: false, value: 0, err: "integer out of i64 range: '" + s + "'" }
+            }
+            return { ok: true, value: mb_i64_min(), err: "" }
+        }
+        if acc > (cap - d) / 10 {
+            return { ok: false, value: 0, err: "integer out of i64 range: '" + s + "'" }
+        }
+        acc = acc * 10 + d
+        i = i + 1
+    }
+    if neg {
+        acc = -acc
+    }
+    return { ok: true, value: acc, err: "" }
+}
+
+# i64 -> 8-byte LE (two's complement): magnitude bytes, then negate when
+# the value is negative (invert + add 1, byte-wise with carry). i64 min is
+# special-cased: its magnitude (2^63) does not fit back into i64, so the
+# exact byte pattern is emitted directly (never silently wrapped).
+fn mb_push_i64(b, v) {
+    let bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+    if v == mb_i64_min() {
+        bytes[7] = 128
+    } else {
+        let mag = v
+        if v < 0 {
+            mag = -v
+        }
+        let k = 0
+        while k < 8 {
+            bytes[k] = mag / bf_pow256(k) % 256
+            k = k + 1
+        }
+        if v < 0 {
+            # two's complement: invert every byte, add 1 with carry
+            let carry = 1
+            let k2 = 0
+            while k2 < 8 {
+                let inv = 255 - bytes[k2]
+                let s = inv + carry
+                bytes[k2] = s % 256
+                carry = s / 256
+                k2 = k2 + 1
+            }
+        }
+    }
+    let k3 = 0
+    while k3 < 8 {
+        push(b, bytes[k3])
+        k3 = k3 + 1
+    }
+    return null
+}
+
+# 8-byte LE -> i64 (sign-extend when byte 7 has the high bit)
+fn mb_read_i64(b, at) {
+    if b[at + 7] >= 128 {
+        # negative: magnitude = invert bytes, add 1
+        let mag = 0
+        let carry = 1
+        let k = 0
+        while k < 8 {
+            let inv = 255 - b[at + k]
+            let s = inv + carry
+            mag = mag + (s % 256) * bf_pow256(k)
+            carry = s / 256
+            k = k + 1
+        }
+        return -mag
+    }
+    return bf_rd64(b, at)
+}
+
+# --- encode ---------------------------------------------------------------------
+
+# module map (interchange shape) -> binary MIR 1.0 bytes.
+# The caller must have verified the module (mc_module) — encode assumes a
+# structurally valid scalar module and refuses out-of-profile shapes
+# (memory opcodes, unknown ops) with MZX001, mirroring the Rust encoder's
+# mzs010_gate / budget behavior.
+fn mb_encode(module) {
+    let body = []
+    bf_push_u32(body, module["entry"])
+    let strings = module["strings"]
+    if strings.len() > mb_max_strings() {
+        return { ok: false, errors: ["MZX001: count budget exceeded"], bytes: [] }
+    }
+    bf_push_u32(body, strings.len())
+    let total_str_bytes = 0
+    let si = 0
+    while si < strings.len() {
+        let raw = bf_bytes_from_text(strings[si])
+        if raw.len() > mb_max_string() {
+            return { ok: false, errors: ["MZX001: count budget exceeded"], bytes: [] }
+        }
+        total_str_bytes = total_str_bytes + raw.len()
+        if total_str_bytes > mb_max_string_bytes() {
+            return { ok: false, errors: ["MZX001: string budget exceeded"], bytes: [] }
+        }
+        bf_push_text(body, strings[si])
+        si = si + 1
+    }
+    let fns = module["functions"]
+    if fns.len() > mb_max_functions() {
+        return { ok: false, errors: ["MZX001: count budget exceeded"], bytes: [] }
+    }
+    bf_push_u32(body, fns.len())
+    let blocks_total = 0
+    let insts_total = 0
+    let fi = 0
+    while fi < fns.len() {
+        let f = fns[fi]
+        bf_push_text(body, f["name"])
+        if f["params"] > mb_max_params() {
+            return { ok: false, errors: ["MZX001: parameter budget exceeded"], bytes: [] }
+        }
+        bf_push_u32(body, f["params"])
+        let slots = f["slots"]
+        if slots.len() > mb_max_slots() {
+            return { ok: false, errors: ["MZX001: count budget exceeded"], bytes: [] }
+        }
+        bf_push_u32(body, slots.len())
+        let sk = 0
+        while sk < slots.len() {
+            let tag = mb_slot_tag(slots[sk])
+            if tag < 0 {
+                return { ok: false, errors: ["MZX001: invalid type"], bytes: [] }
+            }
+            push(body, tag)
+            sk = sk + 1
+        }
+        let blocks = f["blocks"]
+        if blocks.len() > mb_max_blocks() {
+            return { ok: false, errors: ["MZX001: count budget exceeded"], bytes: [] }
+        }
+        blocks_total = blocks_total + blocks.len()
+        if blocks_total > mb_max_blocks() {
+            return { ok: false, errors: ["MZX001: block budget exceeded"], bytes: [] }
+        }
+        bf_push_u32(body, blocks.len())
+        let bi = 0
+        while bi < blocks.len() {
+            let insts = blocks[bi]["instructions"]
+            insts_total = insts_total + insts.len()
+            if insts_total > mb_max_insts() {
+                return { ok: false, errors: ["MZX001: instruction budget exceeded"], bytes: [] }
+            }
+            bf_push_u32(body, insts.len())
+            let ii = 0
+            while ii < insts.len() {
+                let e = mb_write_inst(body, insts[ii])
+                if e != "" {
+                    return { ok: false, errors: [e], bytes: [] }
+                }
+                ii = ii + 1
+            }
+            let te = mb_write_term(body, blocks[bi]["term"])
+            if te != "" {
+                return { ok: false, errors: [te], bytes: [] }
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    let total = 72 + body.len()
+    if total > mb_max_file() {
+        return { ok: false, errors: ["MZX001: file budget exceeded"], bytes: [] }
+    }
+    let out = []
+    let k = 0
+    while k < 72 {
+        push(out, 0)
+        k = k + 1
+    }
+    out = bf_concat(out, body)
+    out[0] = 77
+    out[1] = 90
+    out[2] = 88
+    out[3] = 0
+    bf_put_u32(out, 4, 1)                      # format major 1 (u16) + minor 0
+    bf_put_u32(out, 8, 48)                     # header dir offset (u32) + abi
+    bf_put_u32(out, 12, 1)
+    bf_put_u32(out, 16, 0)                     # feature count 0 (u32) + count 1
+    bf_put_u32(out, 20, 1)
+    bf_push_u64_into(out, 24, 48)              # header size (u64)
+    bf_push_u64_into(out, 32, total)           # total payload size
+    # 40..44 crc slot (zero during the checksum pass), 44..48 reserved
+    bf_put_u32(out, 44, 0)
+    bf_put_u32(out, 48, 1)
+    bf_put_u32(out, 52, 0)
+    bf_push_u64_into(out, 56, 72)              # section offset
+    bf_push_u64_into(out, 64, total - 72)      # section size
+    # crc32 over the payload with bytes 40..44 zero (the Rust crc32 skips
+    # that field while streaming)
+    let zeroed = bf_slice(out, 0, 40)
+    let zeros = [0, 0, 0, 0]
+    let rest = bf_slice(out, 44, out.len())
+    let crc = bf_crc32(bf_concat(bf_concat(zeroed, zeros), rest))
+    let ci = 0
+    while ci < 4 {
+        out[40 + ci] = crc[ci]
+        ci = ci + 1
+    }
+    return { ok: true, errors: [], bytes: out }
+}
+
+# one instruction -> bytes appended to b; returns "" or an MZX001 error
+fn mb_write_inst(b, inst) {
+    let op = inst["op"]
+    if op == "const" {
+        push(b, 0)
+        bf_push_u32(b, inst["dst"])
+        let v = inst["value"]
+        if v.has("int") {
+            push(b, 0)
+            mb_push_i64(b, v["int"])
+            return ""
+        }
+        if v.has("int_str") {
+            let p = mb_parse_i64(v["int_str"])
+            if !p.ok {
+                return "MZX001: " + p.err
+            }
+            push(b, 0)
+            mb_push_i64(b, p.value)
+            return ""
+        }
+        if v.has("float_bits") {
+            push(b, 1)
+            # the 16-hex-digit field is MSB-first; the u64 field is LE
+            let msb = bf_hex_to_bytes(v["float_bits"])
+            let k = 7
+            while k >= 0 {
+                push(b, msb[k])
+                k = k - 1
+            }
+            return ""
+        }
+        if v.has("bool") {
+            push(b, 2)
+            if v["bool"] {
+                push(b, 1)
+            } else {
+                push(b, 0)
+            }
+            return ""
+        }
+        # string index
+        push(b, 3)
+        bf_push_u32(b, v["string"])
+        return ""
+    }
+    if op == "copy" {
+        push(b, 1)
+        bf_push_u32(b, inst["dst"])
+        bf_push_u32(b, inst["src"])
+        return ""
+    }
+    if mb_is_bin(op) {
+        push(b, 2)
+        bf_push_u32(b, inst["dst"])
+        push(b, mb_bin_op(op))
+        bf_push_u32(b, inst["lhs"])
+        bf_push_u32(b, inst["rhs"])
+        return ""
+    }
+    if op == "truthy" {
+        push(b, 3)
+        bf_push_u32(b, inst["dst"])
+        bf_push_u32(b, inst["src"])
+        return ""
+    }
+    if op == "not" {
+        push(b, 4)
+        bf_push_u32(b, inst["dst"])
+        bf_push_u32(b, inst["src"])
+        return ""
+    }
+    if op == "neg" {
+        push(b, 5)
+        bf_push_u32(b, inst["dst"])
+        bf_push_u32(b, inst["src"])
+        return ""
+    }
+    if op == "call" {
+        push(b, 6)
+        bf_push_u32(b, inst["dst"])
+        bf_push_u32(b, inst["function"])
+        let args = inst["args"]
+        bf_push_u32(b, args.len())
+        let ai = 0
+        while ai < args.len() {
+            bf_push_u32(b, args[ai])
+            ai = ai + 1
+        }
+        return ""
+    }
+    if op == "print" {
+        push(b, 7)
+        bf_push_u32(b, inst["src"])
+        return ""
+    }
+    # memory-bearing opcodes have no MZX scalar representation (the Rust
+    # encoder refuses them with MZS010 — the mzs010_gate) — refused here
+    # with the same family so no profile violation can silently serialize
+    if op == "move" or op == "drop" or op == "alloc_owned" or op == "borrow_shared" or op == "borrow_mut" or op == "read_ref" or op == "end_borrow" {
+        return "MZX001: memory-bearing MIR is not supported by the MZX scalar profile"
+    }
+    return "MZX001: unsupported instruction opcode '" + op + "'"
+}
+
+fn mb_is_bin(op) {
+    if op == "add" or op == "sub" or op == "mul" or op == "div" or op == "rem" { return true }
+    if op == "eq" or op == "ne" or op == "lt" or op == "le" { return true }
+    if op == "gt" or op == "ge" { return true }
+    return false
+}
+
+fn mb_write_term(b, t) {
+    if t["op"] == "return" {
+        push(b, 0)
+        bf_push_u32(b, t["slot"])
+        return ""
+    }
+    if t["op"] == "jump" {
+        push(b, 1)
+        bf_push_u32(b, t["block"])
+        return ""
+    }
+    if t["op"] == "branch" {
+        push(b, 2)
+        bf_push_u32(b, t["cond"])
+        bf_push_u32(b, t["yes"])
+        bf_push_u32(b, t["no"])
+        return ""
+    }
+    return "MZX001: unsupported terminator '" + string(t["op"]) + "'"
+}
+
+# --- decode ---------------------------------------------------------------------
+
+# binary MIR 1.0 -> module map. Full structural validation (header, section
+# directory, crc32, budgets, bounds). Strings are reconstructed as ASCII
+# protocol text; bytes >= 128 are escaped \xNN so inspection never invents
+# characters (the payload corpus is ASCII; documented limitation).
+fn mb_decode(bytes) {
+    if bytes.len() < 72 or bytes.len() > mb_max_file() {
+        return { ok: false, errors: ["MZX001: invalid file size"] }
+    }
+    if bytes[0] != 77 or bytes[1] != 90 or bytes[2] != 88 or bytes[3] != 0 {
+        return { ok: false, errors: ["MZX001: unsupported header/version/ABI/features"] }
+    }
+    if bf_rd16(bytes, 4) != 1 or bf_rd16(bytes, 6) != 0 {
+        return { ok: false, errors: ["MZX001: unsupported header/version/ABI/features"] }
+    }
+    if bf_rd32(bytes, 8) != 48 or bf_rd32(bytes, 12) != 1 or bf_rd32(bytes, 16) != 0 or bf_rd32(bytes, 20) != 1 {
+        return { ok: false, errors: ["MZX001: unsupported header/version/ABI/features"] }
+    }
+    if bf_rd64(bytes, 24) != 48 or bf_rd64(bytes, 32) != bytes.len() {
+        return { ok: false, errors: ["MZX001: unsupported header/version/ABI/features"] }
+    }
+    if bf_rd32(bytes, 44) != 0 or bf_rd32(bytes, 48) != 1 or bf_rd32(bytes, 52) != 0 {
+        return { ok: false, errors: ["MZX001: invalid section directory"] }
+    }
+    if bf_rd64(bytes, 56) != 72 or bf_rd64(bytes, 64) != bytes.len() - 72 {
+        return { ok: false, errors: ["MZX001: invalid section directory"] }
+    }
+    let crc = bf_rd32(bytes, 40)
+    let zeroed = bf_slice(bytes, 0, 40)
+    let zeros = [0, 0, 0, 0]
+    let rest = bf_slice(bytes, 44, bytes.len())
+    let actual = bf_crc32(bf_concat(bf_concat(zeroed, zeros), rest))
+    let expect = actual[0] + actual[1] * 256 + actual[2] * 65536 + actual[3] * 16777216
+    if crc != expect {
+        return { ok: false, errors: ["MZX001: checksum mismatch (not a signature)"] }
+    }
+    let pos = 72
+    let entry = bf_rd32(bytes, pos)
+    pos = pos + 4
+    let ns = mb_count(bytes, pos, mb_max_strings())
+    if ns.err != "" {
+        return { ok: false, errors: [ns.err] }
+    }
+    pos = ns.pos
+    let strings = []
+    let str_bytes_total = 0
+    let si = 0
+    while si < ns.n {
+        let s = mb_read_string(bytes, pos)
+        if s.err != "" {
+            return { ok: false, errors: [s.err] }
+        }
+        str_bytes_total = str_bytes_total + s.rawlen
+        if str_bytes_total > mb_max_string_bytes() {
+            return { ok: false, errors: ["MZX001: string budget exceeded"] }
+        }
+        push(strings, s.text)
+        pos = s.pos
+        si = si + 1
+    }
+    let nf = mb_count(bytes, pos, mb_max_functions())
+    if nf.err != "" {
+        return { ok: false, errors: [nf.err] }
+    }
+    pos = nf.pos
+    let fns = []
+    let blocks_total = 0
+    let insts_total = 0
+    let fi = 0
+    while fi < nf.n {
+        let name = mb_read_string(bytes, pos)
+        if name.err != "" {
+            return { ok: false, errors: [name.err] }
+        }
+        pos = name.pos
+        let params = bf_rd32(bytes, pos)
+        pos = pos + 4
+        if params > mb_max_params() {
+            return { ok: false, errors: ["MZX001: parameter budget exceeded"] }
+        }
+        let nsl = mb_count(bytes, pos, mb_max_slots())
+        if nsl.err != "" {
+            return { ok: false, errors: [nsl.err] }
+        }
+        pos = nsl.pos
+        let slots = []
+        let sk = 0
+        while sk < nsl.n {
+            let t = bytes[pos]
+            if t == 0 {
+                push(slots, "Number")
+            } else if t == 1 {
+                push(slots, "Bool")
+            } else if t == 2 {
+                push(slots, "String")
+            } else {
+                return { ok: false, errors: ["MZX001: invalid type"] }
+            }
+            pos = pos + 1
+            sk = sk + 1
+        }
+        let nb = mb_count(bytes, pos, mb_max_blocks())
+        if nb.err != "" {
+            return { ok: false, errors: [nb.err] }
+        }
+        pos = nb.pos
+        blocks_total = blocks_total + nb.n
+        if blocks_total > mb_max_blocks() {
+            return { ok: false, errors: ["MZX001: block budget exceeded"] }
+        }
+        let blocks = []
+        let bi = 0
+        while bi < nb.n {
+            let ni = mb_count(bytes, pos, mb_max_insts())
+            if ni.err != "" {
+                return { ok: false, errors: [ni.err] }
+            }
+            pos = ni.pos
+            insts_total = insts_total + ni.n
+            if insts_total > mb_max_insts() {
+                return { ok: false, errors: ["MZX001: instruction budget exceeded"] }
+            }
+            let insts = []
+            let ii = 0
+            while ii < ni.n {
+                let r = mb_read_inst(bytes, pos)
+                if r.err != "" {
+                    return { ok: false, errors: [r.err] }
+                }
+                push(insts, r.inst)
+                pos = r.pos
+                ii = ii + 1
+            }
+            let tr = mb_read_term(bytes, pos)
+            if tr.err != "" {
+                return { ok: false, errors: [tr.err] }
+            }
+            push(blocks, { instructions: insts, term: tr.term })
+            pos = tr.pos
+            bi = bi + 1
+        }
+        push(fns, { name: name.text, params: params, slots: slots, blocks: blocks })
+        fi = fi + 1
+    }
+    return { ok: true, errors: [], module: { entry: entry, strings: strings, functions: fns } }
+}
+
+fn mb_count(bytes, pos, max) {
+    if pos + 4 > bytes.len() {
+        return { n: 0, pos: pos, err: "MZX001: truncated/overflowed input" }
+    }
+    let n = bf_rd32(bytes, pos)
+    if n > max or pos + 4 + n > bytes.len() {
+        return { n: 0, pos: pos, err: "MZX001: count budget exceeded" }
+    }
+    return { n: n, pos: pos + 4, err: "" }
+}
+
+fn mb_read_string(bytes, pos) {
+    let c = mb_count(bytes, pos, mb_max_string())
+    if c.err != "" {
+        return { text: "", rawlen: 0, pos: pos, err: c.err }
+    }
+    let raw = bf_slice(bytes, c.pos, c.pos + c.n)
+    return { text: mb_bytes_to_text(raw), rawlen: c.n, pos: c.pos + c.n, err: "" }
+}
+
+# ASCII bytes -> text; bytes >= 128 escape as \xNN (never invent characters)
+fn mb_bytes_to_text(raw) {
+    let out = ""
+    let i = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b < 32 or b > 126 {
+            out = out + "\\x" + bf_hex_digit(b / 16) + bf_hex_digit(b % 16)
+        } else {
+            out = out + char(b)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn mb_read_inst(bytes, pos) {
+    if pos >= bytes.len() {
+        return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+    }
+    let tag = bytes[pos]
+    pos = pos + 1
+    if tag == 7 {
+        # print carries only its source slot (no dst) — tag + u32
+        if pos + 4 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        return { inst: { op: "print", src: bf_rd32(bytes, pos) }, pos: pos + 4, err: "" }
+    }
+    if pos + 4 > bytes.len() {
+        return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+    }
+    let d = bf_rd32(bytes, pos)
+    pos = pos + 4
+    if tag == 0 {
+        if pos >= bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        let vt = bytes[pos]
+        pos = pos + 1
+        if vt == 0 {
+            if pos + 8 > bytes.len() {
+                return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+            }
+            let v = mb_read_i64(bytes, pos)
+            return { inst: { op: "const", dst: d, value: { int: v } }, pos: pos + 8, err: "" }
+        }
+        if vt == 1 {
+            if pos + 8 > bytes.len() {
+                return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+            }
+            # float bits rendered MSB-first like the interchange field
+            let s = ""
+            let k = 7
+            while k >= 0 {
+                s = s + bf_hex_digit(bytes[pos + k] / 16) + bf_hex_digit(bytes[pos + k] % 16)
+                k = k - 1
+            }
+            return { inst: { op: "const", dst: d, value: { float_bits: s } }, pos: pos + 8, err: "" }
+        }
+        if vt == 2 {
+            if pos >= bytes.len() {
+                return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+            }
+            let bv = bytes[pos]
+            if bv > 1 {
+                return { inst: null, pos: pos, err: "MZX001: noncanonical bool" }
+            }
+            return { inst: { op: "const", dst: d, value: { bool: bv == 1 } }, pos: pos + 1, err: "" }
+        }
+        if vt == 3 {
+            if pos + 4 > bytes.len() {
+                return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+            }
+            return { inst: { op: "const", dst: d, value: { string: bf_rd32(bytes, pos) } }, pos: pos + 4, err: "" }
+        }
+        return { inst: null, pos: pos, err: "MZX001: invalid constant" }
+    }
+    if tag == 1 {
+        if pos + 4 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        return { inst: { op: "copy", dst: d, src: bf_rd32(bytes, pos) }, pos: pos + 4, err: "" }
+    }
+    if tag == 2 {
+        if pos + 9 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        let opb = bytes[pos]
+        let names = ["add", "sub", "mul", "div", "rem", "eq", "ne", "lt", "le", "gt", "ge"]
+        if opb > 10 {
+            return { inst: null, pos: pos, err: "MZX001: invalid opcode" }
+        }
+        return { inst: { op: names[opb], dst: d, lhs: bf_rd32(bytes, pos + 1), rhs: bf_rd32(bytes, pos + 5) }, pos: pos + 9, err: "" }
+    }
+    if tag == 3 or tag == 4 or tag == 5 {
+        if pos + 4 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        let opname = "truthy"
+        if tag == 4 { opname = "not" }
+        if tag == 5 { opname = "neg" }
+        return { inst: { op: opname, dst: d, src: bf_rd32(bytes, pos) }, pos: pos + 4, err: "" }
+    }
+    if tag == 6 {
+        if pos + 8 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        let fnidx = bf_rd32(bytes, pos)
+        let argc = bf_rd32(bytes, pos + 4)
+        if argc > mb_max_params() {
+            return { inst: null, pos: pos, err: "MZX001: parameter budget exceeded" }
+        }
+        pos = pos + 8
+        if pos + argc * 4 > bytes.len() {
+            return { inst: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        let args = []
+        let ai = 0
+        while ai < argc {
+            push(args, bf_rd32(bytes, pos))
+            pos = pos + 4
+            ai = ai + 1
+        }
+        return { inst: { op: "call", dst: d, function: fnidx, args: args }, pos: pos, err: "" }
+    }
+    return { inst: null, pos: pos, err: "MZX001: invalid opcode" }
+}
+
+fn mb_read_term(bytes, pos) {
+    if pos >= bytes.len() {
+        return { term: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+    }
+    let tag = bytes[pos]
+    pos = pos + 1
+    if tag == 0 {
+        if pos + 4 > bytes.len() {
+            return { term: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        return { term: { op: "return", slot: bf_rd32(bytes, pos) }, pos: pos + 4, err: "" }
+    }
+    if tag == 1 {
+        if pos + 4 > bytes.len() {
+            return { term: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        return { term: { op: "jump", block: bf_rd32(bytes, pos) }, pos: pos + 4, err: "" }
+    }
+    if tag == 2 {
+        if pos + 12 > bytes.len() {
+            return { term: null, pos: pos, err: "MZX001: truncated/overflowed input" }
+        }
+        return { term: { op: "branch", cond: bf_rd32(bytes, pos), yes: bf_rd32(bytes, pos + 4), no: bf_rd32(bytes, pos + 8) }, pos: pos + 12, err: "" }
+    }
+    return { term: null, pos: pos, err: "MZX001: invalid opcode" }
+}
+
+# --- payload file I/O ------------------------------------------------------------
+
+# interchange-shaped module map -> payload bytes -> file path (used by the
+# driver's --format mzx path after the module verifies)
+fn mb_write_payload(module, path) {
+    let r = mb_encode(module)
+    if !r.ok {
+        return r
+    }
+    fs.write_bytes(path, r.bytes)
+    return { ok: true, errors: [], bytes: r.bytes, path: path }
+}
