@@ -331,5 +331,6 @@ assert_eq(rmiss.ok, false, "run missing file refused")
 # clean artifacts (tests must not leave noise)
 let removed = fs.remove("dfx_tampered.mzx")
 assert_eq(removed, true, "tampered artifact cleaned up")
+fs.remove("dfx_good.mzx")
 
 echo("diff_test: all assertions passed")
