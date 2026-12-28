@@ -117,6 +117,33 @@ string json_escape_c(const string& s) {
 
 /* ---------------- curl child ---------------- */
 
+/* Authorization header for GitHub-hosted URLs: written to a 0600 file
+ * under $MOZHI_HOME/cache and unlinked right after the child exits; the
+ * token itself never lands in argv, config or output. Returns the header
+ * path (empty when none). Shared by GETs and method requests. */
+string append_auth_header(const string& url, bool no_token,
+                          vector<string>* args) {
+    string hdr_path;
+    if (no_token || !mz_fetch_url_is_github(url.c_str())) return hdr_path;
+    char tok[8192];
+    const char* src = NULL;
+    const char* t = mz_fetch_token(tok, sizeof(tok), &src);
+    if (t && t[0]) {
+        mkdirs_for(cache_root());
+        hdr_path = cache_root() + "/.auth-" +
+                   std::to_string((long)getpid());
+        FILE* hf = fopen(hdr_path.c_str(), "w");
+        if (hf) {
+            chmod(hdr_path.c_str(), 0600);
+            fprintf(hf, "Authorization: Bearer %s\n", t);
+            fclose(hf);
+            args->push_back("--header");
+            args->push_back("@" + hdr_path);
+        }
+    }
+    return hdr_path;
+}
+
 /* Build one curl argv. The Authorization header (when the URL is
  * GitHub-hosted and a token exists) is written to a 0600 file under
  * $MOZHI_HOME/cache and unlinked right after the child exits; the token
@@ -137,25 +164,45 @@ string build_curl_argv(const string& url, const string& dest,
     args->push_back("--write-out");
     args->push_back(wo);
 
-    string hdr_path;
-    if (!opts.no_token && mz_fetch_url_is_github(url.c_str())) {
-        char tok[8192];
-        const char* src = NULL;
-        const char* t = mz_fetch_token(tok, sizeof(tok), &src);
-        if (t && t[0]) {
-            mkdirs_for(cache_root());
-            hdr_path = cache_root() + "/.auth-" +
-                       std::to_string((long)getpid());
-            FILE* hf = fopen(hdr_path.c_str(), "w");
-            if (hf) {
-                chmod(hdr_path.c_str(), 0600);
-                fprintf(hf, "Authorization: Bearer %s\n", t);
-                fclose(hf);
-                args->push_back("--header");
-                args->push_back("@" + hdr_path);
-            }
-        }
+    string hdr_path = append_auth_header(url, opts.no_token != 0, args);
+    if (opts.accept && opts.accept[0]) {
+        args->push_back("--header");
+        args->push_back(string("Accept: ") + opts.accept);
     }
+    args->push_back("-o");
+    args->push_back(dest);
+    args->push_back(url);
+    return hdr_path;
+}
+
+/* Build one curl argv for an explicit-method request (POST/PUT). Same
+ * transport rules as build_curl_argv plus -X <method>, the body file
+ * (--data-binary @path, caller-owned) and an optional Content-Type. */
+string build_curl_request_argv(const string& url, const string& dest,
+                               const MzFetchOpts& opts,
+                               const char* method, const char* body_path,
+                               const char* content_type,
+                               vector<string>* args) {
+    args->clear();
+    args->push_back("curl");
+    args->push_back("-sSL");
+    args->push_back("--max-time");
+    args->push_back(std::to_string(opts.max_time_sec));
+    args->push_back("--max-filesize");
+    args->push_back(std::to_string(opts.max_bytes));
+    args->push_back("--write-out");
+    args->push_back("%{http_code}");
+    args->push_back("-X");
+    args->push_back(method);
+    if (body_path && body_path[0]) {
+        args->push_back("--data-binary");
+        args->push_back(string("@") + body_path);
+    }
+    if (content_type && content_type[0]) {
+        args->push_back("--header");
+        args->push_back(string("Content-Type: ") + content_type);
+    }
+    string hdr_path = append_auth_header(url, opts.no_token != 0, args);
     if (opts.accept && opts.accept[0]) {
         args->push_back("--header");
         args->push_back(string("Accept: ") + opts.accept);
@@ -378,6 +425,70 @@ int mz_fetch_text(const char* url, unsigned long long cap, const char* accept,
     if (ok) *text_out = strdup(read_capped(tmp, cap).c_str());
     unlink(tmp.c_str());
     return ok;
+}
+
+/* ---------------- explicit-method requests ---------------- */
+
+int mz_fetch_request(const char* method, const char* url,
+                     const char* body, size_t body_len,
+                     const char* content_type, const char* accept,
+                     unsigned long long cap, char** text_out,
+                     MzFetchResult* result) {
+    MzFetchResult local;
+    if (!result) result = &local;
+    memset(result, 0, sizeof(*result));
+    if (text_out) *text_out = NULL;
+    if (!method || !method[0] || !url || !url[0]) {
+        snprintf(result->net_err, sizeof(result->net_err), "missing method or url");
+        return 0;
+    }
+    if (body && body_len == 0) body_len = strlen(body);
+
+    MzFetchOpts opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.accept = accept;
+    opts.max_time_sec = 30;
+    opts.max_bytes = cap ? cap : (16ull * 1024 * 1024);
+
+    mkdirs_for(cache_root());
+    string stamp = std::to_string((long)getpid()) + "-" +
+                   std::to_string((unsigned long)time(NULL));
+    string body_path, dest = cache_root() + "/.req-" + stamp;
+    if (body && body_len) {
+        body_path = cache_root() + "/.reqbody-" + stamp;
+        FILE* bf = fopen(body_path.c_str(), "wb");
+        if (!bf) {
+            snprintf(result->net_err, sizeof(result->net_err), "cannot write request body");
+            return 0;
+        }
+        chmod(body_path.c_str(), 0600);
+        if (fwrite(body, 1, body_len, bf) != body_len) {
+            fclose(bf);
+            unlink(body_path.c_str());
+            snprintf(result->net_err, sizeof(result->net_err), "cannot write request body");
+            return 0;
+        }
+        fclose(bf);
+    }
+
+    vector<string> args;
+    string hdr = build_curl_request_argv(url, dest, opts, method,
+                                         body_path.empty() ? NULL : body_path.c_str(),
+                                         content_type, &args);
+    unlink(dest.c_str());
+    run_curl_child(args, result);
+    if (!hdr.empty()) unlink(hdr.c_str());
+    if (!body_path.empty()) unlink(body_path.c_str());
+
+    /* any real HTTP status counts as a response; the caller decides
+     * whether the status code is acceptable for the operation */
+    bool got_response = result->http_code >= 100 && result->http_code < 600;
+    if (got_response && text_out) {
+        string text = read_capped(dest, cap ? cap : (16ull * 1024 * 1024));
+        if (!text.empty()) *text_out = strdup(text.c_str());
+    }
+    unlink(dest.c_str());
+    return got_response ? 1 : 0;
 }
 
 /* ---------------- TTL text cache ---------------- */

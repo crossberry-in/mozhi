@@ -140,17 +140,19 @@ static int package_file_ok(const char* root, const char* file) {
 }
 
 /* Fill a MzPkgInfo for the package directory `pkg_dir`. Returns 1 when a
- * usable manifest + entry file exist. Both mozhi.toml (canonical since
- * v3.6) and package.toml (legacy) are accepted. */
+ * usable manifest + entry file exist. Manifest filename precedence
+ * (tera migration): mzpkg.toml (canonical external form), mozhi.toml
+ * (canonical since v3.6), mz.toml (alias), package.toml (legacy). */
 static int pkg_load_info(const char* pkg_dir, MzPkgInfo* out) {
     /* Import evaluation uses a 1024-byte path buffer; reserve entry space. */
     if (strlen(pkg_dir) > 760) return 0;
-    char manifest_path[2048];
-    snprintf(manifest_path, sizeof(manifest_path), "%s/mozhi.toml", pkg_dir);
-    char* text = package_file_ok(pkg_dir, manifest_path)
-        ? read_text_file(manifest_path, 64 * 1024) : NULL;
-    if (!text) {
-        snprintf(manifest_path, sizeof(manifest_path), "%s/package.toml", pkg_dir);
+    static const char* MANIFESTS[] = {"mzpkg.toml", "mozhi.toml", "mz.toml",
+                                      "package.toml", NULL};
+    char* text = NULL;
+    for (int i = 0; MANIFESTS[i] && !text; i++) {
+        char manifest_path[2048];
+        snprintf(manifest_path, sizeof(manifest_path), "%s/%s", pkg_dir,
+                 MANIFESTS[i]);
         text = package_file_ok(pkg_dir, manifest_path)
             ? read_text_file(manifest_path, 64 * 1024) : NULL;
     }

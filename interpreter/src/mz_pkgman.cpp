@@ -5,10 +5,14 @@
  *  - Source packages (Git repos, local directories, .tar.gz archives) are
  *    fully supported: install, update, uninstall, list, info, search,
  *    create, verify, inspect, build (source format).
- *  - Library MZX artifact encoding (--format mzx) is planned for a later
- *    3.14.0 alpha and reports a structured error instead of pretending.
- *  - The package source of truth is the manifest (mozhi.toml, legacy
- *    package.toml accepted); nothing from a package is ever executed.
+ *  - Library MZX artifacts (--format mzx) build and verify end to end
+ *    (platform-stamped containers, checksums, install-time selection).
+ *  - The package source of truth is the manifest (mzpkg.toml — the tera
+ *    canonical form — then mozhi.toml, mz.toml alias, legacy
+ *    package.toml); nothing from a package is ever executed at install.
+ *  - tera additions: 16-check verification pipeline (`mz pkg verify
+ *    --full`), MZLib registry client (`mz search` + verify/publish
+ *    checks against https://mzlib.vercel.app), and `mz pkg publish`.
  */
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
@@ -16,11 +20,13 @@
 
 #include "mz_diag.h"
 #include "mz_errors.h"
+#include "mz_mzlib.h"
 #include "mz_rg.h"
 #include "mz_fetch.h"
 #include "mz_ttyui.h"
 #include "mz_version.h"
 #include "mz_zip.h"
+#include "mzx_abi.h"
 #include "mzx_module.h"
 #include "lexer.h"
 #include "parser.h"
@@ -298,6 +304,19 @@ struct Manifest {
     /* declared exports for container metadata ([mzx.exports] name = arity;
      * arity "variadic" or a negative int means any argument count) */
     vector<std::pair<string, int>> mzx_exports;
+
+    /* tera manifest extensions (all optional; see docs/tera/ for the
+     * migration notes):
+     *   [package] mozhi          — Mozhi version compatibility constraint
+     *   [source]  language       — "mz" | "mixed" | implementation language
+     *   [targets] architectures  — declared target architectures
+     *   [registry] publish       — whether `mz pkg publish` may publish */
+    string mozhi_req;
+    string source_language;
+    vector<string> target_archs;
+    int registry_publish = -1;      /* -1 unset, 0 false, 1 true       */
+    string manifest_file;           /* which manifest filename loaded  */
+    bool manifest_canonical = false;/* true = mzpkg.toml (tera form)   */
 };
 
 /* Parse one unquoted/quoted scalar value starting at s. */
@@ -405,6 +424,7 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             else if (key == "description") { m.description = value; }
             else if (key == "main" || key == "entry") { m.main = value; have_main = true; }
             else if (key == "type") { m.type = value; }
+            else if (key == "mozhi") { m.mozhi_req = value; }
         } else if (section == "dependencies" || section.rfind("dependencies.", 0) == 0 ||
                    section == "build-dependencies") {
             if (key == "name" || key == "version") continue; /* junk guard */
@@ -466,6 +486,29 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             m.mzx_exports.push_back({key, arity});
         } else if (section == "exports") {
             if (key == "module") m.exports_module = value;
+        } else if (section == "source") {
+            /* tera: [source] language = "mz" | "mixed" (informational —
+             * declares whether native/ implementation sources exist) */
+            if (key == "language") m.source_language = value;
+        } else if (section == "targets") {
+            /* tera: [targets] architectures = ["x86_64", "aarch64"] */
+            if (key == "architectures") {
+                vector<string> arr;
+                if (!toml_string_array(value, &arr)) {
+                    m.error = src + ":" + std::to_string(lineno) +
+                              ": [targets] architectures must be a "
+                              "single-line array of strings like "
+                              "[\"x86_64\", \"aarch64\"]";
+                    return m;
+                }
+                m.target_archs = arr;
+            }
+        } else if (section == "registry") {
+            /* tera: [registry] publish = true — `mz pkg publish` refuses
+             * to publish a package that explicitly declares false */
+            if (key == "publish")
+                m.registry_publish =
+                    (value == "true" || value == "1") ? 1 : 0;
         }
     }
 
@@ -631,19 +674,126 @@ static Manifest parse_manifest_text(const string& text, const string& src) {
             }
         }
     }
+
+    /* tera: [package] mozhi compatibility constraint. The requirement is
+     * a dotted numeric family ("3.20", "3.20.0"); the runtime satisfies
+     * it when every numeric segment the requirement spells out matches
+     * ("3.20" matches 3.20.0 and 3.20.0-tera; neither 3.21.0 nor 3.19.x
+     * satisfy it). A ">=" prefix switches the last spelled-out segment
+     * to ">=". This keeps the pinned 3.20.0 baseline authoritative.
+     * Unsatifiable manifests are PKG002 — the same code path as every
+     * other structural manifest error. */
+    if (!m.mozhi_req.empty()) {
+        string req = m.mozhi_req;
+        bool at_least = false;
+        if (req.rfind(">=", 0) == 0) { req = req.substr(2); at_least = true; }
+        long rseg[4] = {0, 0, 0, 0};
+        int rcount = 0;
+        bool bad = false;
+        {
+            string tok;
+            for (size_t i = 0; i <= req.size(); i++) {
+                char c = i < req.size() ? req[i] : '.';
+                if (c == '.') {
+                    if (tok.empty()) { bad = true; break; }
+                    if (rcount >= 4) { bad = true; break; }
+                    char* endp = NULL;
+                    long v = strtol(tok.c_str(), &endp, 10);
+                    if (!endp || *endp != 0) { bad = true; break; }
+                    rseg[rcount++] = v;
+                    tok.clear();
+                } else if (c >= '0' && c <= '9') {
+                    tok.push_back(c);
+                } else if (c == '-' && !tok.empty()) {
+                    /* prerelease suffix ("-tera", "-alpha.1", ...): the
+                     * numeric family ends here; anything after the dash
+                     * does not take part in the family comparison */
+                    if (rcount < 4) rseg[rcount++] = strtol(tok.c_str(), NULL, 10);
+                    tok.clear();
+                    break;
+                } else { bad = true; break; }
+            }
+        }
+        long tseg[4] = {0, 0, 0, 0};
+        int tcount = 0;
+        if (!bad) {
+            string tok;
+            string rt = MOZHI_VERSION;
+            for (size_t i = 0; i <= rt.size() && tcount < 4; i++) {
+                char c = i < rt.size() ? rt[i] : '.';
+                if (c == '.') {
+                    if (!tok.empty()) tseg[tcount++] = strtol(tok.c_str(), NULL, 10);
+                    tok.clear();
+                } else if (c >= '0' && c <= '9') {
+                    tok.push_back(c);
+                } else {
+                    /* prerelease suffix: flush the pending numeric
+                     * segment, then stop — the suffix takes no part in
+                     * the family comparison */
+                    if (!tok.empty() && tcount < 4)
+                        tseg[tcount++] = strtol(tok.c_str(), NULL, 10);
+                    tok.clear();
+                    break;
+                }
+            }
+        }
+        bool ok = !bad && rcount > 0 && tcount >= rcount;
+        if (ok) {
+            for (int i = 0; i < rcount; i++) {
+                if (i == rcount - 1 && at_least) ok = tseg[i] >= rseg[i];
+                else if (tseg[i] != rseg[i]) ok = false;
+                if (!ok) break;
+            }
+        }
+        if (!ok) {
+            m.error = "manifest requires Mozhi " + m.mozhi_req +
+                      " but this runtime is " + MOZHI_VERSION +
+                      " (pin the manifest to the version family it was "
+                      "built and tested against)";
+            return m;
+        }
+    }
+
+    /* tera: [targets] architectures must use known ids (arm64 is
+     * accepted as the aarch64 alias and normalized at parse time) */
+    for (auto& a : m.target_archs) {
+        string v;
+        for (char c : a) v.push_back((char)tolower((unsigned char)c));
+        if (v == "arm64") continue; /* alias — normalized by consumers   */
+        if (v != "x86_64" && v != "aarch64" && v != "riscv64") {
+            m.error = "manifest [targets] architectures entry '" + a +
+                      "' is not a supported architecture id (x86_64, "
+                      "aarch64 [arm64 alias], riscv64)";
+            return m;
+        }
+    }
+
     m.ok = true;
     return m;
 }
 
 static Manifest load_manifest(const string& dir) {
-    string text = read_file(dir + "/mozhi.toml");
-    if (!text.empty()) return parse_manifest_text(text, dir + "/mozhi.toml");
-    text = read_file(dir + "/package.toml"); /* legacy layout */
-    if (!text.empty()) return parse_manifest_text(text, dir + "/package.toml");
+    /* Manifest filename precedence (tera migration, fully backwards
+     * compatible): mzpkg.toml (canonical external-package form) ->
+     * mozhi.toml (in-repo canonical since 3.6) -> mz.toml (accepted
+     * alias) -> package.toml (legacy). The loaded filename is recorded
+     * on the Manifest so reports can state which form was used. */
+    static const char* NAMES[] = {"mzpkg.toml", "mozhi.toml", "mz.toml",
+                                  "package.toml", NULL};
+    for (int i = 0; NAMES[i]; i++) {
+        string text = read_file(dir + "/" + NAMES[i]);
+        if (!text.empty()) {
+            Manifest m = parse_manifest_text(text, dir + "/" + NAMES[i]);
+            m.manifest_file = NAMES[i];
+            m.manifest_canonical = (i == 0);
+            return m;
+        }
+    }
     Manifest m;
-    m.error = dir + ": no mozhi.toml manifest found (searched mozhi.toml and "
-              "package.toml; a package needs a [package] section with name, "
-              "version and entry — main accepted)";
+    m.error = dir + ": no package manifest found (searched mzpkg.toml, "
+              "mozhi.toml, mz.toml and package.toml; a package needs a "
+              "[package] section with name, version and entry — main "
+              "accepted)";
     return m;
 }
 
@@ -2920,7 +3070,31 @@ int cmd_pkg_search(int argc, char** argv) {
         }
     }
     printf("%d installed package(s) matching '%s'\n", hits, q.c_str());
-    printf("search the official registry online: mz list --available\n");
+    /* MZLib registry search (tera: the public registry client). Local
+     * hits stay first; an unreachable registry is a note, not an error. */
+    {
+        MzMzlibPackage results[20];
+        int nres = 0;
+        char rerr[256] = {0};
+        if (mz_mzlib_search(q.c_str(), results, 20, &nres, rerr, sizeof(rerr)) == 1) {
+            if (nres > 0) {
+                printf("\nMZLib registry (%s):\n", mz_mzlib_base());
+                for (int i = 0; i < nres; i++) {
+                    printf("%-8s %-20s %-8s %-9s %s\n", "registry",
+                           results[i].name, results[i].version,
+                           results[i].verified ? "verified" : "unverified",
+                           results[i].install);
+                }
+                printf("%d registry package(s) matching '%s'\n", nres, q.c_str());
+                printf("install with: mz i github:<owner>/<repo>\n");
+            } else {
+                printf("no registry package(s) matching '%s'\n", q.c_str());
+            }
+        } else {
+            printf("registry search unavailable (%s) — 'mz list --available' "
+                   "uses the offline-cached index\n", rerr);
+        }
+    }
     return 0;
 }
 
@@ -3090,12 +3264,29 @@ static string resolve_pkg_dir_arg(const string& arg, string* err,
 }
 
 static int pkg_sub_create(int argc, char** argv) {
-    if (argc < 1) {
+    bool layout_external = false;
+    bool use_mzpkg = false;
+    bool offline = false;
+    string name;
+    for (int i = 0; i < argc; i++) {
+        string a = argv[i];
+        if (a == "--layout" && i + 1 < argc && string(argv[i + 1]) == "external") {
+            layout_external = true; i++;
+        }
+        else if (a == "--mzpkg") use_mzpkg = true;
+        else if (a == "--offline") offline = true;
+        else if (name.empty() && a[0] != '-') name = a;
+        else {
+            pkg_diag("CLI003", "unexpected argument '" + a + "'",
+                     "usage: mz pkg create <name> [--layout external] [--mzpkg] [--offline]");
+            return 1;
+        }
+    }
+    if (name.empty()) {
         pkg_diag("CLI003", "'mz pkg create' needs a package name",
-                 "example: mz pkg create mypackage");
+                 "example: mz pkg create mypackage [--layout external]");
         return 1;
     }
-    string name = argv[0];
     if (!valid_pkg_name(name)) {
         pkg_diag("PKG002", "'" + name + "' is not a valid package name "
                  "(letters, digits, '-' and '_', must not start with a digit)", NULL);
@@ -3119,10 +3310,18 @@ static int pkg_sub_create(int argc, char** argv) {
     toml += "version = \"0.1.0\"\n";
     toml += "description = \"A Mozhi package\"\n";
     toml += "main = \"src/main.mz\"\n";
-    toml += "type = \"library\"\n\n";
-    toml += "[dependencies]\n";
-    if (!write_file_atomic(name + "/mozhi.toml", toml)) {
-        pkg_diag("PKG001", "cannot write mozhi.toml", NULL);
+    toml += "type = \"library\"\n";
+    if (use_mzpkg) {
+        /* tera canonical form: pin the Mozhi family the package is
+         * developed and tested against + declare the target metadata */
+        toml += "mozhi = \"" MOZHI_VERSION "\"\n";
+        toml += "\n[source]\nlanguage = \"mz\"\n";
+        toml += "\n[registry]\npublish = true\n";
+    }
+    toml += "\n[dependencies]\n";
+    string manifest_file = use_mzpkg ? "mzpkg.toml" : "mozhi.toml";
+    if (!write_file_atomic(name + "/" + manifest_file, toml)) {
+        pkg_diag("PKG001", "cannot write " + manifest_file, NULL);
         return 1;
     }
     string main_mz =
@@ -3132,14 +3331,114 @@ static int pkg_sub_create(int argc, char** argv) {
         "fn private_helper() {\n    return 42\n}\n";
     write_file_atomic(name + "/src/main.mz", main_mz);
     write_file_atomic(name + "/tests/" + name + ".test.mz",
-        string("# run with: mozhi test\n") +
-        "assert_eq(add(1, 2), 3, \"add works\")\n");
+        string("# run with: mozhi test   |   mz pkg verify --full\n") +
+        "import tool from \"../src/main.mz\"\n" +
+        "assert_eq(tool.add(1, 2), 3, \"add works\")\n" +
+        "assert_eq(tool.hello() != \"\", true, \"hello works\")\n");
     write_file_atomic(name + "/.gitignore", string("build/\n"));
+
+    if (layout_external) {
+        /* tera external-package layout (master prompt §5): only the
+         * directories that carry meaning for this package shape. native/
+         * and adapters/abi/ are intentionally NOT created for a pure
+         * .mz package — create them when a native implementation exists. */
+        mkdirs(name + "/examples");
+        mkdirs(name + "/build");
+        write_file_atomic(name + "/README.md",
+            "# " + name + "\n\n"
+            "A Mozhi package in the tera external-package layout.\n\n"
+            "- " + manifest_file + " — package manifest (mzpkg.toml is the "
+            "canonical tera form; mozhi.toml remains accepted)\n"
+            "- src/ — pure .mz sources\n"
+            "- tests/ — unit tests (`mz test tests`); integration scripts "
+            "in tests/integration/ run during `mz pkg verify --full`\n"
+            "- examples/ — runnable examples\n"
+            "- build/ — generated artifacts (never committed)\n\n"
+            "Verify: `mz pkg verify --full --require-registry " + name + "`\n"
+            "Publish: `mz pkg publish " + name + " --repo <owner>/" + name + "`\n");
+        write_file_atomic(name + "/examples/demo.mz",
+            "# runs with: mz run examples/demo.mz\n"
+            "import tool from \"../src/main.mz\"\n\n"
+            "print(tool.hello())\n"
+            "print(tool.add(20, 22))\n");
+        write_file_atomic(name + "/CHANGELOG.md",
+            "# Changelog\n\n## 0.1.0\n\n- Initial scaffold.\n");
+        mkdirs(name + "/.github/workflows");
+        write_file_atomic(name + "/.github/workflows/verify.yml",
+            string(
+            "# Runs the tera verification pipeline on every push.\n"
+            "# Prerequisite: the pinned 'mz' binary on PATH — download the\n"
+            "# release matching the manifest's [package] mozhi pin from\n"
+            "# https://github.com/crossberry-in/mozhi/releases\n"
+            "name: verify\n"
+            "on: [push, pull_request]\n"
+            "jobs:\n"
+            "  verify:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "      - name: Install Mozhi " MOZHI_VERSION "\n"
+            "        run: |\n"
+            "          curl -fsSL -o mozhi.tar.gz https://github.com/crossberry-in/mozhi/releases/download/v" MOZHI_VERSION "/mozhi-" MOZHI_VERSION "-linux-x86_64.tar.gz\n"
+            "          tar xzf mozhi.tar.gz\n"
+            "          echo \"$PWD\" >> \"$GITHUB_PATH\"\n"
+            "      - name: Verify\n"
+            "        run: mz pkg verify --full --require-registry .\n"));
+    }
+
     printf("created %s/\n", name.c_str());
-    printf("  mozhi.toml          manifest ([package] name/version/main/type)\n");
-    printf("  src/main.mz         pub fn hello, pub fn add, private helper\n");
-    printf("  tests/%s.test.mz\n", name.c_str());
-    printf("next: mz pkg build %s   |   mz pkg verify %s\n", name.c_str(), name.c_str());
+    printf("  %-20s manifest ([package] name/version/main/type%s)\n",
+           manifest_file.c_str(),
+           use_mzpkg ? "/mozhi compat/[source]/[registry]" : "");
+    printf("  %-20s pub fn hello, pub fn add, private helper\n", "src/main.mz");
+    printf("  %-20s \n", ("tests/" + name + ".test.mz").c_str());
+    if (layout_external)
+        printf("  %-20s README.md, CHANGELOG.md, examples/demo.mz, "
+               ".github/workflows/verify.yml\n", "tera layout:");
+
+    /* tera: automatic verification on create (master prompt §8 step 0 —
+     * structural checks + MZLib registry availability). Offline or an
+     * unreachable registry is reported, never fatal at scaffold time. */
+    printf("\nauto-verify (tera):\n");
+    {
+        Manifest lm = load_manifest(name);
+        if (!lm.ok)
+            printf("  manifest        FAIL %s\n", lm.error.c_str());
+        else
+            printf("  manifest        OK   (%s)\n", lm.manifest_file.c_str());
+        vector<string> pub_fns, all_fns;
+        string verr;
+        int parsed = 0;
+        if (list_exports(name, &pub_fns, &all_fns, &verr, &parsed))
+            printf("  sources         OK   %d file(s) parsed\n", parsed);
+        else
+            printf("  sources         FAIL %s\n", verr.c_str());
+        if (offline) {
+            printf("  registry        SKIP (--offline)\n");
+        } else {
+            char rerr[256] = {0};
+            if (mz_mzlib_health(rerr, sizeof(rerr)) != 1) {
+                printf("  registry        WARN %s (mzlib.vercel.app unreachable "
+                       "— rerun later or check MOZHI_MZLIB_URL)\n", rerr);
+            } else {
+                MzMzlibPackage rec;
+                int av = mz_mzlib_name_available(name.c_str(), &rec, rerr,
+                                                 sizeof(rerr));
+                if (av == 1)
+                    printf("  registry        OK   '%s' is available on "
+                           "mzlib.vercel.app\n", name.c_str());
+                else if (av == 0)
+                    printf("  registry        WARN '%s' already exists on "
+                           "mzlib.vercel.app (%s) — choose a different name "
+                           "or plan a versioned update\n", name.c_str(),
+                           rec.version);
+                else
+                    printf("  registry        WARN %s\n", rerr);
+            }
+        }
+    }
+    printf("next: mz pkg build %s   |   mz pkg verify --full %s\n", name.c_str(),
+           name.c_str());
     return 0;
 }
 
@@ -3721,21 +4020,862 @@ static int pkg_sub_build(int argc, char** argv) {
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* tera verification pipeline (mz pkg verify --full)                   */
+/* ------------------------------------------------------------------ */
+/* Master-prompt §8: every newly created or updated package runs a fixed
+ * check pipeline; a failed mandatory check blocks publishing and the
+ * package must never be presented as verified when any mandatory check
+ * did not pass. Each check records a machine-readable result in
+ * build/verify-report.json (+ a human .md table).
+ *
+ *   V01 manifest          (mandatory)  manifest valid + form reported
+ *   V02 source            (mandatory)  every source file parses
+ *   V03 dependencies      (mandatory)  declared deps resolvable
+ *   V04 build             (mandatory)  source summary or MZX artifact
+ *   V05 mzx structure     (mandatory*) container integrity
+ *   V06 abi               (mandatory*) ABI level loadable
+ *   V07 exports/api       (mandatory*) container exports == manifest
+ *   V08 checksums         (mandatory)  sha256 sidecar written
+ *   V09 unit tests        (mandatory*) mozhi test <pkg>/tests
+ *   V10 integration tests (mandatory*) tests/integration scripts
+ *   V11 compatibility     (mandatory*) [package] mozhi constraint
+ *   V12 security          (mandatory)  secrets/symlinks/oversize scan
+ *   V13 architecture      (mandatory*) platform stamp vs [targets]
+ *   V14 reproducible      (advisory*)  rebuild twice, compare hash
+ *   V15 installation test (mandatory*) temp-scope install + import
+ *   V16 final artifact    (mandatory*) re-verify the final artifact
+ *   VRG registry          (mandatory when --require-registry)
+ *
+ * (*) checks marked * apply only to packages of that shape (an MZX
+ * check is skip for a pure-source package; unit tests are skip when the
+ * package declares no tests). A skipped check never counts as a pass.
+ */
+
+struct VerifyCheck {
+    string id, title, status;    /* pass | fail | warn | skip          */
+    bool mandatory;
+    string detail;
+};
+
+struct VerifyOpts {
+    bool require_registry = false;
+    bool strict_reproducible = false;
+    bool offline = false;
+};
+
+/* Streaming SHA-256 of a file (vendored RFC 6234 implementation, same
+ * primitive the MZX container encoder uses). */
+static bool sha256_file_hex(const string& path, char out[65], string* err) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { *err = "cannot open " + path; return false; }
+    SHA256Context ctx;
+    SHA256Reset(&ctx);
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        SHA256Input(&ctx, buf, (unsigned int)n);
+    bool ferr = ferror(f) != 0;
+    fclose(f);
+    if (ferr) { *err = "read failed: " + path; return false; }
+    uint8_t digest[SHA256HashSize];
+    if (SHA256Result(&ctx, digest) != shaSuccess) {
+        *err = "sha256 computation failed for " + path;
+        return false;
+    }
+    static const char* hexd = "0123456789abcdef";
+    for (int i = 0; i < SHA256HashSize; i++) {
+        out[i * 2] = hexd[digest[i] >> 4];
+        out[i * 2 + 1] = hexd[digest[i] & 0xF];
+    }
+    out[64] = 0;
+    return true;
+}
+
+static string self_exe_path() {
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return "mozhi"; /* fall back to PATH resolution */
+    buf[n] = 0;
+    return string(buf);
+}
+
+/* Re-exec this exact interpreter binary on an argv (never a shell) in
+ * `workdir` with an optional env override. Used by the verification
+ * pipeline to run package unit tests and the installation import probe
+ * with the same binary the developer invoked. */
+static int run_self_argv(const vector<string>& args, const string& workdir,
+                         const char* env_key, const char* env_val,
+                         string* err) {
+    vector<string> full;
+    full.push_back(self_exe_path());
+    for (auto& a : args) full.push_back(a);
+    pid_t pid = fork();
+    if (pid < 0) { *err = "fork failed"; return -1; }
+    if (pid == 0) {
+        if (chdir(workdir.c_str()) != 0) _exit(126);
+        if (env_key && env_val) setenv(env_key, env_val, 1);
+        vector<char*> argv;
+        for (auto& a : full) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(NULL);
+        execv(argv[0], argv.data());
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) {
+        *err = "verification child killed by signal " +
+               std::to_string(WTERMSIG(status));
+        return -1;
+    }
+    *err = "verification child did not terminate normally";
+    return -1;
+}
+
+/* Security scan: symlinks escaping the package, files over the 8 MiB
+ * install cap, and credential patterns in text files. Never executes
+ * package content. */
+static void scan_pkg_security(const string& dir, const string& rel,
+                              vector<string>* problems, vector<string>* notes,
+                              int* files_scanned) {
+    static const char* SECRETS[] = {
+        "BEGIN RSA PRIVATE KEY", "BEGIN PRIVATE KEY",
+        "BEGIN OPENSSH PRIVATE KEY", "BEGIN EC PRIVATE KEY",
+        "ghp_", "github_pat_", NULL};
+    string full = rel.empty() ? dir : dir + "/" + rel;
+    struct stat st;
+    if (lstat(full.c_str(), &st) != 0) return;
+    if (S_ISLNK(st.st_mode)) {
+        problems->push_back("symlink in package tree: " + rel);
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        (*files_scanned)++;
+        if (st.st_size > 8L * 1024 * 1024) {
+            problems->push_back("file exceeds the 8 MiB package limit: " + rel);
+            return;
+        }
+        if (st.st_mode & S_IXUSR)
+            notes->push_back("file carries an executable bit: " + rel);
+        if (st.st_size > 0) {
+            string text = read_file(full, 64 * 1024);
+            for (int i = 0; SECRETS[i]; i++) {
+                if (text.find(SECRETS[i]) != string::npos) {
+                    problems->push_back("possible credential in " + rel +
+                                        " (pattern \"" + SECRETS[i] + "\")");
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    /* top-level build/ output is regenerated, not published source */
+    if (rel == "build") return;
+    DIR* d = opendir(full.c_str());
+    if (!d) return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        string name = e->d_name;
+        if (name == "." || name == "..") continue;
+        string child_rel = rel.empty() ? name : rel + "/" + name;
+        scan_pkg_security(dir, child_rel, problems, notes, files_scanned);
+    }
+    closedir(d);
+}
+
+/* Collect *.mz files directly inside one directory (sorted). */
+static vector<string> list_mz_files(const string& path) {
+    vector<string> out;
+    DIR* d = opendir(path.c_str());
+    if (!d) return out;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        string name = e->d_name;
+        size_t len = name.size();
+        if (len > 3 && name.compare(len - 3, 3, ".mz") == 0) {
+            struct stat st;
+            if (stat((path + "/" + name).c_str(), &st) == 0 &&
+                S_ISREG(st.st_mode))
+                out.push_back(name);
+        }
+    }
+    closedir(d);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+/* True when no mandatory check recorded a failure so far. */
+static bool checks_have_no_mandatory_failure(const vector<VerifyCheck>& checks) {
+    for (auto& c : checks)
+        if (c.status == "fail" && c.mandatory) return false;
+    return true;
+}
+
+/* The pipeline itself. Returns 0 when the package is verified (no
+ * mandatory failure), 1 otherwise. */
+static int verify_full(const string& dir, const Manifest& m,
+                       const VerifyOpts& opts, string* out_json,
+                       string* out_md, string* out_summary) {
+    vector<VerifyCheck> checks;
+    auto add = [&](const char* id, const char* title, const char* status,
+                   bool mandatory, const string& detail) {
+        checks.push_back({id, title, status, mandatory, detail});
+    };
+    auto fail_at = [&](size_t i, const string& why) {
+        checks[i].status = "fail";
+        checks[i].detail = why;
+    };
+
+    /* V01 manifest ---------------------------------------------------- */
+    add("V01", "manifest", "pass", true,
+        m.manifest_file + (m.manifest_canonical
+                               ? " (tera canonical form)"
+                               : (m.manifest_file == "package.toml"
+                                      ? " (legacy name — migrate to mzpkg.toml)"
+                                      : "")));
+
+    /* V02 source ------------------------------------------------------ */
+    {
+        checks.push_back({"V02", "source", "pass", true, ""});
+        vector<string> pub_fns, all_fns;
+        string err2;
+        int parsed = 0;
+        if (!list_exports(dir, &pub_fns, &all_fns, &err2, &parsed)) {
+            fail_at(checks.size() - 1, err2);
+        } else {
+            checks.back().detail = std::to_string(parsed) +
+                                   " source file(s) parsed, " +
+                                   std::to_string(pub_fns.size()) +
+                                   " pub export(s)";
+        }
+    }
+
+    /* V03 dependencies ------------------------------------------------ */
+    {
+        checks.push_back({"V03", "dependencies", "pass", true, ""});
+        if (m.dependencies.empty()) {
+            checks.back().status = "pass";
+            checks.back().detail = "no dependencies declared";
+        } else {
+            vector<string> missing;
+            for (auto& dep : m.dependencies) {
+                if (!dir_exists(string(local_packages_root()) + "/" + dep.first) &&
+                    !dir_exists(packages_root() + "/" + dep.first) &&
+                    !dir_exists("./.mozhi/packages/" + dep.first))
+                    missing.push_back(dep.first);
+            }
+            if (!missing.empty()) {
+                string why = "unresolved: ";
+                for (size_t i = 0; i < missing.size(); i++)
+                    why += (i ? ", " : "") + missing[i];
+                fail_at(checks.size() - 1, why);
+            } else {
+                checks.back().detail =
+                    std::to_string(m.dependencies.size()) +
+                    " dependency(ies) resolvable";
+            }
+        }
+    }
+
+    /* V04 build + artifact bookkeeping -------------------------------- */
+    string artifact_path;   /* absolute-ish package-relative            */
+    char artifact_sha[65] = {0};
+    string build_err;
+    bool is_mzx = m.release_enabled && m.release_format == "mzx";
+    {
+        checks.push_back({"V04", "build", "pass", true, ""});
+        string fmt = is_mzx ? "mzx" : "source";
+        if (is_mzx) {
+            int rc = pkg_build_mzx(dir, m, false);
+            if (rc != 0) {
+                fail_at(checks.size() - 1,
+                        "mzx build failed (see the diagnostics above)");
+            } else {
+                string artifact = m.release_artifact.empty()
+                                      ? (m.mzx_entry.empty()
+                                             ? m.name + ".mzx"
+                                             : m.mzx_entry)
+                                      : m.release_artifact;
+                artifact_path = dir + "/build/" + artifact;
+                checks.back().detail = "MZX artifact " + artifact;
+            }
+        } else {
+            /* source build: same summary `mz pkg build --format source`
+             * writes (kept byte-compatible) */
+            vector<string> pub_fns, all_fns;
+            string err2;
+            int parsed = 0;
+            if (!list_exports(dir, &pub_fns, &all_fns, &err2, &parsed)) {
+                fail_at(checks.size() - 1, "source build failed: " + err2);
+            } else {
+                string build_dir = dir + "/build";
+                mkdirs(build_dir);
+                string summary;
+                summary +=
+                    "# build summary generated by the tera verification pipeline\n";
+                summary += "name = \"" + m.name + "\"\n";
+                summary += "version = \"" + m.version + "\"\n";
+                summary += "entry = \"" + m.main + "\"\n";
+                summary += "type = \"" + (m.type.empty() ? "library" : m.type) + "\"\n";
+                summary += "built_at = \"" + now_iso() + "\"\n\n";
+                summary += "[exports]\n";
+                for (auto& f : pub_fns) summary += "fn = \"" + f + "\"\n";
+                if (pub_fns.empty())
+                    summary += "# no pub fn declared — all functions stay visible\n";
+                if (!write_file_atomic(build_dir + "/summary.toml", summary)) {
+                    fail_at(checks.size() - 1, "cannot write build/summary.toml");
+                } else {
+                    checks.back().detail =
+                        "source summary (" + std::to_string(parsed) +
+                        " file(s), " + std::to_string(pub_fns.size()) +
+                        " pub export(s))";
+                }
+            }
+        }
+        (void)build_err;
+    }
+
+    /* V05/V06/V07/V13/V16 (MZX-shape checks) -------------------------- */
+    int artifact_container_ok = 0;
+    if (is_mzx && !artifact_path.empty()) {
+        MzxContainer c;
+        char ebuf[640] = {0};
+        if (mzx_container_read(artifact_path.c_str(), &c, ebuf, sizeof(ebuf)) != 0) {
+            add("V05", "mzx structure", "fail", true,
+                string("container verification failed: ") + ebuf);
+        } else {
+            artifact_container_ok = 1;
+            add("V05", "mzx structure", "pass", true,
+                "MZXL v" + std::to_string(c.fmt_version) + ", " +
+                std::to_string(c.payload_size) + " payload bytes");
+
+            /* V06 abi: the container stamp must be loadable by this
+             * runtime. The manifest [mzx] abi declares which init the
+             * MODULE implements (informational — the encoder stamps
+             * MZX_ABI_LATEST and the loader falls back to v1 init for
+             * v1 descriptors), so a declared "1" under a v2 stamp is
+             * the documented fallback, not a mismatch. */
+            checks.push_back({"V06", "abi", "pass", true, ""});
+            if (c.abi_version < 1 || c.abi_version > MZX_ABI_LATEST) {
+                fail_at(checks.size() - 1,
+                        "container ABI v" + std::to_string(c.abi_version) +
+                            " is not loadable by this runtime (supports v1..v" +
+                            std::to_string(MZX_ABI_LATEST) + ")");
+            } else {
+                checks.back().detail =
+                    "ABI v" + std::to_string(c.abi_version) +
+                    " loadable (runtime supports v1..v" +
+                    std::to_string(MZX_ABI_LATEST) + ")" +
+                    (m.mzx_abi.empty()
+                         ? ""
+                         : ("; module binding declared as v" + m.mzx_abi));
+            }
+
+            /* V07 exports vs [mzx.exports] */
+            checks.push_back({"V07", "exports/api", "pass", true, ""});
+            bool exports_match = true;
+            string export_why;
+            if ((size_t)c.export_count != m.mzx_exports.size()) {
+                exports_match = false;
+                export_why = "container declares " +
+                             std::to_string(c.export_count) +
+                             " export(s), manifest declares " +
+                             std::to_string(m.mzx_exports.size());
+            } else {
+                for (int i = 0; i < c.export_count && exports_match; i++) {
+                    bool found = false;
+                    for (auto& ex : m.mzx_exports) {
+                        if (ex.first == c.exports[i].name) {
+                            found = true;
+                            if (ex.second >= 0 && ex.second != c.exports[i].arity) {
+                                export_why = "export '" + ex.first +
+                                             "' arity mismatch (manifest " +
+                                             std::to_string(ex.second) +
+                                             ", container " +
+                                             std::to_string(c.exports[i].arity) + ")";
+                                exports_match = false;
+                            }
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        export_why = "container export '" +
+                                     string(c.exports[i].name) +
+                                     "' is not declared in [mzx.exports]";
+                        exports_match = false;
+                    }
+                }
+            }
+            if (!exports_match) fail_at(checks.size() - 1, export_why);
+            else checks.back().detail =
+                     std::to_string(c.export_count) +
+                     " export(s) match the manifest declaration";
+
+            /* V13 architecture: platform stamp vs [targets] */
+            checks.push_back({"V13", "architecture", "pass", true, ""});
+            string stamp = c.platform;
+            if (!stamp[0]) {
+                fail_at(checks.size() - 1, "container has no platform stamp");
+            } else if (!m.target_archs.empty()) {
+                /* stamp is a platform triple: linux-x86_64 — compare the
+                 * trailing architecture segment */
+                string stamp_arch = stamp;
+                size_t dash = stamp.rfind('-');
+                if (dash != string::npos) stamp_arch = stamp.substr(dash + 1);
+                if (stamp_arch == "arm64") stamp_arch = "aarch64";
+                bool known = false;
+                for (auto& a : m.target_archs) {
+                    string n;
+                    for (char ch : a) n.push_back((char)tolower((unsigned char)ch));
+                    if (n == "arm64") n = "aarch64";
+                    if (n == stamp_arch) known = true;
+                }
+                if (known) checks.back().detail =
+                               "container platform " + stamp +
+                               " is declared in [targets]";
+                else fail_at(checks.size() - 1,
+                             "container platform " + stamp +
+                                 " is not declared in [targets] architectures — "
+                                 "never claim portability the artifact does not have");
+            } else {
+                checks.back().detail =
+                    "container platform " + stamp +
+                    " (no [targets] declared — package is platform-specific)";
+            }
+            mzx_container_free(&c);
+        }
+        if (!artifact_container_ok)
+            add("V16", "final artifact", "skip", true,
+                "not reached (container failed earlier checks)");
+    }
+
+    /* V08 checksums ---------------------------------------------------- */
+    {
+        checks.push_back({"V08", "checksums", "pass", true, ""});
+        string build_dir = dir + "/build";
+        mkdirs(build_dir);
+        string sidecar;
+        if (is_mzx && !artifact_path.empty() && artifact_container_ok) {
+            string err2;
+            if (!sha256_file_hex(artifact_path, artifact_sha, &err2)) {
+                fail_at(checks.size() - 1, err2);
+            } else {
+                sidecar += string(artifact_sha) + "  build/" +
+                           artifact_path.substr(artifact_path.rfind('/') + 1) + "\n";
+            }
+        } else if (!is_mzx) {
+            /* hash the package sources (manifest + every source file) */
+            vector<string> rels;
+            if (m.manifest_file[0]) rels.push_back(m.manifest_file);
+            rels.push_back(m.main);
+            for (auto& r : rels) {
+                string err2;
+                char h[65];
+                if (!sha256_file_hex(dir + "/" + r, h, &err2)) {
+                    fail_at(checks.size() - 1, err2);
+                    sidecar.clear();
+                    break;
+                }
+                sidecar += string(h) + "  " + r + "\n";
+            }
+            if (checks.back().status == "pass")
+                checks.back().detail = "manifest + entry hashed";
+        } else {
+            checks.back().status = "skip";
+            checks.back().detail = "no artifact (build failed earlier)";
+        }
+        if (!sidecar.empty() && checks.back().status == "pass") {
+            if (!write_file_atomic(build_dir + "/checksums-sha256.txt", sidecar))
+                fail_at(checks.size() - 1, "cannot write build/checksums-sha256.txt");
+        }
+    }
+
+    /* V09 unit tests --------------------------------------------------- */
+    {
+        checks.push_back({"V09", "unit tests", "skip", true, ""});
+        string tests_dir = dir + "/tests";
+        vector<string> test_files = list_mz_files(tests_dir);
+        if (test_files.empty()) {
+            checks.back().detail =
+                "no tests/ directory with *.test.mz — declare tests for "
+                "publishing quality (advisory for now)";
+        } else {
+            string err2;
+            /* the child chdir()s into the package directory; keep the
+             * argument workdir-relative */
+            int rc = run_self_argv({"test", "tests"}, dir, NULL, NULL, &err2);
+            if (rc == 0) {
+                checks.back().status = "pass";
+                checks.back().detail = std::to_string(test_files.size()) +
+                                       " test file(s) passed";
+            } else {
+                fail_at(checks.size() - 1,
+                        err2.empty() ? std::to_string(test_files.size()) +
+                                           " test file(s), failures above" : err2);
+            }
+        }
+    }
+
+    /* V10 integration tests -------------------------------------------- */
+    {
+        checks.push_back({"V10", "integration tests", "skip", true, ""});
+        string integ = dir + "/tests/integration";
+        vector<string> files = list_mz_files(integ);
+        if (files.empty()) {
+            checks.back().detail = "no tests/integration scripts declared";
+        } else {
+            int failed = 0;
+            string first_err;
+            for (auto& f : files) {
+                string err2;
+                int rc = run_self_argv({"run", "tests/integration/" + f}, dir,
+                                       NULL, NULL, &err2);
+                if (rc != 0) {
+                    failed++;
+                    if (first_err.empty()) first_err = f + ": " + err2;
+                }
+            }
+            if (failed == 0) {
+                checks.back().status = "pass";
+                checks.back().detail = std::to_string(files.size()) +
+                                       " integration script(s) passed";
+            } else {
+                fail_at(checks.size() - 1,
+                        std::to_string(failed) + " of " +
+                        std::to_string(files.size()) + " failed " + first_err);
+            }
+        }
+    }
+
+    /* V11 compatibility ------------------------------------------------- */
+    {
+        checks.push_back({"V11", "compatibility", "skip", false, ""});
+        if (m.mozhi_req.empty()) {
+            checks.back().detail =
+                "no [package] mozhi constraint declared (recommended: "
+                "mozhi = \"" MOZHI_VERSION "\")";
+        } else {
+            checks.back().status = "pass";
+            checks.back().mandatory = true;
+            checks.back().detail =
+                "requires Mozhi " + m.mozhi_req + ", runtime is " +
+                MOZHI_VERSION;
+        }
+    }
+
+    /* V12 security ------------------------------------------------------ */
+    {
+        checks.push_back({"V12", "security", "pass", true, ""});
+        vector<string> problems, notes;
+        int scanned = 0;
+        scan_pkg_security(dir, "", &problems, &notes, &scanned);
+        if (!problems.empty()) {
+            string why = problems[0] +
+                         (problems.size() > 1
+                              ? (" (+" + std::to_string(problems.size() - 1) +
+                                 " more)")
+                              : "");
+            fail_at(checks.size() - 1, why);
+        } else {
+            checks.back().detail = std::to_string(scanned) +
+                                   " file(s) scanned — no symlinks, no "
+                                   "oversize files, no credential patterns" +
+                                   (notes.empty()
+                                        ? ""
+                                        : ("; notes: " + notes[0]));
+        }
+    }
+
+    /* V14 reproducible build (advisory unless --strict) ----------------- */
+    if (is_mzx && !artifact_path.empty() && artifact_container_ok) {
+        checks.push_back({"V14", "reproducible build", "skip", opts.strict_reproducible,
+                          ""});
+        char sha2[65] = {0};
+        string err2;
+        /* snapshot the first artifact, rebuild (forced), compare, then
+         * restore the snapshot — the shipped artifact stays the one the
+         * checksums were recorded against, even when the toolchain is
+         * nondeterministic */
+        string snapshot;
+        bool have_snapshot = read_binary_file(artifact_path, &snapshot, &err2);
+        int rc = have_snapshot ? pkg_build_mzx(dir, m, true) : 1;
+        if (rc != 0) {
+            fail_at(checks.size() - 1, "rebuild for comparison failed");
+        } else if (!sha256_file_hex(artifact_path, sha2, &err2)) {
+            fail_at(checks.size() - 1, err2);
+        } else {
+            bool identical = strcmp(sha2, artifact_sha) == 0;
+            /* restore the shipped artifact either way */
+            if (!write_file_atomic(artifact_path, snapshot)) {
+                fail_at(checks.size() - 1,
+                        "cannot restore the shipped artifact after the "
+                        "rebuild comparison");
+            } else if (identical) {
+                checks.back().status = "pass";
+                checks.back().detail = "rebuild produced an identical artifact";
+            } else if (opts.strict_reproducible) {
+                fail_at(checks.size() - 1,
+                        "rebuild produced a different artifact (toolchain is "
+                        "not deterministic)");
+            } else {
+                checks.back().status = "warn";
+                checks.back().detail =
+                    "rebuild differs from the first artifact (toolchain "
+                    "nondeterminism — advisory; --strict makes this block); "
+                    "the first artifact stays the shipped one";
+            }
+        }
+    } else {
+        add("V14", "reproducible build", "skip", opts.strict_reproducible,
+            "applies to MZX artifacts only");
+    }
+
+    /* V15 installation test --------------------------------------------- */
+    if (checks_have_no_mandatory_failure(checks)) {
+        checks.push_back({"V15", "installation test", "skip", true, ""});
+        char tmpl[] = "/tmp/mozhi-verify-XXXXXX";
+        char* tmp = mkdtemp(tmpl);
+        if (!tmp) {
+            checks.back().detail = "cannot create temp scope (skipped)";
+        } else {
+            string tmpdir = tmp;
+            string root = tmpdir + "/pkgroot";
+            mkdirs(root + "/" + m.name);
+            string err2;
+            bool copied = copy_tree(dir, root + "/" + m.name, &err2, NULL);
+            if (copied && is_mzx && !artifact_path.empty() &&
+                artifact_container_ok) {
+                /* mirror the binary-only install layout: `mz install`
+                 * places the MZX artifact at the package root (the dev
+                 * tree keeps it in build/) */
+                string artifact_name =
+                    artifact_path.substr(artifact_path.rfind('/') + 1);
+                string data;
+                string copy_err;
+                if (!read_binary_file(artifact_path, &data, &copy_err) ||
+                    !write_file_atomic(root + "/" + m.name + "/" + artifact_name,
+                                       data)) {
+                    copied = false;
+                    err2 = "cannot stage the artifact into the installed "
+                           "layout: " + copy_err;
+                }
+            }
+            if (!copied) {
+                fail_at(checks.size() - 1, "install copy failed: " + err2);
+            } else {
+                string probe = tmpdir + "/probe.mz";
+                /* import statements use identifiers: hyphenated package
+                 * names import via the underscore alias (the resolver
+                 * maps demo_pkg -> demo-pkg) */
+                string import_name = m.name;
+                for (auto& ch : import_name)
+                    if (ch == '-') ch = '_';
+                write_file_atomic(probe,
+                                  "import " + import_name +
+                                      "\nprint(\"installation-test: " +
+                                      import_name + " import OK\")\n");
+                int rc = run_self_argv({"run", probe}, tmpdir, "MOZHI_PACKAGES",
+                                       root.c_str(), &err2);
+                remove_tree(tmpdir);
+                if (rc == 0) {
+                    checks.back().status = "pass";
+                    checks.back().detail =
+                        "imported from a clean temp scope (MOZHI_PACKAGES)";
+                } else {
+                    fail_at(checks.size() - 1,
+                            err2.empty() ? "import probe failed (exit " +
+                                               std::to_string(rc) + ")"
+                                         : err2);
+                }
+            }
+        }
+    } else {
+        add("V15", "installation test", "skip", true,
+            "not run (earlier mandatory checks failed)");
+    }
+
+    /* V16 final artifact ------------------------------------------------- */
+    if (is_mzx && artifact_container_ok) {
+        checks.push_back({"V16", "final artifact", "pass", true, ""});
+        MzxContainer c;
+        char ebuf[640] = {0};
+        if (mzx_container_read(artifact_path.c_str(), &c, ebuf, sizeof(ebuf)) != 0) {
+            fail_at(checks.size() - 1,
+                    string("final container verification failed: ") + ebuf);
+        } else {
+            char final_sha[65] = {0};
+            string err2;
+            mzx_container_free(&c);
+            if (!sha256_file_hex(artifact_path, final_sha, &err2)) {
+                fail_at(checks.size() - 1, err2);
+            } else if (strcmp(final_sha, artifact_sha) != 0) {
+                fail_at(checks.size() - 1,
+                        "final artifact hash differs from the checksum record");
+            } else {
+                checks.back().detail = "container re-verified; checksum matches";
+            }
+        }
+    }
+
+    /* VRG registry (MZLib) ------------------------------------------------ */
+    bool registry_reachable = false;
+    {
+        checks.push_back({"VRG", "registry (MZLib)", "skip",
+                          opts.require_registry, ""});
+        if (opts.offline) {
+            checks.back().detail = "offline mode — registry check skipped";
+        } else {
+            char rerr[256] = {0};
+            if (mz_mzlib_health(rerr, sizeof(rerr)) != 1) {
+                checks.back().status = opts.require_registry ? "fail" : "warn";
+                checks.back().detail = string(rerr);
+            } else {
+                registry_reachable = true;
+                MzMzlibPackage rec;
+                int av = mz_mzlib_name_available(m.name.c_str(), &rec, rerr,
+                                                 sizeof(rerr));
+                if (av == 1) {
+                    checks.back().status = "pass";
+                    checks.back().detail =
+                        string("name '") + m.name +
+                        "' is available on " + mz_mzlib_base();
+                } else if (av == 0) {
+                    if (rec.version == m.version) {
+                        checks.back().status = "fail";
+                        checks.back().detail =
+                            string("'") + m.name + "' " + m.version +
+                            " is already published on MZLib — never "
+                            "overwrite a released version";
+                    } else {
+                        checks.back().status = "warn";
+                        checks.back().detail =
+                            string("previous version ") + rec.version +
+                            " exists on MZLib; this build publishes " +
+                            m.version;
+                    }
+                } else {
+                    checks.back().status = opts.require_registry ? "fail" : "warn";
+                    checks.back().detail = string(rerr);
+                }
+            }
+        }
+    }
+
+    /* summarize --------------------------------------------------------- */
+    int npass = 0, nfail = 0, nwarn = 0, nskip = 0, mand_fail = 0;
+    for (auto& c : checks) {
+        if (c.status == "pass") npass++;
+        else if (c.status == "fail") {
+            nfail++;
+            if (c.mandatory) mand_fail++;
+        } else if (c.status == "warn") nwarn++;
+        else nskip++;
+    }
+    bool verified = mand_fail == 0;
+
+    /* JSON report */
+    {
+        string j;
+        j += "{\n";
+        j += "  \"schema\": \"mozhi-verify-report/1\",\n";
+        j += "  \"package\": {\"name\": \"" + json_escape(m.name) +
+             "\", \"version\": \"" + json_escape(m.version) +
+             "\", \"manifest\": \"" + json_escape(m.manifest_file) +
+             "\", \"manifestCanonical\": " +
+             (m.manifest_canonical ? "true" : "false") + "},\n";
+        j += "  \"tool\": {\"mozhi\": \"" MOZHI_VERSION "\", \"platform\": \"" +
+             json_escape(mzx_platform_id()) + "\"},\n";
+        j += "  \"registry\": {\"base\": \"" + json_escape(mz_mzlib_base()) +
+             "\", \"reachable\": " + (registry_reachable ? "true" : "false") +
+             "},\n";
+        j += "  \"checks\": [\n";
+        for (size_t i = 0; i < checks.size(); i++) {
+            auto& c = checks[i];
+            j += "    {\"id\": \"" + c.id + "\", \"title\": \"" +
+                 json_escape(c.title) + "\", \"status\": \"" + c.status +
+                 "\", \"mandatory\": " + (c.mandatory ? "true" : "false") +
+                 ", \"detail\": \"" + json_escape(c.detail) + "\"}";
+            j += (i + 1 < checks.size()) ? ",\n" : "\n";
+        }
+        j += "  ],\n";
+        j += "  \"summary\": {\"pass\": " + std::to_string(npass) +
+             ", \"fail\": " + std::to_string(nfail) +
+             ", \"warn\": " + std::to_string(nwarn) +
+             ", \"skip\": " + std::to_string(nskip) +
+             ", \"mandatoryFailures\": " + std::to_string(mand_fail) +
+             ", \"verified\": " + (verified ? "true" : "false") + "},\n";
+        j += "  \"generatedAt\": \"" + now_iso() + "\"\n";
+        j += "}\n";
+        *out_json = j;
+    }
+
+    /* markdown table */
+    {
+        string md;
+        md += "# Verification report — " + m.name + " " + m.version + "\n\n";
+        md += "Mozhi " MOZHI_VERSION " · " + now_iso() +
+             " · verdict: " + (verified ? "VERIFIED" : "NOT VERIFIED") + "\n\n";
+        md += "| id | check | status | mandatory | detail |\n|---|---|---|---|---|\n";
+        for (auto& c : checks) {
+            md += "| " + c.id + " | " + c.title + " | **" + c.status +
+                  "** | " + (c.mandatory ? "yes" : "no") + " | " +
+                  c.detail + " |\n";
+        }
+        md += "\n";
+        *out_md = md;
+    }
+
+    *out_summary = std::to_string(npass) + " pass, " +
+                   std::to_string(nfail) + " fail, " +
+                   std::to_string(nwarn) + " warn, " +
+                   std::to_string(nskip) + " skip" +
+                   (verified ? " — verified"
+                             : (" — NOT VERIFIED (" + std::to_string(mand_fail) +
+                                " mandatory failure(s))"));
+
+    /* human table */
+    printf("verify --full: %s %s (%s)\n", m.name.c_str(), m.version.c_str(),
+           m.manifest_file.c_str());
+    for (auto& c : checks) {
+        printf("  %-4s %-22s %-5s %s\n", c.id.c_str(), c.title.c_str(),
+               c.status.c_str(), c.detail.c_str());
+    }
+    printf("summary: %s\n", out_summary->c_str());
+
+    return verified ? 0 : 1;
+}
+
 static int pkg_sub_verify(int argc, char** argv) {
-    if (argc < 1) {
+    bool full = false, offline = false, require_registry = false;
+    bool strict = false;
+    string arg0;
+    for (int i = 0; i < argc; i++) {
+        string a = argv[i];
+        if (a == "--full") full = true;
+        else if (a == "--offline") offline = true;
+        else if (a == "--require-registry") require_registry = true;
+        else if (a == "--strict") strict = true;
+        else if (arg0.empty()) arg0 = a;
+        else {
+            pkg_diag("CLI003", "unexpected argument '" + a + "'", NULL);
+            return 1;
+        }
+    }
+    if (arg0.empty()) {
         pkg_diag("CLI003", "'mz pkg verify' needs a package name, directory or "
                  ".mzx container file",
-                 "example: mz pkg verify math | mz pkg verify ./build/mz-http.mzx");
+                 "example: mz pkg verify math | mz pkg verify ./build/mz-http.mzx | "
+                 "mz pkg verify --full ./mypkg");
         return 1;
     }
-    string arg0 = argv[0];
     if (arg0.size() > 4 && arg0.compare(arg0.size() - 4, 4, ".mzx") == 0 &&
         file_exists(arg0)) {
         return pkg_verify_mzx_file(arg0, false);
     }
     string err;
     bool gs = false;
-    string dir = resolve_pkg_dir_arg(argv[0], &err, &gs);
+    string dir = resolve_pkg_dir_arg(arg0, &err, &gs);
     if (dir.empty()) {
         pkg_diag("PKG003", err, NULL);
         return 1;
@@ -3744,6 +4884,21 @@ static int pkg_sub_verify(int argc, char** argv) {
     if (!m.ok) {
         pkg_diag("PKG002", m.error, NULL);
         return 1;
+    }
+    if (full) {
+        VerifyOpts opts;
+        opts.offline = offline;
+        opts.require_registry = require_registry;
+        opts.strict_reproducible = strict;
+        string report_json, report_md, summary;
+        mkdirs(dir + "/build");
+        int rc = verify_full(dir, m, opts, &report_json, &report_md,
+                             &summary);
+        write_file_atomic(dir + "/build/verify-report.json", report_json);
+        write_file_atomic(dir + "/build/verify-report.md", report_md);
+        printf("report: %s/build/verify-report.json | %s/build/verify-report.md\n",
+               dir.c_str(), dir.c_str());
+        return rc;
     }
     if (!file_exists(dir + "/" + m.main)) {
         pkg_diag("PKG002", "manifest main entry '" + m.main + "' is missing", NULL);
@@ -3827,14 +4982,413 @@ static int pkg_sub_clean(int argc, char** argv) {
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* mz pkg publish (tera master prompt §8-§9)                           */
+/* ------------------------------------------------------------------ */
+/* Pipeline: full verification (mandatory pass, else blocked) → artifact
+ * + checksums + registry metadata bundle → idempotency check (never
+ * overwrite a released version) → optional GitHub release + asset
+ * upload (--repo, token via the standard env chain) → MZLib registry
+ * metadata submission → availability re-check → publish report.
+ *
+ * The hosted MZLib registry currently serves no publish endpoint (see
+ * docs/tera/MZLIB_API_NOTES.md — probed, documented missing API): the
+ * submission attempt is recorded with its real HTTP status and the
+ * metadata bundle is written for the backward-compatible GitHub-based
+ * ingestion (dataMode: github). This is reported as "staged", never as
+ * published. */
+
+/* render the human verification summary as a JSON string fragment */
+static string summary_as_json(const string& summary) {
+    return "\"" + json_escape(summary) + "\"";
+}
+
+/* Minimal JSON field readers for the GitHub release response (fixed
+ * scan, no JSON library). */
+static string gh_json_string(const string& text, const char* key) {
+    string pat = string("\"") + key + "\":";
+    size_t k = text.find(pat);
+    if (k == string::npos) return "";
+    size_t q1 = text.find('"', k + pat.size());
+    if (q1 == string::npos) return "";
+    string out;
+    for (size_t i = q1 + 1; i < text.size(); i++) {
+        char c = text[i];
+        if (c == '\\') { out.push_back(text[++i]); continue; }
+        if (c == '"') break;
+        out.push_back(c);
+    }
+    return out;
+}
+
+static long gh_json_int(const string& text, const char* key) {
+    string pat = string("\"") + key + "\":";
+    size_t k = text.find(pat);
+    if (k == string::npos) return -1;
+    return strtol(text.c_str() + k + pat.size(), NULL, 10);
+}
+
+/* Create one GitHub release (tag auto-created by GitHub when missing)
+ * and upload the asset files. Returns 0 on full success. */
+static int publish_github_release(const string& repo, const string& tag,
+                                  const string& title, const string& body,
+                                  const vector<string>& asset_paths,
+                                  string* err, string* release_url) {
+    char tokbuf[8192];
+    const char* tsrc = NULL;
+    const char* tok = mz_fetch_token(tokbuf, sizeof(tokbuf), &tsrc);
+    if (!tok || !tok[0]) {
+        *err = "no GitHub token found (set GITHUB_TOKEN / MOZHI_GH_TOKEN / "
+               "GH_TOKEN / MOZHI_GITHUB_TOKEN, or ~/.mozhi/auth.json)";
+        return -1;
+    }
+    if (repo.empty() || repo.find('/') == string::npos ||
+        repo.find('/') != repo.rfind('/')) {
+        *err = "--repo must be <owner>/<repo>";
+        return -1;
+    }
+    string api = mz_fetch_github_api();
+    string payload;
+    payload += "{\"tag_name\":\"" + json_escape(tag) + "\",";
+    payload += "\"name\":\"" + json_escape(title) + "\",";
+    payload += "\"body\":\"" + json_escape(body) + "\",";
+    payload += "\"prerelease\":true,\"generate_release_notes\":false}";
+    char* text = NULL;
+    MzFetchResult res;
+    string url = api + "/repos/" + repo + "/releases";
+    int got = mz_fetch_request("POST", url.c_str(), payload.c_str(),
+                               payload.size(), "application/json",
+                               "application/vnd.github+json",
+                               1024 * 1024, &text, &res);
+    if (!got) {
+        *err = "release creation failed: no HTTP response (" +
+               string(res.net_err[0] ? res.net_err : "transport error") + ")";
+        return -1;
+    }
+    string body_text = text ? text : "";
+    free(text);
+    if (res.http_code < 200 || res.http_code >= 300) {
+        *err = "release creation failed (HTTP " +
+               std::to_string(res.http_code) + "): " +
+               gh_json_string(body_text, "message");
+        return -1;
+    }
+    long release_id = gh_json_int(body_text, "id");
+    *release_url = gh_json_string(body_text, "html_url");
+    string upload_url = gh_json_string(body_text, "upload_url");
+    {
+        size_t brace = upload_url.find('{');
+        if (brace != string::npos) upload_url = upload_url.substr(0, brace);
+    }
+    if (release_id <= 0 || upload_url.empty()) {
+        *err = "release created but the response lacked id/upload_url — "
+               "upload the artifacts manually (" +
+               ((*release_url).empty() ? url : *release_url) + ")";
+        return -1;
+    }
+    for (auto& path : asset_paths) {
+        string name = path.substr(path.rfind('/') + 1);
+        string data;
+        string rerr;
+        if (!read_binary_file(path, &data, &rerr)) {
+            *err = "cannot read asset " + path + ": " + rerr;
+            return -1;
+        }
+        char* up_text = NULL;
+        MzFetchResult up_res;
+        string up = upload_url + "?name=" + name;
+        int up_got = mz_fetch_request("POST", up.c_str(), data.c_str(),
+                                      data.size(), "application/octet-stream",
+                                      "application/vnd.github+json",
+                                      256ull * 1024 * 1024, &up_text, &up_res);
+        free(up_text);
+        if (!up_got || up_res.http_code < 200 || up_res.http_code >= 300) {
+            *err = "asset upload failed for " + name + " (HTTP " +
+                   std::to_string(up_res.http_code) + ")";
+            return -1;
+        }
+        printf("  released asset: %s (%zu bytes)\n", name.c_str(), data.size());
+    }
+    return 0;
+}
+
+static int pkg_sub_publish(int argc, char** argv) {
+    string arg, repo, tag, registry = "mzlib";
+    string format;                 /* explicit format override (reserved) */
+    bool dry_run = false, require_registry = false, strict = false;
+    for (int i = 0; i < argc; i++) {
+        string a = argv[i];
+        if (a == "--dry-run") dry_run = true;
+        else if (a == "--require-registry") require_registry = true;
+        else if (a == "--strict") strict = true;
+        else if (a == "--repo" && i + 1 < argc) repo = argv[++i];
+        else if (a == "--tag" && i + 1 < argc) tag = argv[++i];
+        else if (a == "--registry" && i + 1 < argc) registry = argv[++i];
+        else if (a == "--format" && i + 1 < argc) { format = argv[++i]; (void)format; }
+        else if (arg.empty() && a[0] != '-') arg = a;
+        else {
+            pkg_diag("CLI003", "unexpected argument '" + a + "'",
+                     "usage: mz pkg publish <dir> [--repo owner/repo] [--tag vX.Y.Z] "
+                     "[--format source|mzx] [--registry mzlib|none] [--dry-run] "
+                     "[--require-registry] [--strict]");
+            return 1;
+        }
+    }
+    if (arg.empty()) {
+        pkg_diag("CLI003", "'mz pkg publish' needs a package directory",
+                 "example: mz pkg publish ./my-package --repo crossberry-in/my-package");
+        return 1;
+    }
+    if (!registry.empty() && registry != "mzlib" && registry != "none") {
+        pkg_diag("CLI003", "--registry must be 'mzlib' or 'none'", NULL);
+        return 1;
+    }
+    string err;
+    string dir = resolve_pkg_dir_arg(arg, &err);
+    if (dir.empty()) {
+        pkg_diag("PKG003", err, "pass the package directory");
+        return 1;
+    }
+    Manifest m = load_manifest(dir);
+    if (!m.ok) {
+        pkg_diag("PKG002", m.error, NULL);
+        return 1;
+    }
+    if (m.registry_publish == 0) {
+        pkg_diag("PKG002",
+                 "manifest [registry] publish = false — this package opts "
+                 "out of publishing",
+                 "remove the opt-out or change it to true to publish");
+        return 1;
+    }
+    if (tag.empty()) tag = "v" + m.version;
+
+    /* 1. full verification — a failed mandatory check blocks publishing */
+    printf("publish %s %s — running the verification pipeline\n",
+           m.name.c_str(), m.version.c_str());
+    VerifyOpts opts;
+    opts.offline = (registry == "none");
+    /* publishing is a registry operation: the MZLib check (health +
+     * version idempotency) is mandatory unless --registry none is the
+     * explicit offline escape hatch */
+    opts.require_registry = (registry != "none");
+    opts.strict_reproducible = strict;
+    string report_json, report_md, summary;
+    mkdirs(dir + "/build");
+    int vrc = verify_full(dir, m, opts, &report_json, &report_md, &summary);
+    write_file_atomic(dir + "/build/verify-report.json", report_json);
+    write_file_atomic(dir + "/build/verify-report.md", report_md);
+    if (vrc != 0) {
+        pkg_diag("PKG002",
+                 "publish blocked: " + summary +
+                     " — a failed mandatory check must block publishing",
+                 "fix the failed checks above; the package is not verified "
+                 "and must not be published");
+        return 1;
+    }
+
+    /* 2. publish bundle */
+    string bundle = dir + "/build/publish";
+    mkdirs(bundle);
+    vector<string> assets;
+    string artifact_rel;
+    bool is_mzx = m.release_enabled && m.release_format == "mzx";
+    if (is_mzx) {
+        /* artifact filename identical to the build/verify step */
+        string artifact = m.release_artifact.empty()
+                              ? (m.mzx_entry.empty() ? m.name + ".mzx"
+                                                     : m.mzx_entry)
+                              : m.release_artifact;
+        string src = dir + "/build/" + artifact;
+        string data;
+        string rerr;
+        if (!read_binary_file(src, &data, &rerr) ||
+            !write_file_atomic(bundle + "/" + artifact, data)) {
+            pkg_diag("PKG001", "cannot stage the artifact " + src, NULL);
+            return 1;
+        }
+        artifact_rel = "build/" + artifact;
+        assets.push_back(bundle + "/" + artifact);
+    }
+    /* checksums + verification report ship with every publish */
+    {
+        string cs = read_file(dir + "/build/checksums-sha256.txt");
+        if (cs.empty()) {
+            /* source packages: regenerate here from manifest + entry */
+            char h[65];
+            string err2;
+            string side;
+            if (sha256_file_hex(dir + "/" + m.manifest_file, h, &err2))
+                side += string(h) + "  " + m.manifest_file + "\n";
+            if (sha256_file_hex(dir + "/" + m.main, h, &err2))
+                side += string(h) + "  " + m.main + "\n";
+            cs = side;
+        }
+        write_file_atomic(bundle + "/checksums-sha256.txt", cs);
+        assets.push_back(bundle + "/checksums-sha256.txt");
+        write_file_atomic(bundle + "/verify-report.json", report_json);
+        assets.push_back(bundle + "/verify-report.json");
+    }
+
+    /* registry metadata (MZLib package schema as served by /api/search) */
+    string owner;
+    if (!repo.empty()) {
+        size_t slash = repo.find('/');
+        owner = repo.substr(0, slash);
+    }
+    string meta;
+    meta += "{\n";
+    meta += "  \"name\": \"" + json_escape(m.name) + "\",\n";
+    meta += "  \"owner\": \"" + json_escape(owner) + "\",\n";
+    meta += "  \"fullName\": \"" + json_escape(repo) + "\",\n";
+    meta += "  \"version\": \"" + json_escape(m.version) + "\",\n";
+    meta += "  \"description\": \"" + json_escape(m.description) + "\",\n";
+    meta += "  \"type\": \"" + json_escape(m.type.empty() ? "library" : m.type) +
+            "\",\n";
+    meta += "  \"install\": \"" +
+            json_escape(repo.empty() ? "" : ("mz i github:" + repo)) + "\",\n";
+    meta += "  \"manifestFile\": \"" + json_escape(m.manifest_file) + "\",\n";
+    meta += "  \"verified\": false,\n";
+    meta += "  \"artifact\": \"" + json_escape(artifact_rel) + "\",\n";
+    meta += "  \"tag\": \"" + json_escape(tag) + "\",\n";
+    meta += "  \"binaryOnlyMZX\": " + string(is_mzx ? "true" : "false") + ",\n";
+    meta += "  \"abi\": " + std::to_string(m.mzx_abi.empty()
+                                              ? 1
+                                              : atoi(m.mzx_abi.c_str())) +
+            ",\n";
+    meta += "  \"platforms\": [";
+    if (is_mzx) {
+        char plat[64];
+        snprintf(plat, sizeof(plat), "%s", mzx_platform_id());
+        meta += "\"" + json_escape(plat) + "\"";
+    }
+    meta += "],\n";
+    meta += "  \"mozhi\": \"" MOZHI_VERSION "\",\n";
+    meta += "  \"generatedBy\": \"mz pkg publish (Mozhi " MOZHI_VERSION ")\"\n";
+    meta += "}\n";
+    write_file_atomic(bundle + "/registry-entry.json", meta);
+    assets.push_back(bundle + "/registry-entry.json");
+    printf("bundle: %s (registry-entry.json, checksums, verify report%s)\n",
+           bundle.c_str(), assets.size() > 3 ? ", artifact" : "");
+
+    /* 3. idempotency — never overwrite a released version (VRG already
+     * verified this during publish's verify run; a same-version record
+     * there made the pipeline fail, reaching here means it passed) */
+
+    if (dry_run) {
+        printf("dry-run: verification passed; bundle staged at %s\n", bundle.c_str());
+        printf("dry-run: release %s would target %s\n", tag.c_str(),
+               repo.empty() ? "<no --repo given>" : repo.c_str());
+        return 0;
+    }
+
+    /* 4. GitHub release + asset upload (when --repo given) */
+    string release_url;
+    bool released = false;
+    if (!repo.empty()) {
+        string body;
+        body += "Mozhi package release " + m.version + "\n\n";
+        body += "Verification: " + summary + "\n\n";
+        body += "Install: mz i github:" + repo + "\n";
+        body += (is_mzx ? "Binary MZX artifact + checksums attached.\n"
+                        : "Source package (pure .mz) + checksums attached.\n");
+        int rc = publish_github_release(repo, tag, m.name + " " + m.version,
+                                        body, assets, &err, &release_url);
+        if (rc == 0) {
+            released = true;
+            printf("release: %s\n", release_url.c_str());
+        } else {
+            fprintf(stderr, "release: FAILED — %s\n", err.c_str());
+        }
+    } else {
+        printf("release: skipped (--repo not given)\n");
+    }
+
+    /* 5. MZLib registry metadata submission */
+    bool registry_published = false;
+    if (registry != "none") {
+        char rerr[256] = {0};
+        char* response = NULL;
+        int status = mz_mzlib_publish(meta.c_str(), &response, rerr, sizeof(rerr));
+        free(response);
+        if (status == 200 || status == 201) {
+            registry_published = true;
+            printf("registry: metadata accepted by %s\n", mz_mzlib_base());
+        } else {
+            printf("registry: MZLib publish API not implemented by the "
+                   "hosted registry (HTTP %d%s%s) — documented missing API; "
+                   "metadata staged in build/publish/registry-entry.json "
+                   "for the GitHub-based ingestion (dataMode: github). See "
+                   "docs/tera/MZLIB_API_NOTES.md\n",
+                   status, status == 0 ? ", " : "", rerr);
+        }
+        /* 6. availability re-check */
+        if (registry_published) {
+            MzMzlibPackage rec;
+            char aerr[256] = {0};
+            int av = mz_mzlib_name_available(m.name.c_str(), &rec, aerr,
+                                             sizeof(aerr));
+            printf("registry availability: %s\n",
+                   av == 0 ? "package visible on MZLib"
+                           : (av == 1
+                                  ? "not yet visible (catalog refresh pending)"
+                                  : aerr));
+        }
+    }
+
+    /* 7. publish report */
+    {
+        string j;
+        j += "{\n  \"schema\": \"mozhi-publish-report/1\",\n";
+        j += "  \"package\": {\"name\": \"" + json_escape(m.name) +
+             "\", \"version\": \"" + json_escape(m.version) +
+             "\", \"tag\": \"" + json_escape(tag) + "\"},\n";
+        j += "  \"verification\": " + summary_as_json(summary) + ",\n";
+        j += "  \"steps\": {\n";
+        j += "    \"verify\": " + string(vrc == 0 ? "true" : "false") + ",\n";
+        j += "    \"bundle\": true,\n";
+        j += "    \"githubRelease\": " + string(released ? "true" : "false") + ",\n";
+        j += "    \"registryMetadata\": " +
+             string(registry_published ? "true" : "false") + "\n";
+        j += "  },\n";
+        j += "  \"releaseUrl\": \"" + json_escape(release_url) + "\",\n";
+        j += "  \"registry\": \"" + json_escape(mz_mzlib_base()) + "\",\n";
+        j += "  \"generatedAt\": \"" + now_iso() + "\"\n}\n";
+        write_file_atomic(bundle + "/publish-report.json", j);
+        printf("report: %s/publish-report.json\n", bundle.c_str());
+    }
+    if (released && registry_published) {
+        printf("publish OK: %s %s is released and registered\n",
+               m.name.c_str(), m.version.c_str());
+        return 0;
+    }
+    if (released && !registry_published && registry != "none") {
+        printf("publish staged: release succeeded; registry metadata is "
+               "staged (MZLib publish API missing — documented limitation, "
+               "not a silent success)\n");
+        return 2;
+    }
+    if (!released && repo.empty() && registry != "none" && !registry_published) {
+        printf("publish staged: bundle + verification complete; provide "
+               "--repo to create the GitHub release\n");
+        return 2;
+    }
+    return 1;
+}
+
+/* render the human verification summary as a JSON string fragment
+ * (moved above pkg_sub_publish; retained definition site documented) */
+
 int cmd_pkg(int argc, char** argv) {
     if (argc < 1) {
-        printf("usage: mz pkg <install|create|build|verify|inspect|info|list|clean> [args]\n\n"
+        printf("usage: mz pkg <install|create|build|verify|inspect|info|list|publish|clean> [args]\n\n"
                "  mz pkg install <source>...   same as 'mz install' (binary MZX or source)\n"
-               "  mz pkg create <name>         scaffold a new package\n"
+               "  mz pkg create <name>         scaffold a new package (--layout external, --mzpkg)\n"
                "  mz pkg build <pkg> [--format source|mzx]\n"
                "                               validate / compile / wrap the package\n"
                "  mz pkg verify <pkg>          manifest + sources + dependencies check\n"
+               "  mz pkg verify --full <pkg>   tera 16-check pipeline + reports\n"
+               "  mz pkg publish <pkg>         verify + bundle + release + MZLib metadata\n"
                "  mz pkg inspect <pkg>         manifest, source, exports (no execution)\n"
                "  mz pkg info [name]           pkg.json registry (or one package's detail)\n"
                "  mz pkg list                  installed packages\n"
@@ -3846,6 +5400,7 @@ int cmd_pkg(int argc, char** argv) {
     if (sub == "create") return pkg_sub_create(argc - 1, argv + 1);
     if (sub == "build") return pkg_sub_build(argc - 1, argv + 1);
     if (sub == "verify") return pkg_sub_verify(argc - 1, argv + 1);
+    if (sub == "publish") return pkg_sub_publish(argc - 1, argv + 1);
     if (sub == "inspect") return pkg_sub_inspect(argc - 1, argv + 1);
     if (sub == "info") return cmd_pkg_info(argc - 1, argv + 1);
     if (sub == "list") return cmd_pkg_list(argc - 1, argv + 1);

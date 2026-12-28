@@ -83,6 +83,20 @@ int mz_fetch_url(const char* url, const char* dest, const MzFetchOpts* opts,
 int mz_fetch_text(const char* url, unsigned long long cap, const char* accept,
                   char** text_out, MzFetchResult* result);
 
+/* Issue an HTTP request with an explicit method and body (POST/PUT —
+ * used by `mz pkg publish` for GitHub release creation/asset upload and
+ * for MZLib registry metadata submission). The body is written to a
+ * 0600 temp file and handed to curl as --data-binary @file; the
+ * Authorization header follows the same GitHub-hosted-only rule as
+ * GETs (never attached to other hosts). Returns 1 when a real HTTP
+ * response was received (any status — callers inspect http_code; 2xx
+ * is NOT implied), and fills *text_out (capped) when cap > 0. */
+int mz_fetch_request(const char* method, const char* url,
+                     const char* body, size_t body_len,
+                     const char* content_type, const char* accept,
+                     unsigned long long cap, char** text_out,
+                     MzFetchResult* result);
+
 /* --- TTL text cache -------------------------------------------------- */
 
 /* Cache-first text fetch with expiration (3.17.0: fewer HTTP requests).
