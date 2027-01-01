@@ -262,6 +262,13 @@ Details:
   `target/release/`) and `go` (`go build -buildmode=c-shared`). Any
   other toolchain — including Python-driven builds — uses an explicit
   `build_command = [ ... ]` argv (no shell involved).
+- Blood is recognized by the release workflow, but it is **not** treated as a
+  direct MZX shared-library backend. Blood is early pre-alpha and its documented
+  native/WASM outputs do not establish the MZX ABI v1 contract. A Blood package
+  must provide an explicit `build_command` that compiles its `.blood` code and
+  links a native adapter implementing `mz_module_init` and `mz_value_free`; the
+  final output must be a real ELF/Mach-O shared library. Never rename a Blood
+  executable or WASM file to `.so`/`.mzx`.
 - `sources` accepts single-star globs (`module/*.c`), matched in
   sorted order; `include` entries become `-I` flags; both resolve
   relative to the package directory. Absolute paths are rejected at
