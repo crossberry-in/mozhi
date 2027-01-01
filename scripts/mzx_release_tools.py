@@ -113,7 +113,7 @@ def cmd_detect_language(argv: list[str]) -> int:
         return 2
     text = open(argv[0], encoding="utf-8").read()
     lang = read_value(text, "build", "language").lower()
-    if lang and lang not in ("c", "cpp", "c++", "rust", "go"):
+    if lang and lang not in ("c", "cpp", "c++", "rust", "go", "blood"):
         print(f"::warning::unknown [build] language '{lang}' — "
               f"set build_command explicitly", file=sys.stderr)
     print(lang)
