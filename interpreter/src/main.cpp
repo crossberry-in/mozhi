@@ -2196,6 +2196,11 @@ static void print_usage(void) {
     printf("  mozhi info [name]          pkg.json registry, or one package's detail\n");
     printf("  mozhi pkg create|build|verify|inspect|info|list|clean\n");
     printf("                             package authoring and validation\n");
+    printf("  mozhi pkg add <name|publisher/name[@ver]>\n");
+    printf("                             registry install: official publisher first,\n");
+    printf("                             alternatives only with explicit choice\n");
+    printf("  mozhi registry show|status|refresh|verify\n");
+    printf("                             dynamic registry configuration (mz-docs)\n");
     printf("  mozhi cache info|clean     inspect or reclaim the package cache\n");
     printf("  mozhi version               print version (aliases: --version, --v, -V)\n");
     printf("  mozhi help                  this help\n");
@@ -2354,6 +2359,7 @@ int main(int argc, char* argv[]) {
     if (strcmp(cmd, "search") == 0) return cmd_pkg_search(argc - 2, argv + 2);
     if (strcmp(cmd, "info") == 0) return cmd_pkg_info(argc - 2, argv + 2);
     if (strcmp(cmd, "pkg") == 0) return cmd_pkg(argc - 2, argv + 2);
+    if (strcmp(cmd, "registry") == 0) return cmd_registry(argc - 2, argv + 2);
     if (strcmp(cmd, "cache") == 0) return cmd_cache(argc - 2, argv + 2);
 
     /* Unknown word that is not an existing file: report it as an unknown

@@ -21,6 +21,7 @@
 #include "mz_diag.h"
 #include "mz_errors.h"
 #include "mz_mzlib.h"
+#include "mz_regcfg.h"
 #include "mz_rg.h"
 #include "mz_fetch.h"
 #include "mz_ttyui.h"
@@ -3050,12 +3051,47 @@ int cmd_pkg_list(int argc, char** argv) {
 }
 
 int cmd_pkg_search(int argc, char** argv) {
-    if (argc < 1 || !argv[0][0]) {
+    /* Publisher-scoped filters (backwards compatible: a bare query keeps
+     * the exact 3.20.0 behavior — installed hits first, then unfiltered
+     * MZLib results).
+     *   --all               explicitly search every publisher
+     *   --official          only the official publisher's packages
+     *   --publisher <id>    only one publisher's packages               */
+    string q;
+    string pub_filter;
+    bool official_only = false;
+    bool all_mode = false;
+    for (int i = 0; i < argc; i++) {
+        string a = argv[i];
+        if (a == "--all") all_mode = true;
+        else if (a == "--official") official_only = true;
+        else if (a == "--publisher" && i + 1 < argc) pub_filter = argv[++i];
+        else if (a.rfind("--publisher=", 0) == 0) pub_filter = a.substr(12);
+        else if (a == "--help" || a == "-h") {
+            printf("usage: mz search <query> [--all|--official|--publisher <id>]\n\n"
+                   "  mz search datetime            installed + all registry publishers\n"
+                   "  mz search datetime --official only the official publisher\n"
+                   "  mz search datetime --publisher developer-x\n");
+            return 0;
+        }
+        else if (a[0] == '-') {
+            pkg_diag("CLI003", "unknown search option '" + a + "'",
+                     "flags: --all, --official, --publisher <id>");
+            return 1;
+        }
+        else if (q.empty()) q = a;
+        else q += " " + a;
+    }
+    if (q.empty()) {
         pkg_diag("CLI003", "'mz search' needs a query",
                  "example: mz search math");
         return 1;
     }
-    string q = argv[0];
+    if (!pub_filter.empty() && official_only) {
+        pkg_diag("CLI003", "--official and --publisher cannot be combined",
+                 "pick one scope per search");
+        return 1;
+    }
     /* search installed packages first (offline, always works) */
     vector<InstalledEntry> scopes[2] = { load_records(false), load_records(true) };
     const char* scope_names[2] = { "local", "global" };
@@ -3071,25 +3107,53 @@ int cmd_pkg_search(int argc, char** argv) {
     }
     printf("%d installed package(s) matching '%s'\n", hits, q.c_str());
     /* MZLib registry search (tera: the public registry client). Local
-     * hits stay first; an unreachable registry is a note, not an error. */
+     * hits stay first; an unreachable registry is a note, not an error.
+     * Every registry row carries its publisher identity — results from
+     * different publishers are never mixed without labels, and the
+     * official publisher's rows always sort first. */
     {
         MzMzlibPackage results[20];
         int nres = 0;
         char rerr[256] = {0};
         if (mz_mzlib_search(q.c_str(), results, 20, &nres, rerr, sizeof(rerr)) == 1) {
-            if (nres > 0) {
-                printf("\nMZLib registry (%s):\n", mz_mzlib_base());
-                for (int i = 0; i < nres; i++) {
-                    printf("%-8s %-20s %-8s %-9s %s\n", "registry",
-                           results[i].name, results[i].version,
-                           results[i].verified ? "verified" : "unverified",
-                           results[i].install);
-                }
-                printf("%d registry package(s) matching '%s'\n", nres, q.c_str());
-                printf("install with: mz i github:<owner>/<repo>\n");
-            } else {
-                printf("no registry package(s) matching '%s'\n", q.c_str());
+            string official = mz_regcfg_publisher();
+            /* official-first, stable within each group */
+            MzMzlibPackage* begin = results;
+            MzMzlibPackage* end = results + nres;
+            std::stable_sort(begin, end,
+                             [&official](const MzMzlibPackage& a,
+                                         const MzMzlibPackage& b) {
+                                 bool ao = official == a.owner;
+                                 bool bo = official == b.owner;
+                                 if (ao != bo) return ao;   /* official first */
+                                 return false;
+                             });
+            int shown = 0;
+            string scope_note = all_mode ? " (all publishers)"
+                                : official_only ? " (official only)"
+                                : (!pub_filter.empty() ? " (publisher " + pub_filter + ")"
+                                                       : "");
+            for (int i = 0; i < nres; i++) {
+                MzMzlibPackage& p = results[i];
+                if (official_only && official != p.owner) continue;
+                if (!pub_filter.empty() && pub_filter != p.owner) continue;
+                if (!shown)
+                    printf("\n%s registry (%s):\n", mz_regcfg_name(),
+                           mz_mzlib_base());
+                string ident = string(p.owner) + "/" + p.name;
+                if (!p.owner[0]) ident = p.name;   /* anonymous sample rows */
+                printf("%-24s %-8s %-9s %s\n", ident.c_str(), p.version,
+                       p.verified ? "verified" : "unverified", p.install);
+                shown++;
             }
+            if (shown)
+                printf("%d registry package(s) matching '%s'%s\n", shown,
+                       q.c_str(), scope_note.c_str());
+            else
+                printf("no registry package(s) matching '%s'%s\n", q.c_str(),
+                       scope_note.c_str());
+            if (shown)
+                printf("install with: mz pkg add <publisher>/<name>\n");
         } else {
             printf("registry search unavailable (%s) — 'mz list --available' "
                    "uses the offline-cached index\n", rerr);
@@ -5379,10 +5443,511 @@ static int pkg_sub_publish(int argc, char** argv) {
 /* render the human verification summary as a JSON string fragment
  * (moved above pkg_sub_publish; retained definition site documented) */
 
+/* ------------------------------------------------------------------ */
+/* MZLib registry-aware install: `mz pkg add`                           */
+/*                                                                      */
+/* Package identity is publisher-qualified: `publisher/name` identifies */
+/* exactly one immutable registry record. A bare `name` resolves the    */
+/* official publisher first (crossberry-in, from the registry config);  */
+/* when the official package is missing, alternative VERIFIED publishers */
+/* are listed for an explicit choice — never installed automatically.   */
+/* ------------------------------------------------------------------ */
+
+static bool valid_publisher_id(const string& p) {
+    if (p.empty() || p.size() > 100) return false;
+    if (!((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z') ||
+          (p[0] >= '0' && p[0] <= '9'))) {
+        return false;
+    }
+    for (char c : p) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Parse `name[@version]` or `publisher/name[@version]`. */
+static bool parse_pkg_add_spec(const string& spec, string* publisher,
+                               string* name, string* version, string* err) {
+    *publisher = "";
+    *name = "";
+    *version = "";
+    string body = spec;
+    size_t at = body.find('@');
+    if (at != string::npos) {
+        *version = body.substr(at + 1);
+        body = body.substr(0, at);
+        if (version->empty()) {
+            *err = "empty version in '" + spec + "'";
+            return false;
+        }
+    }
+    size_t slash = body.find('/');
+    if (slash != string::npos) {
+        *publisher = body.substr(0, slash);
+        *name = body.substr(slash + 1);
+        if (!valid_publisher_id(*publisher)) {
+            *err = "invalid publisher id '" + *publisher +
+                   "' (allowed: letters, digits, '-' and '_')";
+            return false;
+        }
+        if (name->find('/') != string::npos) {
+            *err = "too many '/' in '" + spec +
+                   "' (expected publisher/name)";
+            return false;
+        }
+    } else {
+        *name = body;
+    }
+    if (!valid_pkg_name(*name)) {
+        *err = "invalid package name '" + *name + "'";
+        return false;
+    }
+    return true;
+}
+
+/* Extract the GitHub install source from an MZLib record: the registry's
+ * documented `install` string (mz i github:<owner>/<repo>[#ref]) wins;
+ * the record's fullName (owner/repo) is the fallback. */
+static bool registry_github_source(const MzMzlibPackage& rec, string* src,
+                                   string* why) {
+    string install = rec.install;
+    size_t g = install.find("github:");
+    if (g != string::npos) {
+        string rest = install.substr(g);
+        size_t end = rest.find_first_of(" \t\"");
+        if (end != string::npos) rest = rest.substr(0, end);
+        /* github:<owner>/<repo>[@tag|#ref] */
+        static const char* pat = "github:";
+        string tail = rest.substr(strlen(pat));
+        size_t slash = tail.find('/');
+        size_t ref = tail.find_first_of("#@");
+        bool shape_ok = slash != string::npos && slash > 0 &&
+                        (ref == string::npos || ref > slash);
+        if (shape_ok) {
+            *src = rest;
+            return true;
+        }
+    }
+    if (rec.owner[0] && rec.full_name[0]) {
+        string full(rec.full_name);
+        size_t slash = full.find('/');
+        if (slash != string::npos && slash > 0 &&
+            full.find('/', slash + 1) == string::npos) {
+            *src = "github:" + full;
+            return true;
+        }
+    }
+    *why = "registry record for '" + string(rec.name) +
+           "' carries no usable GitHub install source";
+    return false;
+}
+
+/* Print the alternative-publisher report and exit code 3 semantics. */
+static int pkg_add_report_alternatives(const string& name,
+                                       const string& official) {
+    MzMzlibPackage results[20];
+    int nres = 0;
+    char rerr[256] = {0};
+    if (mz_mzlib_search(name.c_str(), results, 20, &nres, rerr,
+                        sizeof(rerr)) != 1) {
+        pkg_diag("REG003", "registry unavailable while looking for '" +
+                               name + "': " + string(rerr),
+                 "try again when the registry is reachable");
+        return 1;
+    }
+    MzMzlibPackage cands[20];
+    int ncand = 0;
+    for (int i = 0; i < nres && ncand < 20; i++) {
+        MzMzlibPackage& p = results[i];
+        if (name != p.name) continue;                 /* exact name only */
+        if (!p.owner[0]) continue;                    /* anonymous rows  */
+        if (p.owner == official) continue;            /* official absent */
+        if (!p.verified) continue;                    /* trust policy    */
+        cands[ncand++] = p;
+    }
+    if (ncand == 0) {
+        printf("Package not found: %s\n", name.c_str());
+        printf("No verified packages were found.\n");
+        return 1;
+    }
+    printf("Official package not found: %s/%s\n", official.c_str(),
+           name.c_str());
+    printf("Alternative packages found:\n");
+    for (int i = 0; i < ncand; i++) {
+        MzMzlibPackage& p = cands[i];
+        string plats;
+        for (int k = 0; k < p.platform_count; k++) {
+            if (k) plats += ", ";
+            plats += p.platforms[k];
+        }
+        string abi_note = p.abi > 0 ? ", abi " + std::to_string(p.abi) : "";
+        printf("  %d. %s/%s v%s (verified%s)\n", i + 1, p.owner, p.name,
+               p.version, abi_note.c_str());
+        if (p.description[0])
+            printf("     %s\n", p.description);
+        if (p.platform_count)
+            printf("     platforms: %s\n", plats.c_str());
+    }
+    printf("\nNothing was installed. Alternative publishers are never "
+           "installed automatically — choose one explicitly.\n");
+    printf("To install: mz pkg add %s/%s\n", cands[0].owner, cands[0].name);
+    return 3;   /* explicit user choice required */
+}
+
+/* Pre-flight compatibility gates against the registry metadata, before
+ * anything is downloaded. */
+static string pkg_add_preflight(const MzMzlibPackage& rec,
+                                const string& wanted_publisher,
+                                const string& pinned_version) {
+    /* 1. trust policy: the record must be registry-verified */
+    if (!rec.verified) {
+        return "PKG018:registry record '" + string(rec.owner) + "/" +
+               rec.name + "' is not verified by " + mz_regcfg_name();
+    }
+    /* 2. identity: the record's owner must match the requested publisher */
+    if (rec.owner != wanted_publisher) {
+        return "PKG017:registry serves '" + string(rec.owner) + "/" +
+               rec.name + "', not '" + wanted_publisher + "/" + rec.name +
+               "' — explicit publisher installs never fall back";
+    }
+    /* 3. version: the registry serves the latest released version */
+    if (!pinned_version.empty() && pinned_version != rec.version) {
+        return "PKG019:" + string(rec.owner) + "/" + rec.name +
+               " serves version " + rec.version + ", not " + pinned_version +
+               " (release-tag installs: mz install github:<owner>/<repo>@<tag>)";
+    }
+    /* 4. platform: binary-only artifacts must ship for this machine */
+    if (rec.platform_count > 0) {
+        bool ok = false;
+        string declared;
+        for (int i = 0; i < rec.platform_count; i++) {
+            if (i) declared += ", ";
+            declared += rec.platforms[i];
+            if (strcmp(rec.platforms[i], mzx_platform_id()) == 0) ok = true;
+        }
+        if (!ok) {
+            return "PKG013:package supports [" + declared + "] but this "
+                   "machine is '" + string(mzx_platform_id()) + "'";
+        }
+    }
+    /* 5. ABI: binary MZX records must fit this runtime's ABI */
+    if (rec.abi > 0 && rec.abi != MZX_ABI_VERSION && rec.abi != MZX_ABI_LATEST) {
+        return "PKG020:artifact ABI " + std::to_string(rec.abi) +
+               " is not compatible with this runtime (ABI " +
+               std::to_string(MZX_ABI_VERSION) + ")";
+    }
+    return "";
+}
+
+/* The `mz pkg add` command itself. */
+int cmd_pkg_add(int argc, char** argv) {
+    bool force = false;
+    bool global_scope = false;
+    bool allow_unverified = false;
+    string root;
+    string spec;
+    for (int i = 0; i < argc; i++) {
+        string a = argv[i];
+        if (a == "--force" || a == "-f") force = true;
+        else if (a == "-g" || a == "--global") global_scope = true;
+        else if (a == "--root" && i + 1 < argc) root = argv[++i];
+        else if (a == "--allow-unverified") allow_unverified = true;
+        else if (a == "--help" || a == "-h") {
+            printf("usage: mz pkg add <name|publisher/name[@version]>\n"
+                   "              [-g] [--force] [--root DIR] [--allow-unverified]\n\n"
+                   "  mz pkg add datetime                     official package first\n"
+                   "                                          (crossberry-in/datetime)\n"
+                   "  mz pkg add developer-x/datetime         exact publisher identity\n"
+                   "  mz pkg add developer-x/datetime@1.2.0   pinned version\n\n"
+                   "Bare names resolve the official publisher from the registry\n"
+                   "config. When it is missing, alternative VERIFIED publishers\n"
+                   "are listed — one is installed only after you name it\n"
+                   "explicitly (exit code 3 means 'choose and re-run').\n");
+            return 0;
+        }
+        else if (!a.empty() && a[0] == '-') {
+            pkg_diag("CLI003", "unknown pkg add option '" + a + "'",
+                     "run 'mz pkg add --help' for the supported options");
+            return 1;
+        }
+        else if (spec.empty()) spec = a;
+        else {
+            pkg_diag("CLI003", "'mz pkg add' takes exactly one package spec",
+                     "install several sources with 'mz install <source>...'");
+            return 1;
+        }
+    }
+    if (spec.empty()) {
+        pkg_diag("CLI003", "'mz pkg add' needs a package name",
+                 "example: mz pkg add datetime   or   "
+                 "mz pkg add crossberry-in/geom");
+        return 1;
+    }
+    /* local paths keep the existing install pipeline untouched */
+    if (spec[0] == '.' || spec[0] == '/' || file_exists(spec)) {
+        return cmd_install(argc, argv);
+    }
+    string publisher, name, version, perr;
+    if (!parse_pkg_add_spec(spec, &publisher, &name, &version, &perr)) {
+        pkg_diag("CLI003", perr, "expected <name> or <publisher/name>[@version]");
+        return 1;
+    }
+    /* an explicitly named publisher never triggers the alternatives path */
+    bool explicit_publisher = !publisher.empty();
+    /* registry configuration (dynamic, validated, cached) */
+    char cerr[512] = {0};
+    mz_regcfg_resolve(cerr, sizeof(cerr));
+    if (cerr[0]) {
+        printf("registry config: %s\n", cerr);
+    }
+    if (!mz_regcfg_enabled()) {
+        pkg_diag("REG002", "registry '" + string(mz_regcfg_name()) +
+                               "' is disabled by its configuration",
+                 "enable it in the registry config document");
+        return 1;
+    }
+    string official = mz_regcfg_publisher();
+    if (publisher.empty()) publisher = official;
+
+    /* resolve the identity through the registry search index: the same
+     * package name may exist under several publishers (that is exactly
+     * the namespace this command implements), so resolution always
+     * matches BOTH the exact name and the publisher. */
+    MzMzlibPackage results[20];
+    int nres = 0;
+    char rerr[256] = {0};
+    if (mz_mzlib_search(name.c_str(), results, 20, &nres, rerr,
+                        sizeof(rerr)) != 1) {
+        pkg_diag("REG003", "registry '" + string(mz_regcfg_name()) +
+                               "' is unreachable (" + string(rerr) + ")",
+                 "the last-good registry config and caches stay in effect; "
+                 "retry when the network is back");
+        return 1;
+    }
+    MzMzlibPackage rec;
+    memset(&rec, 0, sizeof(rec));
+    bool found = false;
+    for (int i = 0; i < nres; i++) {
+        if (name != results[i].name) continue;           /* exact name only */
+        if (explicit_publisher) {
+            if (publisher != results[i].owner) continue; /* exact publisher */
+        } else {
+            if (results[i].owner != official) continue;  /* official first */
+            if (!results[i].verified) continue;          /* trust policy   */
+        }
+        rec = results[i];
+        found = true;
+        break;
+    }
+    if (!found || rec.owner[0] == '\0') {
+        if (explicit_publisher) {
+            /* explicit publisher: NEVER fall back to other publishers,
+             * never list alternatives — report the exact identity */
+            pkg_diag("PKG017", "Package not found: " + publisher + "/" + name,
+                     ("explicit publisher installs never fall back; "
+                      "search: mz search " + name + " --publisher " + publisher).c_str());
+            return 1;
+        }
+        /* official publisher missing -> alternative discovery */
+        return pkg_add_report_alternatives(name, official);
+    }
+    /* record exists: gate identity, verification, version, platform, ABI */
+    string gate = pkg_add_preflight(rec, publisher, version);
+    if (!gate.empty()) {
+        size_t colon = gate.find(':');
+        string code = gate.substr(0, colon);
+        string reason = gate.substr(colon + 1);
+        if (code == "PKG018" && allow_unverified) {
+            printf("warning: installing an unverified package at your "
+                   "explicit request (--allow-unverified)\n");
+        } else {
+            string help;
+            if (code == "PKG017")
+                help = "identity is publisher-qualified; check the publisher id";
+            else if (code == "PKG018")
+                help = "override only with --allow-unverified (not recommended)";
+            else if (code == "PKG019")
+                help = "the registry serves the latest version; pin with "
+                       "mz install github:<owner>/<repo>@<tag> for older tags";
+            else if (code == "PKG013")
+                help = "no artifact was downloaded for this platform";
+            else if (code == "PKG020")
+                help = "no compatible artifact exists for this runtime";
+            pkg_diag(code.c_str(), reason, help.c_str());
+            return 1;
+        }
+    }
+    /* resolve the GitHub install source from the registry metadata */
+    string src, swhy;
+    if (!registry_github_source(rec, &src, &swhy)) {
+        pkg_diag("PKG017", swhy,
+                 "the registry record is incomplete; contact the publisher");
+        return 1;
+    }
+    printf("registry: %s (%s) schema v%d\n", mz_regcfg_name(),
+           mz_mzlib_base(), mz_regcfg_schema_version() > 0
+                                ? mz_regcfg_schema_version() : 1);
+    printf("identity: %s/%s@%s (%s)\n", rec.owner, rec.name, rec.version,
+           rec.verified ? "verified" : "unverified");
+    printf("source:   %s\n", src.c_str());
+    if (rec.platform_count) {
+        printf("platform: %s in [", mzx_platform_id());
+        for (int i = 0; i < rec.platform_count; i++)
+            printf("%s%s", i ? ", " : "", rec.platforms[i]);
+        printf("]\n");
+    }
+    /* hand the verified identity to the existing package-manager
+     * pipeline (release resolution, checksums, platform artifacts,
+     * manifest validation, rollback — unchanged) */
+    InstallCtx ctx;
+    ctx.force = force;
+    if (!root.empty()) {
+        ctx.root = root;
+        setenv("MOZHI_PACKAGES", root.c_str(), 1);
+    } else if (global_scope) {
+        ctx.root = packages_root();
+    } else {
+        ctx.root = local_packages_root();
+    }
+    ctx.global_scope = root.empty() ? global_scope : false;
+    string err;
+    int count = 0;
+    if (!install_one(src, &ctx, &err, &count)) {
+        /* install_one already emitted its own diagnostics; keep the
+         * fail-closed contract: nothing reports success here */
+        return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* `mz registry <show|status|refresh|verify>` — the dynamic registry     */
+/* configuration commands (mz-docs registry.json bootstrap).            */
+/* ------------------------------------------------------------------ */
+
+static void registry_print_config(void) {
+    MzRegConfig cfg;
+    mz_regcfg_snapshot(&cfg);
+    const char* ovr = getenv("MOZHI_MZLIB_URL");
+    printf("registry:      %s\n", mz_regcfg_name());
+    printf("api base:      %s\n", mz_mzlib_base());
+    printf("publisher:     %s (official)\n", mz_regcfg_publisher());
+    printf("schema:        %s\n", mz_regcfg_schema_version() > 0
+               ? "v1 (validated)" : "none (built-in default)");
+    printf("enabled:       %s\n", mz_regcfg_enabled() ? "yes" : "no");
+    printf("source:        %s\n", mz_regcfg_source());
+    if (mz_regcfg_fetched_at()[0])
+        printf("fetched:       %s\n", mz_regcfg_fetched_at());
+    if (mz_regcfg_from_cache())
+        printf("mode:          offline — last known-good config\n");
+    printf("last-good:     %s\n", mz_regcfg_cache_path());
+    if (ovr && ovr[0])
+        printf("override:      MOZHI_MZLIB_URL=%s\n", ovr);
+}
+
+static void registry_print_status(void) {
+    char rerr[256] = {0};
+    if (mz_mzlib_health(rerr, sizeof(rerr)) == 1) {
+        printf("health:        ok (%s)\n", mz_mzlib_base());
+    } else {
+        printf("health:        unreachable (%s)\n",
+               rerr[0] ? rerr : "no response");
+    }
+}
+
+int cmd_registry(int argc, char** argv) {
+    string sub = argc > 0 ? argv[0] : "show";
+    if (sub == "--help" || sub == "-h" || sub == "help") {
+        printf("usage: mz registry <show|status|refresh|verify>\n\n"
+               "  show      resolved registry configuration\n"
+               "  status    configuration + live health probe\n"
+               "  refresh   re-fetch and re-validate the registry config\n"
+               "  verify    full configuration trust checklist\n");
+        return 0;
+    }
+    if (sub == "show") {
+        char cerr[512] = {0};
+        mz_regcfg_resolve(cerr, sizeof(cerr));
+        registry_print_config();
+        if (cerr[0]) printf("note:         %s\n", cerr);
+        return 0;
+    }
+    if (sub == "status") {
+        char cerr[512] = {0};
+        mz_regcfg_resolve(cerr, sizeof(cerr));
+        registry_print_config();
+        registry_print_status();
+        return 0;
+    }
+    if (sub == "refresh") {
+        char rerr[512] = {0};
+        int rc = mz_regcfg_refresh(rerr, sizeof(rerr));
+        if (rc == 1) {
+            printf("registry config refreshed:\n");
+            registry_print_config();
+            if (rerr[0]) printf("note:         %s\n", rerr);
+            return 0;
+        }
+        pkg_diag("REG001", "registry config refresh failed: " + string(rerr),
+                 "the last-known-good config stays in effect");
+        return 1;
+    }
+    if (sub == "verify") {
+        char cerr[512] = {0};
+        int loaded = mz_regcfg_resolve(cerr, sizeof(cerr));
+        MzRegConfig cfg;
+        mz_regcfg_snapshot(&cfg);
+        int fails = 0;
+        struct { const char* name; bool ok; const char* detail; } checks[] = {
+            { "config loaded", loaded == 1, loaded == 1 ? "validated"
+                : (cerr[0] ? cerr : "built-in default only") },
+            { "schema v1", cfg.schema_version == 1,
+              cfg.schema_version == 1 ? "schema_version = 1" : "missing/unsupported" },
+            { "https transport", strstr(cfg.package_url, "https://") == cfg.package_url,
+              cfg.package_url },
+            { "trusted host", loaded == 1,
+              loaded == 1 ? "public DNS host, no private/loopback range"
+                          : "not evaluated (no validated config)" },
+            { "registry enabled", cfg.enabled != 0,
+              cfg.enabled != 0 ? "registry.enabled = true" : "registry.enabled = false" },
+            { "official publisher", cfg.default_publisher[0] != 0,
+              cfg.default_publisher },
+            { "api reachable", false, "" },
+        };
+        /* live probe fills its own row */
+        char rerr[256] = {0};
+        checks[6].ok = mz_mzlib_health(rerr, sizeof(rerr)) == 1;
+        checks[6].detail = checks[6].ok ? mz_mzlib_base()
+            : (rerr[0] ? rerr : "no response");
+        for (auto& c : checks) {
+            printf("  [%s] %-18s %s\n", c.ok ? "ok" : "FAIL", c.name, c.detail);
+            if (!c.ok) fails++;
+        }
+        if (fails)
+            printf("%d check(s) failed\n", fails);
+        else
+            printf("all checks passed (%d)\n",
+                   (int)(sizeof(checks) / sizeof(checks[0])));
+        return fails ? 1 : 0;
+    }
+    pkg_diag("CLI002", "unknown registry subcommand '" + sub + "'",
+             "run 'mz registry' to list the subcommands");
+    return 1;
+}
+
 int cmd_pkg(int argc, char** argv) {
     if (argc < 1) {
-        printf("usage: mz pkg <install|create|build|verify|inspect|info|list|publish|clean> [args]\n\n"
+        printf("usage: mz pkg <install|add|create|build|verify|inspect|info|list|publish|clean> [args]\n\n"
                "  mz pkg install <source>...   same as 'mz install' (binary MZX or source)\n"
+               "  mz pkg add <name|publisher/name[@ver]>\n"
+               "                               registry-aware install: official\n"
+               "                               publisher first, alternatives only\n"
+               "                               after an explicit choice\n"
+               "  mz registry <show|status|refresh|verify>\n"
+               "                               dynamic registry configuration\n"
                "  mz pkg create <name>         scaffold a new package (--layout external, --mzpkg)\n"
                "  mz pkg build <pkg> [--format source|mzx]\n"
                "                               validate / compile / wrap the package\n"
@@ -5397,6 +5962,7 @@ int cmd_pkg(int argc, char** argv) {
     }
     string sub = argv[0];
     if (sub == "install" || sub == "i") return cmd_install(argc - 1, argv + 1);
+    if (sub == "add") return cmd_pkg_add(argc - 1, argv + 1);
     if (sub == "create") return pkg_sub_create(argc - 1, argv + 1);
     if (sub == "build") return pkg_sub_build(argc - 1, argv + 1);
     if (sub == "verify") return pkg_sub_verify(argc - 1, argv + 1);
