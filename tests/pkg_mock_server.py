@@ -128,6 +128,69 @@ class Handler(BaseHTTPRequestHandler):
         self._log()
         path = self.path.split("?")[0]
 
+        # --- MZLib API surface (registry-config + pkg add tests; additive,
+        # --- fixture-driven, envelope matches docs/tera/MZLIB_API_NOTES.md)
+        if path == "/registry-config.json":
+            p = self._fixture("registry-config.json")
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    return self._send(200, f.read(), "application/json")
+            return self._send(404, "no config fixture", "text/plain")
+
+        if path == "/api/health":
+            p = self._fixture("mzlib/health.json")
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    return self._send(200, f.read(), "application/json")
+            return self._send(500, '{"success":false}', "application/json")
+
+        if path == "/api/search":
+            q = ""
+            for kv in self.path.split("?")[1].split("&") if "?" in self.path else []:
+                if kv.startswith("q="):
+                    q = kv[2:].lower()
+            p = self._fixture("mzlib/packages.json")
+            if not os.path.exists(p):
+                return self._send(200, '{"success":true,"data":[]}', "application/json")
+            with open(p) as f:
+                pkgs = json.load(f)
+            if isinstance(pkgs, dict):      # tolerate map-shaped fixtures
+                pkgs = list(pkgs.values())
+            hits = []
+            for rec in pkgs:
+                hay = " ".join([
+                    rec.get("name", ""), rec.get("description", ""),
+                    rec.get("owner", ""), " ".join(rec.get("tags", [])),
+                ]).lower()
+                if not q or q in hay:
+                    hits.append(rec)
+            return self._send(200, json.dumps({"success": True, "data": hits}),
+                              "application/json")
+
+        if path.startswith("/api/packages/"):
+            name = path[len("/api/packages/"):]
+            p = self._fixture("mzlib/packages.json")
+            rec = None
+            if os.path.exists(p):
+                with open(p) as f:
+                    pkgs = json.load(f)
+                if isinstance(pkgs, dict):
+                    pkgs = list(pkgs.values())
+                # exact-name lookup; list order models the registry index
+                for candidate in pkgs:
+                    if candidate.get("name") == name:
+                        rec = candidate
+                        break
+            if rec is None:
+                return self._send(200, json.dumps({
+                    "success": False, "data": None, "meta": None,
+                    "error": {"code": "NOT_FOUND",
+                              "message": 'No package named "%s" in the index.' % name},
+                }), "application/json")
+            return self._send(200, json.dumps({"success": True, "data": rec,
+                                               "meta": None, "error": None}),
+                              "application/json")
+
         # default registry index only — NOT /raw/<o>/<r>/<b>/mozhi-registry.json
         if path == "/mozhi-registry.json":
             try:
