@@ -142,3 +142,31 @@ interpreter sources (no architecture-specific code was added).
 - npm-launcher `mz pkg add` keeps its alias-to-install behavior; the
   publisher-qualified flow is native-CLI first (matching where the
   package pipeline lives).
+
+## 10. Landing and CI repairs
+
+Merged through pull requests (merge commits, no force pushes):
+
+| Step | Commit | PR |
+| --- | --- | --- |
+| dynamic registry config + client wiring | `65c572f` | #24 |
+| publisher-qualified resolution + registry commands | `f12be45` | #24 |
+| hermetic suite + mock routes + fixture fix + report | `f875cbd` | #24 |
+| release tag | `v3.20.0-mzregistry1` at `ea388b2` | release 506568749 |
+
+Follow-up CI repairs (test-only, both failures pre-existing on the
+3.20.0 baseline and masked by suite ordering):
+
+- `Interpreter Tests` aborted at `cpp_migration_test` (counter asserted
+  37 owned interpreter `.cpp` units while the tree holds 39). Repaired in
+  PR #25 (`fbb491d`): the counter now pins the real count (31 `src/` +
+  8 `modules/`).
+- With the abort gone, a second pre-existing failure surfaced:
+  `pkg_native_test.sh` still expected the pre-tera missing-manifest
+  message. Repaired in PR #26 (`66273f2`). After both repairs the
+  `Interpreter Tests` workflow is **green on main** (run on `66273f2`).
+- `Runtime correctness and benchmark smoke` fails identically on the
+  v3.20.0-tera2 baseline (2026-12-27 onward, same four jobs:
+  linux-integration ×2, polyglot-benchmark ×2) and on this branch; it is
+  a pre-existing benchmark-workflow failure outside this integration's
+  scope and was not touched.
