@@ -5,6 +5,8 @@
  * interpreter CLI:
  *
  *   mz install <source>...        [-g] [--force] [--root DIR]   (alias: mz i)
+ *   mz pkg add <name|publisher/name[@ver]>  registry-aware install
+ *   mz registry show|status|refresh|verify  dynamic registry config
  *   mz uninstall <name>...
  *   mz update <name> | --all
  *   mz list [--available]
@@ -55,6 +57,8 @@ int cmd_pkg_list(int argc, char** argv);   /* mz list [--available] */
 int cmd_pkg_search(int argc, char** argv); /* mz search <query> */
 int cmd_pkg_info(int argc, char** argv);   /* mz info <name> */
 int cmd_pkg(int argc, char** argv);        /* mz pkg <subcommand> ... */
+int cmd_pkg_add(int argc, char** argv);    /* mz pkg add <name|publisher/name> */
+int cmd_registry(int argc, char** argv);   /* mz registry <show|status|refresh|verify> */
 int cmd_cache(int argc, char** argv);      /* mz cache info|clean */
 
 #ifdef __cplusplus

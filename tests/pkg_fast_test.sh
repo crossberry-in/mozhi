@@ -271,7 +271,8 @@ EOF
 
 # manifests served via the raw base (production path reads them from
 # raw.githubusercontent.com)
-mkdir -p "$MOCKFIX/raw/linker/lib/HEAD" "$MOCKFIX/raw/linker/lib/v0.4.0" \
+mkdir -p "$MOCKFIX/raw/linker/lib/HEAD" "$MOCKFIX/raw/linker/lib/main" \
+         "$MOCKFIX/raw/linker/lib/v0.4.0" \
          "$MOCKFIX/raw/bigc/big/HEAD" "$MOCKFIX/raw/bigc/big/main" \
          "$MOCKFIX/raw/bigc/big/v1.0.0" \
          "$MOCKFIX/raw/evil/bad/HEAD" "$MOCKFIX/raw/evil/bad/main" \

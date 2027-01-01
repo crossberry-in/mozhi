@@ -15,6 +15,7 @@
 #include <string>
 
 #include "mz_fetch.h"
+#include "mz_regcfg.h"
 
 using std::string;
 
@@ -145,6 +146,30 @@ void fill_package(MzMzlibPackage* p, const string& obj, size_t from,
     }
 }
 
+/* Find the matching close bracket/brace for the bracket at `pos`,
+ * skipping JSON string contents (the documented package schema carries
+ * arrays — e.g. "files":[] — whose ']' would otherwise terminate a
+ * naive scan of the data array early). */
+size_t match_bracket(const string& s, size_t pos) {
+    int depth = 0;
+    bool in_str = false;
+    for (size_t i = pos; i < s.size(); i++) {
+        char c = s[i];
+        if (in_str) {
+            if (c == '\\') { if (i + 1 < s.size()) i++; continue; }
+            if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            depth--;
+            if (depth == 0) return i;
+        }
+    }
+    return string::npos;
+}
+
 /* Split the `data` array of the documented envelope into top-level
  * objects and feed each to fill_package. Handles both the array form
  * (search) and the single-object form (package lookup). */
@@ -160,22 +185,20 @@ void fill_from_envelope(const string& text, MzMzlibPackage* out, int max,
     if (!is_array) {
         if (brace == string::npos) return;
         /* single object: match its closing brace */
-        size_t end = text.find('}', brace);
+        size_t end = match_bracket(text, brace);
         if (end == string::npos) return;
         fill_package(&out[0], text, brace, end + 1);
         if (count) *count = out[0].found ? 1 : 0;
         return;
     }
-    size_t close = text.find(']', open + 1);
-    if (close == string::npos) return;
+    size_t close = match_bracket(text, open);
+    if (close == string::npos) close = text.size();
     size_t i = open + 1;
     int n = 0;
-    while (i < (size_t)close && n < max) {
+    while (i < close && n < max) {
         size_t obj = text.find('{', i);
-        if (obj == string::npos || obj >= (size_t)close) break;
-        /* match this object's closing brace (no nested objects expected
-         * in the documented package schema) */
-        size_t end = text.find('}', obj);
+        if (obj == string::npos || obj >= close) break;
+        size_t end = match_bracket(text, obj);
         if (end == string::npos) break;
         fill_package(&out[n], text, obj, end + 1);
         if (out[n].found && out[n].name[0]) n++;
@@ -203,11 +226,11 @@ bool envelope_success(const string& body, bool want) {
 extern "C" {
 
 const char* mz_mzlib_base(void) {
-    static string base;
-    const char* e = getenv("MOZHI_MZLIB_URL");
-    base = (e && e[0]) ? string(e) : string("https://mzlib.vercel.app");
-    while (base.size() && base[base.size() - 1] == '/') base.pop_back();
-    return base.c_str();
+    /* Dynamic registry configuration (mz-docs registry.json): the API
+     * domain always comes from the validated config — never hardcoded
+     * into package operations. The MOZHI_MZLIB_URL override keeps its
+     * documented hermetic-test contract and wins over everything. */
+    return mz_regcfg_base_url();
 }
 
 int mz_mzlib_health(char* errbuf, size_t errlen) {
