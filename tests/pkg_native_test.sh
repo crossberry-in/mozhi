@@ -292,7 +292,7 @@ expect_err "missing name is PKG002" "name" "$MZ" i "$BAD_NAME"
 expect_err "invalid version is PKG002" "version" "$MZ" i "$BAD_VER"
 expect_err "entry traversal is PKG002" "relative .mz path" "$MZ" i "$BAD_ENTRY"
 expect_err "bad type is PKG002" "type" "$MZ" i "$BAD_TYPE"
-expect_err "missing manifest is PKG002 with exact path" "no mozhi.toml manifest found" "$MZ" i "$NO_MANIFEST"
+expect_err "missing manifest is PKG002 with exact path" "no package manifest found" "$MZ" i "$NO_MANIFEST"
 expect_out "main-alias manifest installs" "installed mainlib" "$MZ" i "$MAIN_ALIAS"
 expect_ok "cleanup main-alias" "$MZ" uninstall mainlib
 
