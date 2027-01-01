@@ -269,6 +269,9 @@ Details:
   links a native adapter implementing `mz_module_init` and `mz_value_free`; the
   final output must be a real ELF/Mach-O shared library. Never rename a Blood
   executable or WASM file to `.so`/`.mzx`.
+  In the reusable GitHub Actions workflow, pass the matching `build_command` input;
+  that command runs after the Blood toolchain is installed and must leave
+  `build/<package-name>.so` for the normal Mozhi MZX verification steps.
 - `sources` accepts single-star globs (`module/*.c`), matched in
   sorted order; `include` entries become `-I` flags; both resolve
   relative to the package directory. Absolute paths are rejected at
