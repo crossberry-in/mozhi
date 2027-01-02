@@ -642,7 +642,7 @@ jobs:
           draft: false
           # alpha/beta builds are prereleases: 'releases/latest' (used by
           # install.sh) keeps pointing at the stable line.
-          prerelease: ${{ contains(inputs.version, 'alpha') || contains(inputs.version, 'beta') }}
+          prerelease: ${{ contains(inputs.version, 'alpha') || contains(inputs.version, 'beta') || contains(inputs.version, 'mzregistry') }}
         env:
           GITHUB_TOKEN: ${{ secrets.MOZHI_DOCS_TOKEN }}
         continue-on-error: false
