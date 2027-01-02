@@ -134,6 +134,7 @@ jobs:
           case "$LANG_ID" in
             rust) echo "RUST_SETUP=1" >> "$GITHUB_ENV" ;;
             go)   echo "GO_SETUP=1" >> "$GITHUB_ENV" ;;
+            blood) echo "BLOOD_SETUP=1" >> "$GITHUB_ENV" ;;
             c|cpp|c++|"") : ;;  # gcc/g++ are preinstalled on ubuntu runners
           esac
 
@@ -146,6 +147,13 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "stable"
+      - name: Install Blood toolchain
+        if: env.BLOOD_SETUP == '1'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
 
       - name: Compile the module into build/<name>.so
         run: |
@@ -161,6 +169,7 @@ jobs:
                     detect-language "$DIR/mozhi.toml")" in
               c)          cc -shared -fPIC -O2 -Iinclude -o "build/$name.so" src/*.c ;;
               cpp|c++)    c++ -shared -fPIC -O2 -Iinclude -o "build/$name.so" src/*.cpp ;;
+              blood) echo "::error::Blood needs a package build_command that compiles the Blood sources and links a real MZX ABI adapter into build/$name.so"; exit 1 ;;
               *) echo "::error::set build_command for this language"; exit 1 ;;
             esac
           fi
